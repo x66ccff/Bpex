@@ -1,0 +1,141 @@
+// Material library: PBR materials using object-space triplanar procedural texture sets,
+// plus a global aerial-perspective height fog patch.
+import * as THREE from 'three';
+import { SUN_DIR, FOG } from './config.js';
+
+// ---- Global fog patch (height fog + sun in-scattering), applies to every built-in material ----
+export function patchFog() {
+  const C = THREE.ShaderChunk;
+  const v3 = (v) => `vec3(${v.x.toFixed(4)}, ${v.y.toFixed(4)}, ${v.z.toFixed(4)})`;
+  const sc = new THREE.Color(FOG.sunColor);
+  C.fog_pars_vertex = `#ifdef USE_FOG\n varying vec3 vFogRel;\n#endif`;
+  C.fog_vertex = `#ifdef USE_FOG\n vFogRel = transpose(mat3(viewMatrix)) * mvPosition.xyz;\n#endif`;
+  C.fog_pars_fragment = `#ifdef USE_FOG\n uniform vec3 fogColor; varying vec3 vFogRel;\n #ifdef FOG_EXP2\n uniform float fogDensity;\n #else\n uniform float fogNear; uniform float fogFar;\n #endif\n#endif`;
+  C.fog_fragment = `#ifdef USE_FOG
+  {
+    float fD = length(vFogRel); vec3 fDir = vFogRel / max(fD, 1e-4);
+    float fK = ${FOG.falloff.toFixed(4)};
+    float fDy = fDir.y * fD;
+    float fH = max(cameraPosition.y - ${FOG.base.toFixed(2)}, 0.);
+    float fLine = abs(fDy) > 0.01 ? (1. - exp(-fK * fDy)) / (fK * fDy) : 1.;
+    #ifdef FOG_EXP2
+      float fInt = fogDensity * exp(-fK * fH) * fD * fLine;
+    #else
+      float fInt = fD / max(fogFar, 1.);
+    #endif
+    float fogFactor = 1. - exp(-fInt);
+    fogFactor *= smoothstep(0., 18., fD);
+    float sunAmt = pow(max(dot(fDir, ${v3(SUN_DIR)}), 0.), 5.);
+    vec3 fc = mix(fogColor, vec3(${sc.r.toFixed(3)}, ${sc.g.toFixed(3)}, ${sc.b.toFixed(3)}), sunAmt * .75);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, fc, clamp(fogFactor, 0., ${FOG.max.toFixed(2)}));
+  }
+#endif`;
+}
+
+// ---- Triplanar patch ----
+let triId = 0;
+export function triplanar(mat, set, { scale = 1, normalScale = 1, aoStrength = 1, roughMul = 1, metalMix = 1, sharp = 4, extra = '' } = {}) {
+  const uniforms = {
+    tAlb: { value: set.map }, tNrm: { value: set.normalMap }, tOrm: { value: set.orm },
+    uTri: { value: new THREE.Vector4(scale, normalScale, aoStrength, roughMul) },
+    uMetalMix: { value: metalMix },
+  };
+  const key = 'tri' + (extra ? '-' + (++triId) : '') + sharp;
+  mat.userData.tri = uniforms;
+  mat.customProgramCacheKey = () => key;
+  mat.onBeforeCompile = (s) => {
+    Object.assign(s.uniforms, uniforms);
+    s.vertexShader = s.vertexShader
+      .replace('#include <common>', `#include <common>
+        varying vec3 vTriP; varying vec3 vTriN; varying vec3 vTriM0; varying vec3 vTriM1; varying vec3 vTriM2; varying vec3 vTriW;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        vTriP = position; vTriN = normal;
+        #ifdef USE_INSTANCING
+          mat3 triM = normalMatrix * mat3(instanceMatrix);
+          vTriW = (modelMatrix * instanceMatrix * vec4(position, 1.)).xyz;
+        #else
+          mat3 triM = normalMatrix;
+          vTriW = (modelMatrix * vec4(position, 1.)).xyz;
+        #endif
+        #ifdef USE_SKINNING
+          triM = triM * mat3(skinMatrix);
+        #endif
+        vTriM0 = triM[0]; vTriM1 = triM[1]; vTriM2 = triM[2];`);
+    s.fragmentShader = s.fragmentShader
+      .replace('#include <common>', `#include <common>
+        uniform sampler2D tAlb, tNrm, tOrm; uniform vec4 uTri; uniform float uMetalMix;
+        varying vec3 vTriP; varying vec3 vTriN; varying vec3 vTriM0; varying vec3 vTriM1; varying vec3 vTriM2; varying vec3 vTriW;
+        vec3 triAlbedo; vec3 triOrm; vec3 triNw;`)
+      .replace('#include <map_fragment>', `
+        {
+          vec3 tn = normalize(vTriN);
+          vec3 tw = pow(abs(tn), vec3(${sharp.toFixed(1)})); tw /= dot(tw, vec3(1.));
+          vec3 tp = vTriP * uTri.x;
+          vec2 uvX = tp.zy, uvY = tp.xz, uvZ = tp.xy;
+          triAlbedo = texture2D(tAlb, uvX).rgb * tw.x + texture2D(tAlb, uvY).rgb * tw.y + texture2D(tAlb, uvZ).rgb * tw.z;
+          triOrm = texture2D(tOrm, uvX).rgb * tw.x + texture2D(tOrm, uvY).rgb * tw.y + texture2D(tOrm, uvZ).rgb * tw.z;
+          vec3 nX = texture2D(tNrm, uvX).xyz * 2. - 1.; vec3 nY = texture2D(tNrm, uvY).xyz * 2. - 1.; vec3 nZ = texture2D(tNrm, uvZ).xyz * 2. - 1.;
+          nX.xy *= uTri.y; nY.xy *= uTri.y; nZ.xy *= uTri.y;
+          nX = vec3(nX.xy + tn.zy, abs(nX.z) * tn.x);
+          nY = vec3(nY.xy + tn.xz, abs(nY.z) * tn.y);
+          nZ = vec3(nZ.xy + tn.xy, abs(nZ.z) * tn.z);
+          triNw = normalize(nX.zyx * tw.x + nY.xzy * tw.y + nZ.xyz * tw.z);
+          ${extra}
+          diffuseColor.rgb *= triAlbedo;
+        }`)
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor = clamp(roughness * mix(1., triOrm.g * 1.25, uTri.w), .03, 1.);`)
+      .replace('#include <metalnessmap_fragment>', `float metalnessFactor = mix(metalness, max(metalness, triOrm.b), uMetalMix);`)
+      .replace('#include <normal_fragment_maps>', `
+        normal = normalize(mat3(vTriM0, vTriM1, vTriM2) * triNw);
+        #ifdef DOUBLE_SIDED
+          normal *= faceDirection;
+        #endif`)
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        float triAo = mix(1., triOrm.r, uTri.z);
+        reflectedLight.indirectDiffuse *= triAo; reflectedLight.indirectSpecular *= triAo;
+        reflectedLight.directDiffuse *= mix(1., triAo, .5);
+        // subtle Bpex Fresnel rim highlight for crisp competitive silhouette readability
+        float triRim = pow(1. - max(dot(normal, normalize(vViewPosition)), 0.), 3.6);
+        reflectedLight.indirectSpecular += vec3(.22, .26, .31) * triRim * (.14 + .28 * metalnessFactor);`);
+  };
+  return mat;
+}
+
+export class Materials {
+  constructor(tex, quality = 1) {
+    const S = quality < 0.9 ? 512 : 1024;
+    this.tex = tex;
+    const T = (n, ns = 4, size = S) => tex.set(n, size, ns);
+    const std = (o) => new THREE.MeshStandardMaterial(o);
+    this.sets = {
+      sand: T('sand', 4), rock: T('rock', 6), concrete: T('concrete', 3), paint: T('paint', 2),
+      corrugated: T('corrugated', 7), gunmetal: T('gunmetal', 2, 512), fabric: T('fabric', 3, 512), plate: T('plate', 5, 512), asphalt: T('asphalt', 3, 512),
+    };
+    const s = this.sets;
+    this.concrete = triplanar(std({ color: 0xd9d4cc, roughness: 1, metalness: 0, vertexColors: true }), s.concrete, { scale: 0.25, normalScale: 0.8 });
+    this.paint = triplanar(std({ color: 0xffffff, roughness: 0.78, metalness: 0.24, vertexColors: true }), s.paint, { scale: 0.35, normalScale: 0.55 });
+    this.metal = triplanar(std({ color: 0xffffff, roughness: 0.58, metalness: 0.88, vertexColors: true }), s.gunmetal, { scale: 0.6, normalScale: 0.45 });
+    this.corrugated = triplanar(std({ color: 0xffffff, roughness: 0.86, metalness: 0.4, vertexColors: true }), s.corrugated, { scale: 0.18, normalScale: 1.3, sharp: 8 });
+    this.rock = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.rock, { scale: 0.09, normalScale: 1.25, aoStrength: 1 },);
+    this.plate = triplanar(std({ color: 0xffffff, roughness: 0.72, metalness: 0.95, vertexColors: true }), s.plate, { scale: 0.5, normalScale: 0.8 });
+    this.asphalt = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.asphalt, { scale: 0.12, normalScale: 0.6 });
+    this.fabric = triplanar(std({ color: 0xffffff, roughness: 0.96, metalness: 0, vertexColors: true }), s.fabric, { scale: 2.0, normalScale: 0.7 });
+    this.gun = triplanar(std({ color: 0xffffff, roughness: 0.62, metalness: 0.82, vertexColors: true }), s.gunmetal, { scale: 9, normalScale: 0.4, roughMul: 0.85 });
+    this.gunPaint = triplanar(std({ color: 0xffffff, roughness: 0.72, metalness: 0.22, vertexColors: true }), s.paint, { scale: 6, normalScale: 0.35 });
+    this.glove = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.fabric, { scale: 14, normalScale: 0.8 });
+    this.rubber = std({ color: 0x1c1d1f, roughness: 0.82, metalness: 0 });
+    this.glass = new THREE.MeshPhysicalMaterial({ color: 0x0d1418, roughness: 0.06, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.6 });
+    this.glassBlue = new THREE.MeshPhysicalMaterial({ color: 0x2a4c5c, roughness: 0.08, metalness: 0.2, clearcoat: 1, envMapIntensity: 1.4 });
+    this.white = std({ color: 0xffffff, roughness: 0.6, vertexColors: true });
+    this.emissive = {};
+  }
+  // HDR unlit glow material (drives bloom)
+  glow(hex, intensity = 4) {
+    const k = hex + ':' + intensity;
+    if (!this.emissive[k]) {
+      const c = new THREE.Color(hex).multiplyScalar(intensity);
+      this.emissive[k] = new THREE.MeshBasicMaterial({ color: c, toneMapped: false, fog: true });
+    }
+    return this.emissive[k];
+  }
+}

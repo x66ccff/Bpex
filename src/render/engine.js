@@ -1,0 +1,139 @@
+// Renderer, scenes, cameras, sun + shadows, environment and the frame render.
+import * as THREE from 'three';
+import { Post } from './post.js';
+import { Sky } from './sky.js';
+import { TextureFactory } from './textures.js';
+import { Materials, patchFog } from './materials.js';
+import { SUN_DIR, SUN_COLOR, SUN_INTENSITY, FOG, SKY } from './config.js';
+
+export class Engine {
+  constructor(canvas, settings) {
+    patchFog();
+    this.settings = settings;
+    const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, alpha: false }));
+    r.outputColorSpace = THREE.SRGBColorSpace;
+    r.toneMapping = THREE.NoToneMapping;
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.autoClear = false;
+    r.info.autoReset = false;
+
+    this.scene = new THREE.Scene();
+    this.scene.fog = new THREE.FogExp2(FOG.color, FOG.density);
+    this.camera = new THREE.PerspectiveCamera(76, 1, 0.05, 1400);
+    this.camera.rotation.order = 'YXZ';
+    this.vmScene = new THREE.Scene();
+    this.vmCamera = new THREE.PerspectiveCamera(54, 1, 0.01, 10);
+
+    this.tex = new TextureFactory(r);
+    this.M = new Materials(this.tex, settings.quality);
+    this.sky = new Sky();
+    this.scene.add(this.sky.mesh);
+
+    // sun
+    const sun = (this.sun = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY));
+    sun.castShadow = true;
+    const S = settings.quality >= 1.3 ? 4096 : settings.quality >= 0.9 ? 3072 : 2048;
+    sun.shadow.mapSize.set(S, S);
+    this.shadowExtent = 72;
+    Object.assign(sun.shadow.camera, { left: -this.shadowExtent, right: this.shadowExtent, top: this.shadowExtent, bottom: -this.shadowExtent, near: 1, far: 600 });
+    sun.shadow.bias = -0.00025;
+    sun.shadow.normalBias = 0.035;
+    sun.shadow.radius = 2;
+    this.scene.add(sun, sun.target);
+    this.hemi = new THREE.HemisphereLight(SKY.zenith.clone().lerp(new THREE.Color(1, 1, 1), 0.5), SKY.ground, 0.22);
+    this.scene.add(this.hemi);
+    const env = this.sky.makeEnvironment(r);
+    this.scene.environment = env;
+    this.scene.environmentIntensity = 0.8;
+
+    // viewmodel lighting: crisp key + cool rim + bounce
+    const vsun = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY * 1.05);
+    vsun.position.copy(SUN_DIR).multiplyScalar(10);
+    const vrim = new THREE.DirectionalLight(0x88ccff, 1.8);
+    vrim.position.set(4, 3, 5);
+    this.vmSun = vsun;
+    this.vmScene.add(vsun, vrim, new THREE.HemisphereLight(0xd8e8ff, 0x7c5c42, 0.45));
+    this.vmScene.environment = env;
+    this.vmScene.environmentIntensity = 1.25;
+
+    // Lobby hero rig (warm golden 3/4 key + cool cyan rim + soft bounce, toggled in menu)
+    this.lobbyLights = new THREE.Group();
+    const lKey = new THREE.PointLight(0xffe0bc, 78, 18, 1.5);
+    lKey.position.set(2.4, 3.2, 15.6);
+    const lRim = new THREE.PointLight(0x6ad4ff, 44, 15, 1.5);
+    lRim.position.set(-2.6, 2.7, 9.8);
+    const lFill = new THREE.PointLight(0xffbe88, 28, 14, 1.5);
+    lFill.position.set(-2.2, 1.5, 15.6);
+    this.lobbyLights.add(lKey, lRim, lFill);
+    this.lobbyLights.visible = false;
+    this.scene.add(this.lobbyLights);
+
+    this.post = new Post(r);
+    this.time = 0;
+    this.drawVM = true;
+    this._v = new THREE.Vector3();
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+  resize() {
+    const w = innerWidth, h = innerHeight, q = this.settings.quality;
+    const pr = Math.min(devicePixelRatio * q, 2, (2560 / w) * q);
+    this.pr = pr;
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(Math.floor(w * pr), Math.floor(h * pr), false);
+    this.renderer.domElement.style.width = w + 'px';
+    this.renderer.domElement.style.height = h + 'px';
+    this.camera.aspect = this.vmCamera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.vmCamera.updateProjectionMatrix();
+    this.post.setSize(w * pr, h * pr);
+  }
+  updateSun() {
+    // shadow frustum follows the camera, snapped to texels to avoid shimmering
+    const c = this.camera.position, s = this.sun, ext = this.shadowExtent;
+    const texel = (ext * 2) / s.shadow.mapSize.x;
+    const fwd = this._v.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    fwd.y = 0; fwd.normalize().multiplyScalar(ext * 0.45);
+    const cx = c.x + fwd.x, cz = c.z + fwd.z;
+    // snap in light space
+    const lm = new THREE.Matrix4().lookAt(new THREE.Vector3(), SUN_DIR.clone().negate(), new THREE.Vector3(0, 1, 0));
+    const inv = lm.clone().invert();
+    const p = new THREE.Vector3(cx, 0, cz).applyMatrix4(inv);
+    p.x = Math.round(p.x / texel) * texel; p.y = Math.round(p.y / texel) * texel;
+    p.applyMatrix4(lm);
+    s.target.position.copy(p);
+    s.position.copy(p).addScaledVector(SUN_DIR, 300);
+    s.target.updateMatrixWorld();
+  }
+  sunScreen() {
+    // sun screen position + visibility for lens flare
+    const P = this.post.params;
+    const v = this._v.copy(SUN_DIR).multiplyScalar(1000).add(this.camera.position).project(this.camera);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const facing = fwd.dot(SUN_DIR);
+    P.sunUv.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5);
+    let vis = facing > 0 ? THREE.MathUtils.smoothstep(Math.max(Math.abs(v.x), Math.abs(v.y)), 1.25, 0.85) : 0;
+    if (vis > 0 && this.sunOccluded && this.sunOccluded(this.camera.position)) vis = 0;
+    P.sunVisT = vis;
+    P.sunVis += ((P.sunVisT ?? 0) - P.sunVis) * 0.25;
+    P.sunCol.copy(SUN_COLOR);
+  }
+  render(dt) {
+    this.time += dt;
+    const r = this.renderer;
+    this.sky.uniforms.uTime.value = this.time;
+    this.updateSun();
+    this.sunScreen();
+    r.info.reset();
+    r.setRenderTarget(this.post.scene);
+    r.setClearColor(0x000000, 1);
+    r.clear(true, true, false);
+    r.render(this.scene, this.camera);
+    if (this.drawVM) {
+      r.clearDepth();
+      r.render(this.vmScene, this.vmCamera);
+    }
+    this.post.render(this.time, this.camera);
+  }
+}

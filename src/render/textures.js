@@ -1,0 +1,253 @@
+// GPU procedural PBR texture sets. Each surface is a GLSL function evaluated on a
+// fullscreen triangle into three render targets: albedo (sRGB), normal, ORM (ao/rough/metal).
+import * as THREE from 'three';
+import { NOISE } from './glsl.js';
+
+const VERT = /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
+
+// Every surface: void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao)
+export const SURFACES = {
+  sand: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    float big = fbm(uv * 4., vec2(4.), 5);
+    float fine = fbm(uv * 32., vec2(32.), 4);
+    float warp = gfbm(uv * 3., vec2(3.), 4);
+    float rip = sin((uv.y * 22. + warp * 2.2 + uv.x * 2.) * 6.28318) * .5 + .5;
+    rip = pow(rip, 1.6);
+    vec2 w = worley(uv * 46., vec2(46.));
+    float peb = smoothstep(.42, .08, w.x) * step(.62, hash12(floor(mod(uv * 46. + .0, 46.))));
+    vec2 w2 = worley(uv * 13., vec2(13.));
+    float stone = smoothstep(.3, .05, w2.x) * step(.86, hash12(floor(mod(uv * 13., 13.)) + 7.1));
+    h = big * .35 + rip * .16 * (1. - stone) + fine * .14 + peb * .08 + stone * .3;
+    vec3 a = vec3(.52, .31, .17), b = vec3(.66, .43, .25), c = vec3(.40, .23, .13);
+    alb = mix(a, b, smoothstep(.25, .75, big + fine * .3));
+    alb = mix(alb, c, smoothstep(.55, .95, 1. - rip) * .18);
+    alb *= .86 + .28 * fine;
+    alb = mix(alb, vec3(.30, .21, .15) * (.8 + .4 * hash12(floor(uv * 46.))), peb * .7);
+    alb = mix(alb, vec3(.40, .27, .19) * (.75 + .5 * fine), stone);
+    rough = .93 - stone * .12 - peb * .1; metal = 0.;
+    ao = 1. - (1. - smoothstep(.0, .5, h)) * .35;
+  }`,
+  rock: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    // layered sandstone: horizontal strata (v axis = world up on walls), vertical fractures, erosion grit
+    float warp = gfbm(uv * 3., vec2(3.), 5);
+    float n = gfbm(uv * 6., vec2(6.), 6) * .5 + .5;
+    float ly = uv.y * 9. + warp * .55;
+    float li = floor(ly), lf = fract(ly);
+    float lip = smoothstep(.0, .06, lf) * (1. - smoothstep(.82, 1., lf));
+    float bulge = sin(lf * 3.14159);
+    vec2 w = worley(vec2(uv.x * 5., uv.y * 3.) + warp * .9, vec2(5., 3.));
+    float frac = mix(1., smoothstep(.0, .05, w.y - w.x), .55);
+    vec2 w2 = worley(uv * 18. + warp, vec2(18.));
+    float pit = smoothstep(.25, .0, w2.x);
+    float grit = fbm(uv * 64., vec2(64.), 3);
+    h = lip * .3 + bulge * .25 + n * .35 + frac * .35 - pit * .08 + grit * .07;
+    float band = hash12(vec2(mod(li, 9.), 3.7));
+    vec3 c1 = vec3(.56, .28, .16), c2 = vec3(.70, .44, .28), c3 = vec3(.47, .22, .13), c4 = vec3(.78, .58, .42);
+    alb = band < .3 ? c1 : band < .55 ? c2 : band < .8 ? c3 : c4;
+    alb = mix(alb, mix(c1, c2, n), .45);
+    alb *= .78 + .3 * n;
+    alb *= .72 + .28 * frac;
+    alb *= mix(.82, 1., lip);
+    alb *= .9 + .2 * grit;
+    float desert = smoothstep(.55, .8, fbm(uv * 5. + 2.3, vec2(5.), 4));
+    alb = mix(alb, alb * vec3(.55, .5, .48), desert * .35);
+    rough = .9 - bulge * .06; metal = 0.;
+    ao = mix(.5, 1., frac) * mix(.75, 1., lip) * (1. - pit * .3);
+  }`,
+  concrete: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    float n = fbm(uv * 8., vec2(8.), 6);
+    float fine = fbm(uv * 64., vec2(64.), 3);
+    vec2 w = worley(uv * 70., vec2(70.));
+    float pore = smoothstep(.12, .0, w.x) * step(.55, hash12(floor(uv * 70.)));
+    vec2 g = abs(fract(uv * 2.) - .5);
+    float seam = smoothstep(.494, .5, max(g.x, g.y));
+    vec2 tie = fract(uv * 4.) - .5;
+    float hole = smoothstep(.05, .035, length(tie));
+    float stain = smoothstep(.45, .8, fbm(uv * 3. + vec2(0., uv.y * 2.), vec2(3.), 5));
+    h = .6 + n * .2 + fine * .08 - pore * .3 - seam * .5 - hole * .4;
+    alb = vec3(.58, .56, .52) * (.84 + .22 * n + .1 * fine);
+    alb = mix(alb, vec3(.36, .31, .27), stain * .45);
+    alb *= 1. - seam * .4 - hole * .5 - pore * .3;
+    rough = .86 + .1 * fine - stain * .1; metal = 0.;
+    ao = 1. - seam * .5 - hole * .6 - pore * .4;
+  }`,
+  paint: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    float n = fbm(uv * 5., vec2(5.), 5);
+    float fine = fbm(uv * 48., vec2(48.), 4);
+    // crisp industrial panel seams & subtle rivets
+    vec2 g = abs(fract(uv * 2.) - .5);
+    float seam = smoothstep(.492, .5, max(g.x, g.y));
+    float scratch = 0.;
+    for (int i = 0; i < 3; i++) {
+      float fi = float(i);
+      vec2 r = uv * vec2(2., 42. + fi * 17.) + vec2(fi * 3.7, 0.);
+      float s = vnoise(vec2(r.x * 3., r.y), vec2(6., 42. + fi * 17.));
+      scratch += smoothstep(.94, .995, s) * step(.65, vnoise(uv * 5. + fi, vec2(5.)));
+    }
+    float streak = fbm(vec2(uv.x * 18., uv.y * 1.5), vec2(18., 2.), 4);
+    float dust = smoothstep(.48, .82, fbm(uv * 4. + 1.3, vec2(4.), 5));
+    h = .5 + fine * .04 - seam * .38 - scratch * .08;
+    vec3 paint = vec3(.93, .92, .89) * (.94 + .09 * n);
+    vec3 bare = vec3(.62, .63, .65) * (.85 + .3 * fine);
+    alb = mix(paint, bare, clamp(scratch * .45, 0., 1.));
+    alb = mix(alb, alb * vec3(.90, .83, .76), dust * .22);
+    alb *= 1. - smoothstep(.5, .85, streak) * .12 - seam * .22;
+    rough = mix(.42 + .18 * fine + .14 * dust, .28, clamp(scratch * .5, 0., 1.));
+    metal = clamp(scratch * .6 + (1. - dust) * .08, 0., 1.);
+    ao = 1. - seam * .38;
+  }`,
+  corrugated: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    float x = fract(uv.x * 16.);
+    float prof = smoothstep(.0, .18, x) * (1. - smoothstep(.5, .68, x));
+    float n = fbm(uv * 6., vec2(6.), 6);
+    float fine = fbm(uv * 48., vec2(48.), 4);
+    float rust = smoothstep(.7, .86, fbm(uv * 5. + vec2(0., uv.y * 3.), vec2(5.), 6) + fine * .12);
+    float dent = gfbm(uv * 3., vec2(3.), 3);
+    float streak = fbm(vec2(uv.x * 32., uv.y * 1.), vec2(32., 1.), 4);
+    h = prof * .7 + dent * .1 + fine * .03 - rust * .05;
+    alb = vec3(.9, .89, .86) * (.85 + .15 * n);
+    alb *= 1. - smoothstep(.4, .85, streak) * .28 * (1. - uv.y * .3);
+    alb = mix(alb, vec3(.33, .17, .09) * (.7 + .6 * fine), rust * .85);
+    rough = mix(.5 + .15 * fine, .9, rust); metal = rust * .1;
+    ao = mix(.62, 1., prof) * (1. - rust * .1);
+  }`,
+  gunmetal: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    float n = fbm(uv * 8., vec2(8.), 5);
+    float stip = vnoise(uv * 256., vec2(256.));
+    float scratch = 0.;
+    for (int i = 0; i < 4; i++) {
+      float fi = float(i);
+      float a = fi * 1.7;
+      vec2 r = mat2(cos(a), -sin(a), sin(a), cos(a)) * (uv - .5);
+      float s = vnoise(vec2(r.x * 6., r.y * 220.), vec2(1e4));
+      scratch += smoothstep(.95, .995, s) * smoothstep(.5, .7, vnoise(uv * 4. + fi * 3., vec2(4.)));
+    }
+    float wear = smoothstep(.62, .75, fbm(uv * 12., vec2(12.), 5));
+    h = .5 + stip * .06 - scratch * .06;
+    alb = vec3(.9) * (.9 + .1 * n);
+    alb = mix(alb, vec3(1.2), wear * .25);
+    alb = mix(alb, vec3(1.6), clamp(scratch, 0., 1.) * .5);
+    rough = .5 + stip * .18 - wear * .18 - scratch * .2; metal = clamp(wear * .6 + scratch, 0., 1.);
+    ao = 1.;
+  }`,
+  fabric: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    vec2 p = uv * 96.;
+    float wx = sin(p.x * 6.28318) * .5 + .5, wy = sin(p.y * 6.28318) * .5 + .5;
+    float checker = step(.5, fract((floor(p.x) + floor(p.y)) * .5));
+    float weave = mix(wx, wy, checker);
+    float n = fbm(uv * 6., vec2(6.), 5);
+    float dirt = smoothstep(.5, .85, fbm(uv * 4. + 2., vec2(4.), 5));
+    h = weave * .5 + n * .2;
+    alb = vec3(.85) * (.8 + .2 * weave) * (.9 + .15 * n);
+    alb = mix(alb, vec3(.42, .34, .27), dirt * .4);
+    rough = .92; metal = 0.;
+    ao = .8 + .2 * weave;
+  }`,
+  plate: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    // tread / anti-slip plate for floors & catwalks
+    vec2 p = uv * 12.;
+    vec2 c = fract(p) - .5; float odd = mod(floor(p.x) + floor(p.y), 2.);
+    float a = odd > .5 ? .785 : -.785;
+    vec2 r = mat2(cos(a), -sin(a), sin(a), cos(a)) * c;
+    float bar = smoothstep(.09, .05, abs(r.y)) * smoothstep(.36, .3, abs(r.x));
+    float n = fbm(uv * 6., vec2(6.), 5);
+    float rust = smoothstep(.62, .8, n + fbm(uv * 30., vec2(30.), 3) * .2);
+    h = .4 + bar * .4 - rust * .05;
+    alb = vec3(.55, .55, .55) * (.8 + .3 * n);
+    alb = mix(alb, vec3(.32, .2, .12), rust * .7);
+    rough = mix(.45, .85, rust) - bar * .1; metal = 1. - rust;
+    ao = 1. - (1. - bar) * .2;
+  }`,
+  asphalt: /* glsl */ `
+  void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
+    vec2 w = worley(uv * 90., vec2(90.));
+    float agg = smoothstep(.5, .1, w.x);
+    float n = fbm(uv * 5., vec2(5.), 6);
+    float crack = smoothstep(.015, .0, abs(gfbm(uv * 4., vec2(4.), 6))) * smoothstep(.4, .7, n);
+    h = .5 + agg * .2 - crack * .4 + n * .1;
+    alb = vec3(.16, .155, .15) * (.75 + .5 * hash12(floor(uv * 90.)) * agg + .3 * n);
+    alb *= 1. - crack * .4;
+    rough = .9 - agg * .1; metal = 0.;
+    ao = 1. - crack * .5;
+  }`,
+};
+
+export class TextureFactory {
+  constructor(renderer) {
+    this.renderer = renderer;
+    this.scene = new THREE.Scene();
+    this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
+    this.quad = new THREE.Mesh(g, null);
+    this.quad.frustumCulled = false;
+    this.scene.add(this.quad);
+    this.aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    this.cache = {};
+  }
+  target(size, srgb) {
+    const rt = new THREE.WebGLRenderTarget(size, size, {
+      type: THREE.UnsignedByteType,
+      format: THREE.RGBAFormat,
+      colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace,
+      generateMipmaps: true,
+      minFilter: THREE.LinearMipmapLinearFilter,
+      magFilter: THREE.LinearFilter,
+      wrapS: THREE.RepeatWrapping,
+      wrapT: THREE.RepeatWrapping,
+      depthBuffer: false,
+      anisotropy: this.aniso,
+    });
+    return rt;
+  }
+  run(frag, rt, uniforms = {}) {
+    const m = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false });
+    this.quad.material = m;
+    const prev = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(rt);
+    this.renderer.render(this.scene, this.cam);
+    this.renderer.setRenderTarget(prev);
+    m.dispose();
+    return rt.texture;
+  }
+  // returns { map, normalMap, orm }
+  set(name, size = 1024, normalStrength = 4) {
+    if (this.cache[name]) return this.cache[name];
+    const body = NOISE + SURFACES[name];
+    const head = 'varying vec2 vUv; uniform float uTexel, uStrength;\n' + body;
+    const albedo = this.run(head + `
+      void main(){ vec3 a; float h, r, m, o; surf(fract(vUv), a, h, r, m, o); gl_FragColor = vec4(clamp(a, 0., 1.), 1.); }`,
+      this.target(size, true));
+    const normal = this.run(head + `
+      float H(vec2 uv){ vec3 a; float h, r, m, o; surf(fract(uv), a, h, r, m, o); return h; }
+      void main(){
+        float e = uTexel;
+        float hl = H(vUv - vec2(e, 0.)), hr = H(vUv + vec2(e, 0.)), hd = H(vUv - vec2(0., e)), hu = H(vUv + vec2(0., e));
+        vec3 n = normalize(vec3((hl - hr) * uStrength, (hd - hu) * uStrength, 1.));
+        gl_FragColor = vec4(n * .5 + .5, 1.);
+      }`, this.target(size, false), { uTexel: { value: 1 / size }, uStrength: { value: normalStrength * (size / 512) * 0.5 } });
+    const orm = this.run(head + `
+      void main(){ vec3 a; float h, r, m, o; surf(fract(vUv), a, h, r, m, o); gl_FragColor = vec4(clamp(o, 0., 1.), clamp(r, .04, 1.), clamp(m, 0., 1.), 1.); }`,
+      this.target(size, false));
+    return (this.cache[name] = { map: albedo, normalMap: normal, orm });
+  }
+  // arbitrary 2D canvas texture helper
+  static canvas(w, h, draw, srgb = true) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.anisotropy = 8;
+    return t;
+  }
+}
