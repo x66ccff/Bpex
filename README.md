@@ -2,6 +2,8 @@
 
 **约 945 KB，单个 HTML 文件，完全离线运行的 3D 战术竞技（大逃杀）射击游戏。**
 
+**[在线试玩（GitHub Pages）](https://x66ccff.github.io/Bpex/)** · [下载单文件 index.html](https://github.com/x66ccff/Bpex/raw/refs/heads/main/index.html)
+
 无需安装客户端、无需联网下载任何模型、贴图或音频文件——打开 [index.html](./index.html) 即可在支持 WebGL 2 的现代浏览器中直接进入 20 支小队、60 人同屏空降的「赤砂峡谷」。
 
 ---
