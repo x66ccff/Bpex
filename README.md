@@ -20,7 +20,9 @@
 
 [![夜枭在中央中继站前启动声呐，蓝色扫描波穿过货场](./docs/images/sonar.jpg)](https://x66ccff.github.io/Bpex/)
 
-**离线版只有一个 [`index.html`](./index.html) 文件，大小为 758,586 字节。** 下载后双击，用支持 WebGL 2 和 `DecompressionStream` 的浏览器打开即可。模型、材质和声音都在文件里，断网也能打完整局。
+**离线游玩只需一个文件，大小为 758,586 字节。** 右键点击上方「下载离线版」，选择「链接另存为」，保存为 `index.html`。也可以打开 [GitHub 文件页](./index.html)，点击右上角的 **Download raw file**。
+
+双击 `index.html`，用支持 WebGL 2 和 `DecompressionStream` 的浏览器打开。模型、材质和声音都在文件里，断网也能打完整局。
 
 ## 第一次空降
 
