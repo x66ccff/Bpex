@@ -809,6 +809,21 @@ function sPing3(s) {
   s.tone({ type: 'triangle', f: 700, a: 0.002, peak: 0.4, tau: 0.05, hold: 0.03 });
   s.tone({ t: 0.1, type: 'triangle', f: 520, a: 0.002, peak: 0.4, tau: 0.07, hold: 0.03 });
 }
+// Padded glove, compressing fabric and the mass of a plate underneath.
+// No repeated weapon transient; the uppercut adds a separate fracture.
+function sStrike(s){
+  const leather=s.path(s.W(2.41),s.F('lowpass',2750,.57),s.out);
+  s.nz({a:.0007,peak:.875,tau:.013,fx:[['bandpass',s.rr(950,1660),.74,0,370,.028]],to:leather});
+  s.nz({kind:'pink',t:.006,a:.002,peak:1.174,tau:.043,fx:[['bandpass',281,.64,0,133,.067]],to:leather});
+  s.tone({f:s.rr(134,173),f2:47,glide:.046,a:.0014,peak:.48,tau:.029,to:leather});
+  s.nz({t:.015,a:.005,peak:.136,tau:.053,fx:[['bandpass',660,.81]]});
+  grains(s,7,.004,.041,1530,3990,.185);
+}
+function sPass(s){
+  whoosh(s,0,313,1294,.118,1.069,s.out,.78);
+  whoosh(s,.026,1970,318,.097,.382,s.out,.634,'white');
+  s.nz({kind:'brown',a:.058,peak:.65,tau:.043,fx:[['lowpass',397]]});
+}
 function sRadio(s) {
   s.nz({ a: 0.002, peak: 0.45, tau: 0.02, hold: 0.06, fx: [['bandpass', 2000, 0.8], ['highpass', 500]] });
   s.nz({ t: 0.09, a: 0.0003, peak: 0.4, tau: 0.003, fx: [['bandpass', 2500, 2]] });
@@ -902,6 +917,7 @@ function sTom(s) {
 // normalisation would leave them too quiet (hit markers etc.).
 const D = (dur, n, fn, o = {}) => ({ dur, n, fn, ch: o.ch || 1, norm: o.norm ?? 0.9, vr: o.vr ?? 0.03, rms: o.rms ?? null });
 const DEFS = { // ordered by render priority
+  strike:D(.289,6,sStrike,{vr:.093}), handRush:D(.282,3,sPass,{vr:.094}),
   casing: D(.34,5,sCase,{vr:.09}), webbing:D(.3,5,sGear,{vr:.09}),
   ar: D(0.6, 9, sAR, { ch: 2, norm: 0.95, vr: 0.035 }),
   bay:D(.97,4,sBay,{vr:.033}), report_echo: D(.48,5,sReportEcho,{vr:.065}), breech:D(.21,9,sBreech,{vr:.087}),
@@ -1065,7 +1081,7 @@ export class Audio {
     for (const k in this.lv) this.lv[k] = 0;
     this.reflectors=null; this.indoors=false; this.roomMix=0; this.headroom=12; this.front=12;
     this._stopHeal(0.05); this._stopSlide(0.05); this._shock = this._blastPulse = 0;
-    this.endSpeech();
+    this.endSpeech();this.channelUntil=0;
   }
   /** Debug: active voices per category. */
   stats() {
@@ -1734,28 +1750,69 @@ export class Audio {
     this._play('snap',{bus:'ui',cat:'foley',gain:.23,rate:1.3});
   }
   endSpeech() {
-    if (!this.ctx || !this.comVoice) return;
+    if(!this.ctx)return;
     const now=this.ctx.currentTime;
-    if(this.comVoice.end>now)this.comVoice.g.gain.setTargetAtTime(0,now,.009);
-    this.comVoice=null;this.speechUntil=0;
-    this.accent(.008,1);
+    for(const v of [this.comVoice,this.comEnd,this.comBed,this.echo]){
+      if(!v||v.end<=now)continue;
+      v.g.gain.setTargetAtTime(0,now,.008);
+      if(v.src)v.src.stop(now+.041);
+      v.end=now-.01;
+    }
+    this.comVoice=this.comEnd=this.comBed=this.echo=null;
+    if(this.speechUntil>now){this.speechUntil=0;this.accent(.008,1)}
   }
-  speak(key,rate,pan,duration,pa=false,hot=false) {
+  speak(key,rate,pan,duration,pa=false,hot=false,rival=null) {
     if(!this._ok()||!this.bank[key])return;
+    const now=this.ctx.currentTime,who=Number(key[3]);
+    const link=!pa&&!rival;
+    const recent=now<this.channelUntil;
+    const same=recent&&who===this.channel;
     this.endSpeech();
-    this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',gain:pa?.192:.127,rate:pa?1.32:1.11,pan});
-    this.speechUntil=this.ctx.currentTime+duration+.03;
+    const pos=rival?this._spatial({x:rival.x,y:rival.y+1.5,z:rival.z},38,11):null;
+    if(!rival&&!same)this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',
+      gain:pa?.192:recent?.054:.105,rate:pa?1.32:1.19,pan});
+    this.channel=link?who:null;
+    this.channelUntil=link?now+duration+.71:0;
+    this.speechUntil=now+duration+.038;
     this.speechBed=pa?.78:hot?.576:.674;
     this.accent(duration+.025,this.speechBed);
-    const who=Number(key[3]);
-    this.comVoice=this._play(key,{bus:'ui',cat:'call',cap:2,gain:pa?1.105:hot?1.028:.977,vr:0,
-      pan,rate:pa?rate:1,when:.038,wet:pa?.119:.037,radio:pa?0:who+1});
-    if(!pa){
-      // Soft carrier behind the words, distinct press and release.
-      this._play('radio',{bus:'ui',cat:'squelch',gain:hot?.039:.023,rate:.393,lp:2840,pan,when:.077});
-      if(hot)this._play('webbing',{bus:'sfx',cat:'gear',gain:.086,rate:.64,lp:1930,pan:-pan,when:.018});
-      this._play('radio',{bus:'ui',cat:'squelch',gain:.066,when:duration+.035,lp:3580,rate:1.23,pan});
+    this.comVoice=this._play(key,{bus:rival?'sfx':'ui',cat:'call',cap:2,vr:0,
+      gain:rival?1.37:pa?1.105:hot?1.028:.977,rate:pa?rate:1,pan,sp:pos,
+      when:.038,wet:rival?(this.indoors?.249:.144):pa?.119:.031,
+      lp:rival?6320:0,radio:link?who+1:0});
+    if(rival&&pos){
+      // First bounce from the other side of the camera, well below the
+      // direct voice. Only nearby world speech reaches the environment.
+      this.echo=this._play(key,{bus:'sfx',cat:'callRoom',cap:2,vr:0,
+        gain:pos.g*(this.indoors?.28:.164),lp:2780,pan:-pos.pan*.9,
+        when:.065+Math.min(.033,pos.d*.004)});
     }
+    if(link){
+      // Keep the connection open over a quick reply. Only the person
+      // using the receiver has a carrier and a release click.
+      if(!same)this.comBed=this._play('radio',{bus:'ui',cat:'squelch',
+        gain:hot?.025:.016,rate:.438,lp:2700,pan,when:.077});
+      if(hot)this._play('webbing',{bus:'sfx',cat:'gear',gain:.086,rate:.64,lp:1930,pan:-pan,when:.018});
+      this.comEnd=this._play('radio',{bus:'ui',cat:'squelch',
+        gain:.045,when:duration+.124,lp:3480,rate:1.49,pan});
+    }
+  }
+  // Four adjacent windows of the actual utterance, in audio clock time.
+  // Use the feedback on the HUD, world marker and subtitle alike.
+  speechBars(){
+    const v=this.comVoice,b=v?.src?.buffer;
+    if(!b)return;
+    const rate=v.src.playbackRate.value,step=Math.round(b.sampleRate*.021);
+    const x=b.getChannelData(0),end=x.length+Math.floor((this.ctx.currentTime-v.end)*b.sampleRate*rate);
+    if(end<=0||end>x.length+4*step)return;
+    const bars=this._bars??=new Float32Array(4);
+    for(let j=0;j<4;j++){
+      let power=0;
+      const k=end-step*j;
+      for(let i=Math.max(0,k-step);i<Math.min(k,x.length);i+=9)power+=x[i]*x[i];
+      bars[j]=Math.min(1,Math.sqrt(power*9/step)*4.73);
+    }
+    return bars;
   }
   radio() { this._play('radio', { bus: 'ui', cat: 'ui', gain: 0.17 }); }
   uiHover() { this._play('ui_hover', { bus: 'ui', cat: 'ui', gain: 0.35, cap: 3 }); }

@@ -212,6 +212,7 @@ export class ViewModel {
     // free sockets in camera space
     this.fist = sock(this.root, [-0.05, -0.1, -0.42], [0, 0, 0], [0, 0, 0], POSE.fist);
     this.projector=new Emitter(this.root);
+    this.closedFist=POSE.fist;this.carryGrip=POSE.mag;
     this.trolley=this.buildBrake();
     this.root.add(this.trolley);
     this.castL=sock(this.root,[-.161,-.12,-.38],[0,0,0],[0,0,0],POSE.relax);
@@ -922,7 +923,7 @@ export class ViewModel {
     st.move = damp(st.move, grounded ? clamp(speed / 6.5, 0, 1.4) : 0, 8, dt);
     st.air = damp(st.air, grounded ? 0 : 1, 5, dt);
     st.gm = approach(st.gm, s.grenade ? 1 : 0, dt / 0.34);
-    st.hol = approach(st.hol, s.holster ? 1 : 0, dt / (s.holster?.223:.161));
+    st.hol = s.fired?0:approach(st.hol, s.holster ? 1 : 0, dt / (s.holster?.223:.161));
     if (!!s.crouch !== st.prevCrouch) { this.bounce.v.x -= 0.22; this.bounce.v.y -= 0.5; st.prevCrouch = !!s.crouch; }
     if (!grounded && st.prevGround) { this.bounce.v.x -= 0.3; this.bounce.v.y += 0.6; }
     st.prevGround = grounded;
@@ -963,7 +964,15 @@ export class ViewModel {
     R.x += 0.06 * sp + (c2 - 0.5) * 0.08 * sa; R.y += 0.5 * sp + s1 * 0.05 * sa; R.z += 0.55 * sp + s1 * 0.07 * sa;
     // slide / crouch / air
     P.y -= (0.022*st.slide + 0.007*st.crouch)*k; P.x -= 0.012*st.slide*k; R.z += (0.32*st.slide - 0.03*st.crouch)*k;
-    P.y += 0.008 * st.air * k; R.x += 0.035 * st.air * k;
+    // Arms lag the take-off impulse, separate in free fall and square back
+    // up before landing. Suppress the pose for ADS, fire and scripted moves.
+    const floating=!s.cable&&!s.mantle&&!s.flare&&reload<0&&heal<0&&insp<0&&punch<0;
+    const vz=floating&&!grounded?clamp((s.vertical||0)/8,-1,1):0;
+    st.lag=damp(st.lag||0,vz,grounded?23:12,dt);
+    const jump=k*(floating?1:0)*(1-st.gm)*(1-st.slide);
+    const curl=st.lag*jump,hang=st.air*jump*(.53+.47*st.spr);
+    P.x+=.026*hang-.014*curl;P.y+=.009*hang-.033*curl;P.z+=.047*hang-.011*curl;
+    R.x+=.046*hang-.126*curl;R.y-=.079*hang;R.z-=.154*hang+.058*curl;
     // sway / bounce springs
     R.x += sw.x.x; R.y += sw.x.y; R.z += sw.x.z;
     P.x -= sw.x.y * 0.09; P.y += sw.x.x * 0.06;
@@ -1327,17 +1336,23 @@ export class ViewModel {
     }else st.show=0;
     const brake=this.trolley;
     brake.visible=false;
-    if(s.cable?.grab>.001){
-      // Project the *world cable* into the separate weapon camera. Looking
-      // away lets the working hand leave the screen without dragging the wire.
+    if(s.cable?.w>.001){
+      // Carry the detached ascender across the parapet. Once the rollers
+      // close, the grip follows the actual cable in the world camera.
       const a=s.cable,l=a.l;
       const q=brake.hold.set(l.base.x-l.nx*.45,a.holdY,l.base.z-l.nz*.45).project(this.E.camera);
-      const v=a.grab*(1-ss(.69,1.13,Math.abs(q.x)))*(1-ss(.68,1.16,Math.abs(q.y)));
-      if(v>.008&&q.z<1&&q.z>-.97){
+      const valid=q.z<1&&q.z>-.97;
+      const align=valid?a.grab*(1-ss(.69,1.13,Math.abs(q.x)))*(1-ss(.68,1.16,Math.abs(q.y))):0;
+      const carry=a.down?ss(.024,.248,a.t)*(1-ss(.55,.74,a.t)):0;
+      const v=Math.max(align,carry);
+      if(v>.008){
         const proj=this.E.vmCamera.projectionMatrix.elements;
+        const latch=align/v,reach=ss(.13,.6,a.t);
+        const x=valid?.364*q.x/proj[0]:0,y=valid?.364*q.y/proj[5]:0;
         brake.visible=true;
-        brake.position.set(.364*q.x/proj[0]-.315*(1-v),.364*q.y/proj[5]-.26*(1-v),-.364+.046*(1-v));
-        brake.rotation.set(-.129,.074+.314*(1-v),-.033+.008*Math.sin(T*28)-.574*(1-v));
+        brake.position.set(lerp(-.111+.083*reach,x,latch)-.246*(1-v),
+          lerp(-.081+.081*reach,y,latch)-.246*(1-v),-.364+.046*(1-v)+.021*(1-latch));
+        brake.rotation.set(-.129+.26*(1-latch),.074+.59*(1-latch),-.033+.008*Math.sin(T*28)-.574*(1-v)-.255*(1-latch));
         brake.updateMatrixWorld(true);
         const grip=ss(.005,.305,v);
         for(const item of lList)item[1]*=1-grip;
@@ -1356,7 +1371,7 @@ export class ViewModel {
     this.updateFX(dt, G, isAR, ldx, ldy);
 
     // ammo counter / pips
-    if (isAR) this.drawCounter(G, counterVal, cap);
+    if (isAR) this.drawCounter(G, counterVal, cap, s.magOut?clamp((reload-.235)/.42,0,1):-1);
     else for (let i = 0; i < G.pips.length; i++) { const p = G.pips[i]; p.visible = i < cap; p.material = i < pipsVal ? this.pipOn : this.pipOff; }
 
     // fov
@@ -1494,14 +1509,26 @@ export class ViewModel {
     this.light.intensity = ft < 0.12 ? (isAR ? 0.5 : 1.1) * Math.exp(-ft * 45) : 0;
   }
 
-  drawCounter(G, n, cap) {
+  drawCounter(G,n,cap,load=-1) {
     n = Math.max(0, n | 0);
-    const key = n + '/' + cap;
+    const key = load<0?n+'/'+cap:'reload'+Math.floor(12*load);
     if (G.counter.last === key) return;
     G.counter.last = key;
     const g = G.counter.g, w = 128, h = 64;
     const low = n < 6, col = low ? '#ff4b3a' : '#70ebff';
     g.fillStyle = '#020a0d'; g.fillRect(0, 0, w, h);
+    if(load>=0){
+      // The two chevrons climb in step with the magazine, then return
+      // to the live count on the same frame as the seating click.
+      g.strokeStyle=g.fillStyle='#ffc45f';g.lineWidth=7;
+      for(const y of [21,38]){
+        const a=y-load*6;
+        g.beginPath();g.moveTo(38,a+9);g.lineTo(64,a-3);g.lineTo(90,a+9);g.stroke();
+      }
+      g.fillRect(11,54,106*load,5);
+      G.counter.tex.needsUpdate=true;
+      return;
+    }
     g.font = 'bold 50px Consolas, "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = low ? 'rgba(255,75,58,0.12)' : 'rgba(112,235,255,0.1)'; g.fillText('88', w / 2, h / 2 - 5);
     g.fillStyle = col; g.shadowColor = col; g.shadowBlur = 3; g.fillText(String(Math.min(n, 99)).padStart(2, '0'), w / 2, h / 2 - 5); g.shadowBlur = 0;

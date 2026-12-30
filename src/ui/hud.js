@@ -6,7 +6,7 @@ import {clamp} from '../core/math.js';
 import { G } from '../game/state.js';
 import { LEGENDS, equipped, MEDS, EVO, TIERS, tierOf, PING_KINDS, SQUAD_COLORS, RING } from '../game/defs.js';
 import { squadsLeft, unitColor } from '../game/combat.js';
-import { smartMed, displayedRounds } from '../game/player.js';
+import { smartMed, betweenMags } from '../game/player.js';
 import { input } from '../core/input.js';
 import { lineOfSight } from '../world/collision.js';
 
@@ -82,6 +82,7 @@ export class HUD {
     if (!P) return;
     const s = this.s;
     const D = G.drop;
+    this.signal=G.radio?.voiceUntil>G.t?G.A?.speechBars():null;
     if(G.pair){this.drawAction(s,G.pair);return}
     if(G.watch?.unit){
       this.drawSpectator(s);
@@ -120,7 +121,8 @@ export class HUD {
   // ---------- crosshair & hit feedback ----------
   armorEffects(s,P) {
     const g=this.g,w=this.w,h=this.h,cx=w*.5,cy=h*.5;
-    const age=G.t-P.evoAt, hurt=G.t-(P.crackedAt??-9);
+    const restored=G.t-(P.restored??-8);
+    const age=Math.min(G.t-P.evoAt,restored), hurt=G.t-(P.crackedAt??-9);
     if(age<1.84 || hurt<.52) {
       const sh=TIERS[tierOf(P.shieldMax)].color;
       const broke=hurt<.52;
@@ -148,8 +150,8 @@ export class HUD {
         g.save();g.globalAlpha=Math.min(1,t*10,(1-t)*6);
         this.slant(x,y,258*s,31*s,'#081323de',6*s);
         this.slant(x+3*s,y,6*s,31*s,col,5*s);
-        this.text(P.evoLoot?'红甲已装备':'进化护甲  ↑  '+TIERS[tierOf(P.shieldMax)].name[0]+'甲',x+19*s,y+15*s,16*s,WHITE,'left',800);
-        this.text(P.shieldMax+'  上限',x+241*s,y+16*s,13*s,col,'right',800);
+        this.text(age===restored?'处决成功  ·  生命护甲回满':P.evoLoot?'红甲已装备':'进化护甲  ↑  '+TIERS[tierOf(P.shieldMax)].name[0]+'甲',x+19*s,y+15*s,16*s,WHITE,'left',800);
+        this.text(age===restored?'KO':P.shieldMax+'  上限',x+241*s,y+16*s,13*s,col,'right',800);
         g.restore();
       }
     }
@@ -235,7 +237,8 @@ export class HUD {
       const prog = 1 - P.reload/P.reloadTotal;
       g.lineWidth = 3*s; g.strokeStyle='rgba(0,0,0,.4)'; g.beginPath(); g.arc(cx,cy,26*s,0,TAU); g.stroke();
       g.strokeStyle = WHITE; g.beginPath(); g.arc(cx,cy,26*s,-Math.PI/2,-Math.PI/2+TAU*prog); g.stroke();
-      this.text('装填中',cx,cy+46*s,13*s,WHITE,'center');
+      const ready=P.gun?'逐发装填':prog<.655?'装填中':P.reloadEmpty&&prog<.805?'上膛中':'举枪中';
+      this.text(ready,cx,cy+46*s,14*s,WHITE,'center');
     } else if (!P.grenade && !P.holster && P.ammo[P.gun] <= Math.ceil(equipped(P).cap * 0.15)) {
       this.text(P.ammo[P.gun] === 0 ? '[R] 装填' : '弹药不足  [R]', cx, cy + 46 * s, 13 * s, P.ammo[P.gun] === 0 ? RED : '#ffc04a', 'center');
     }
@@ -343,7 +346,7 @@ export class HUD {
       const bw=this.measure(label,13*s)+32*s,bh=23*s;
       if(tags.some(t=>Math.abs(x-t.x)<124*s&&Math.abs(y-t.y)<31*s))y+=y<cy?32*s:-32*s;
       y=Math.max(78*s,Math.min(h-116*s,y));
-      if(G.radio?.until>G.t&&x<419*s&&Math.abs(h-285*s-y)<34*s)y=h-329*s;
+      if(G.radio?.until>G.t&&x<419*s&&Math.abs(h-279*s-y)<37*s)y=h-323*s;
       if(visible&&!u.down&&d<3.9&&p.y<96*s&&middle.y<cy+58*s){
         x=Math.max(74*s,Math.min(w-74*s,middle.x+(middle.x>cx?-1:1)*Math.min(147*s,279*s/d)));
         y=Math.max(92*s,middle.y-52*s);
@@ -372,7 +375,7 @@ export class HUD {
         this.text('+',left+14*s,y,18*s,WHITE,'center',800);
         if(u.recover>0){g.strokeStyle=col;g.lineWidth=2*s;g.beginPath();g.arc(left+14*s,y,9*s,-Math.PI/2,-Math.PI/2+TAU*u.recover/3);g.stroke()}
       } else if(talk) {
-        for(let b=0;b<4;b++){const l=(3+8*Math.abs(Math.sin(b*1.28+G.rt*17)))*s;this.rect(left+(8+b*3)*s,y-l/2,1.8*s,l,col)}
+        this.meter(left+7*s,y,s,col);
       } else this.text(i+1,left+13*s,y,13*s,col,'center',800);
       this.text(label,left+23*s,y,13*s,col,'left',700);
       if(edge) {
@@ -600,22 +603,48 @@ export class HUD {
   }
   measure(t, size) { this.font(size); return this.g.measureText(t).width; }
 
+  portrait(id,x,y,w,h,col){
+    const g=this.g;
+    g.save();
+    this.slant(x,y,w,h,PANEL2,w*.11);
+    g.clip();
+    if(this.faces?.[id])g.drawImage(this.faces[id],x,y,w,h);
+    this.rect(x,y+h-3*this.s,w,3*this.s,col);
+    g.restore();
+  }
+  meter(x,y,s,col){
+    for(let i=0;i<4;i++){
+      const h=(2+11*(this.signal?.[i]||0))*s;
+      this.rect(x+i*3.6*s,y-h/2,2*s,h,col);
+    }
+  }
+  caption(s,R,y,cinema=false){
+    const g=this.g,u=R.speaker,live=R.voiceUntil>G.t;
+    const color=R.color,face=u&&!u.team;
+    const name=u?.team?'敌方  '+R.name:R.name;
+    const size=s*(cinema?17:16),label=this.measure(name,15*s);
+    const w=(face?90:45)*s+label+this.measure(R.text,size);
+    const fade=Math.min(1,(R.until-G.t)/.273);
+    const x=cinema?(this.w-w)*.5:(34-9*clamp(1-(G.t-R.start)*8,0,1))*s;
+    const tx=x+(face?54:13)*s;
+    g.save();g.globalAlpha=fade;
+    this.slant(x,y-21*s,w,42*s,u?.team?'#2a1012ea':'#07121fe8',7*s);
+    if(face)this.portrait(u.legend,x,y-21*s,44*s,42*s,color);
+    else this.slant(x,y-21*s,10*s,42*s,color,7*s);
+    this.text(name,tx,y,15*s,color,'left',800);
+    if(live)this.meter(tx+label+6*s,y,s,color);
+    else this.rect(tx+label+11*s,y-6*s,1*s,12*s,color);
+    this.text(R.text,tx+label+25*s,y,size,WHITE,'left',650);
+    g.restore();
+  }
   // ---------- bottom left: squad + self ----------
   drawSquad(s) {
     const g = this.g, P = G.player, L = LEGENDS[G.legend];
     const x0 = 34 * s, yb = this.h - 34 * s;
     // self panel
     const pw = 320 * s, ph = 70 * s, py = yb - ph;
-    const face=(id,x,y,w,h,color)=>{
-      g.save();
-      this.slant(x,y,w,h,PANEL2,w*.11);
-      g.clip();
-      if (this.faces?.[id]) g.drawImage(this.faces[id],x,y,w,h);
-      this.rect(x,y+h-3*s,w,3*s,color);
-      g.restore();
-    };
     this.slant(x0+45*s,py,323*s,ph,'rgba(6,15,26,.79)',10*s);
-    face(G.legend,x0,py,72*s,ph,L.color);
+    this.portrait(G.legend,x0,py,72*s,ph,L.color);
     const bx=x0+80*s,bw=236*s;
     const tier=tierOf(P.shieldMax),shc=TIERS[tier].color,segs=P.shieldMax/25;
     const next=TIERS[tier+1],progress=next?(P.evo-EVO[tier])/(EVO[tier+1]-EVO[tier]):1;
@@ -654,7 +683,7 @@ export class HUD {
       const h = 38 * s; ty -= h + 6 * s;
       const col = SQUAD_COLORS[i];
       this.slant(x0,ty,270*s,h,PANEL,7*s);
-      face(u.legend,x0,ty,41*s,h,col);
+      this.portrait(u.legend,x0,ty,41*s,h,col);
       this.text(u.name,x0+50*s,ty+11*s,13*s,u.alive?WHITE:GREY,'left',700);
       if(u.alive){
         const d=Math.round(Math.hypot(P.x-u.x,P.y-u.y,P.z-u.z));
@@ -662,12 +691,9 @@ export class HUD {
         g.save();g.translate(x0+102*s,ty+11*s);g.rotate(a);g.fillStyle=col;
         g.beginPath();g.moveTo(0,-6*s);g.lineTo(4*s,5*s);g.lineTo(0,3*s);g.lineTo(-4*s,5*s);g.fill();g.restore();
         this.text(d+'m'+(u.y-P.y>3?' ↑':P.y-u.y>3?' ↓':''),x0+113*s,ty+11*s,12*s,col);
-        if(G.radio?.speaker===u&&G.radio.voiceUntil>G.t)for(let j=0;j<4;j++){
-          const a=(4+Math.abs(Math.sin(G.rt*15+j*1.3))*8)*s;
-          this.rect(x0+(168+j*3.5)*s,ty+11*s-a/2,2*s,a,col);
-        }
+        if(G.radio?.speaker===u&&G.radio.voiceUntil>G.t)this.meter(x0+168*s,ty+11*s,s,col);
       }
-      const status = !u.alive ? P.beacons?'可召回':'已淘汰' : u.action?.finish?'遭到处决':u.down ? (u.recover > 0 ? '救援中' : `倒地 ${Math.ceil(u.downUntil - G.t)}s`) : u.air ? '跳伞中' : u.ai?.reviving ? '救援队友' : u.ai?.guarding ? '火力掩护' : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '打电中' : '打药中') : u.ai?.target ? '交战中' : G.ping && G.ping.until > G.t ? PING_KINDS[G.ping.kind] : '跟随';
+      const status = !u.alive ? P.beacons?'可召回':'已淘汰' : u.action?.finish?(u.action.a===u?'处决敌人':'遭到处决'):u.down ? (u.recover > 0 ? '救援中' : `倒地 ${Math.ceil(u.downUntil - G.t)}s`) : u.air ? '跳伞中' : u.ai?.reviving ? '救援队友' : u.ai?.guarding ? '火力掩护' : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '打电中' : '打药中') : u.ai?.target ? '交战中' : G.ping && G.ping.until > G.t ? PING_KINDS[G.ping.kind] : '跟随';
       this.text(status, x0 + 257 * s, ty + 11 * s, 11 * s, !u.alive ? GREY : u.down ? RED : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '#38c8ff' : '#5eff8a') : u.ai?.target ? '#ffc04a' : GREY, 'right');
       if (u.alive) {
         const w = 202 * s, bx2 = x0 + 50 * s;
@@ -732,13 +758,14 @@ export class HUD {
     this.slant(cx,cy,cw,ch,'rgba(6,15,26,.85)',10*s);
     this.slant(cx+8*s,cy,cw-8*s,2*s,W.color,1);
     this.rect(cx + cw - 6 * s, cy + 8 * s, 3 * s, ch - 16 * s, W.color);
-    const ammo = selected===P.gun?displayedRounds(P):P.ammo[selected], low = ammo <= Math.ceil(W.cap * 0.2);
+    const ammo=P.ammo[selected], loading=selected===P.gun&&betweenMags(P), low=ammo<=Math.ceil(W.cap*.2);
     if (P.grenade) {
       this.text(String(P.frags), x1 - 18 * s, cy + 38 * s, 44 * s, WHITE, 'right', 700);
       this.text('破片手雷', cx + 22 * s, cy + 22 * s, 15 * s, WHITE, 'left', 700);
       this.text(P.frags>1?'左键投掷  ·  按住 G 备好下一枚':'左键投掷  ·  G 收起', cx + 22 * s, cy + 49 * s, 13 * s, '#cce0e9','left',600);
     } else {
-      this.text(String(ammo).padStart(2, '0'), x1 - 64 * s, cy + 38 * s, 46 * s, low ? '#ff5a3c' : WHITE, 'right', 700);
+      if(loading)this.text('装填',x1-64*s,cy+38*s,24*s,'#ffd28a','right',800);
+      else this.text(String(ammo).padStart(2, '0'), x1 - 64 * s, cy + 38 * s, 46 * s, low ? '#ff5a3c' : WHITE, 'right', 700);
       this.text(`/ ${W.cap}`, x1 - 18 * s, cy + 46 * s, 15 * s, GREY, 'right', 600);
       this.text(W.name, cx + 22 * s, cy + 22 * s, 17 * s, WHITE, 'left', 700);
       this.text(`${W.id}  ·  ${W.type}`, cx + 22 * s, cy + 43 * s, 11 * s, GREY);
@@ -746,7 +773,8 @@ export class HUD {
       this.slant(cx + 22 * s, cy + 54 * s, 52 * s, 15 * s, W.color, 3 * s);
       this.text(mode, cx + 48 * s, cy + 61.5 * s, 10 * s, '#121416', 'center', 800, false);
       const bars=(cw-144*s)/W.cap;
-      for(let i=0;i<W.cap;i++)this.rect(x1-165*s+i*bars,cy+64*s,bars-1*s,5*s,i<ammo?(low?'#ff653a':W.color):'#414955');
+      const steps=loading?clamp((.765-P.reload/P.reloadTotal)/.42,0,1)*W.cap:ammo;
+      for(let i=0;i<W.cap;i++)this.rect(x1-165*s+i*bars,cy+64*s,bars-s,5*s,i<steps?(loading?'#ffbd62':low?'#ff653a':W.color):'#414955');
       if (P.holster) this.text('已收枪', cx + 90 * s, cy + 61 * s, 11 * s, GREY);
     }
     // secondary weapon slot
@@ -786,12 +814,11 @@ export class HUD {
   drawAction(s,r){
     const {a,b,time:t,finish:f,span}=r;
     const col=f?'#ff734e':'#59f5c6',w=this.w,h=this.h,cx=w*.5,g=this.g;
-    const full=clamp(Math.min(t,span-t)*5,0,1);
-    const edge=h*.057*full;
-    this.rect(0,0,w,edge,'#050b10');this.rect(0,h-edge,w,edge,'#050b10');
+    const edge=15*s;
     const y=h-86*s;
     const you=a===G.player;
-    const label=f?(you?['矢量超载','信号截断','脉冲封锁'][a.legend]:'正在被处决'):(you?'紧急救援':'正在被救援');
+    const move=t<1.77?'螺旋暴风踢':t<4.44?'连击  × '+(r.hits||0):'升龙拳';
+    const label=f?(you?move:'正在被处决'):(you?'拉起队友':'正在被救援');
     const partner=you?b:a;
     this.slant(cx-182*s,y-27*s,364*s,49*s,'#07121bde',11*s);
     this.text(label,cx-158*s,y-9*s,16*s,col,'left',800);
@@ -799,7 +826,14 @@ export class HUD {
     this.text((span-t).toFixed(1)+' s',cx+157*s,y-9*s,16*s,WHITE,'right',750);
     this.rect(cx-157*s,y+8*s,314*s,3*s,'#8191a4');
     this.rect(cx-157*s,y+8*s,314*s*t/span,3*s,col);
-    this.text(you?'松开 E 中止':f?'队友可射击对手打断':'救援中  ·  已止血',cx,h-20*s,13*s,WHITE,'center');
+    const help=Math.max(12,16*s),baseline=h-29*s;
+    this.slant(cx-104*s,baseline-17*s,208*s,34*s,'#081523cc',7*s);
+    if(you){
+      this.rect(cx-12*s,baseline-12*s,24*s,24*s,WHITE);
+      this.text('E',cx,baseline,help,'#0a151b','center',850,false);
+      this.text('松开',cx-19*s,baseline,help,WHITE,'right',750);
+      this.text('中止',cx+19*s,baseline,help,WHITE,'left',750);
+    }else this.text(f?'队友可射击对手打断':'救援中  ·  已止血',cx,baseline,help,WHITE,'center',750);
     if(G.player.outside||G.t-a.lastHit<2.4||G.t-b.lastHit<2.4){
       const risk=(f&&!you)?b:a;
       this.slant(cx-139*s,edge+8*s,278*s,31*s,'#0a131de0',8*s);
@@ -811,15 +845,15 @@ export class HUD {
       this.rect(x,ry+8*s,131*s*clamp(risk.hp/100,0,1),6*s,risk.hp<40?RED:WHITE);
     }
     const R=G.radio;
-    if(R?.action===r&&R.until>G.t){
-      const x=cx-(this.measure(R.text+R.name,16*s)+23*s)/2;
-      this.rect(x-11*s,y-73*s,(cx-x)*2+22*s,32*s,'#030d17bf');
-      this.text(R.name,x,y-57*s,16*s,R.color);
-      this.text(R.text,x+this.measure(R.name,16*s)+22*s,y-57*s,16*s,WHITE);
-    }
+    if(R?.action===r&&R.until>G.t)this.caption(s,R,y-58*s,true);
     if(f){
-      const light=1-clamp(Math.abs(t-5.087)*8,0,1);
-      if(light>0){g.globalAlpha=light*.21;this.rect(0,edge,w,h-2*edge,'#ffdbb4');g.globalAlpha=1}
+      const light=clamp(1-(t-(r.impact??-3))*9,0,1);
+      if(light>0){
+        const end=r.hits===13;
+        const f=g.createRadialGradient(cx,h*.48,h*.18,cx,h*.48,w*.56);
+        f.addColorStop(0,'#0000');f.addColorStop(1,you?'#fff2b7':'#d63012');
+        g.globalAlpha=light*(end?.61:you?.129:.347);this.rect(0,0,w,h,f);g.globalAlpha=1;
+      }
     }
     this.drawGrenadeThreat(s);
   }
@@ -1102,17 +1136,8 @@ export class HUD {
       if (B.sub) this.text(B.sub, cx, y + 27 * s, 13 * s, '#f0d8d0', 'center', 600);
       this.g.globalAlpha = 1;
     }
-    const R = G.radio;
-    if (R && R.until > G.t) {
-      const a = Math.min(1, (R.until - G.t) / 0.4);
-      this.g.globalAlpha = a;
-      const x = 34 * this.s, y = this.h - 300 * this.s;
-      this.slant(x, y, Math.max(300*s,this.measure(R.text+R.name,14*s)+54*s), 30*s, PANEL, 6*s);
-      this.rect(x + 4 * s, y + 4 * s, 3 * s, 22 * s, R.color);
-      this.text(R.name, x + 14 * s, y + 15 * s, 14 * s, R.color, 'left', 700);
-      this.text(R.text, x + 14 * s + this.measure(R.name, 14 * s) + 10 * s, y + 15 * s, 14 * s, WHITE);
-      this.g.globalAlpha = 1;
-    }
+    const R=G.radio;
+    if(R?.until>G.t)this.caption(s,R,this.h-279*s);
   }
   // ---------- drop HUD ----------
   drawShip(s) {

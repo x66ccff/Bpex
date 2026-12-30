@@ -75,6 +75,8 @@ export function armory(vm){
   const hand=vm.hands.map((h,i)=>grasp(vm,h,sockets[i]));
   const flat=vm.hands.map((h,i)=>grasp(vm,h,sockets[i],
     [.018,.06,.035,.027,.067,.047,.03,.07,.045,.07,.095,.072,.134,.91,.12,.382,.073,.026]));
+  const hold=vm.hands.map((h,i)=>grasp(vm,h,sockets[i],vm.carryGrip));
+  const fist=vm.hands.map((h,i)=>grasp(vm,h,sockets[i],vm.closedFist));
   const main=firearm(vm,g,g.root),mag=firearm(vm,g,g.mag),bolt=firearm(vm,g,g.ch);
   const skin=new Map();
   return {sockets,
@@ -97,11 +99,19 @@ export function armory(vm){
         bones[i<3?20:i%2?13:9].add(obj);
         return obj;
       });
-      return {pieces,mag:pieces[1],bolt:pieces[2]};
+      let clenched=false;
+      return {pieces,mag:pieces[1],bolt:pieces[2],clench(use){
+        if(clenched===use)return;
+        clenched=use;
+        for(let i=0;i<2;i++){
+          const src=(use===2?hold:use?fist:hand)[i].children;
+          pieces[3+i].children.forEach((o,k)=>o.geometry=src[k].geometry);
+        }
+      }};
     },
     dispose(){
       for(const colors of skin.values())for(const m of colors)m.dispose();
-      for(const obj of [main,mag,bolt,...hand,...flat])for(const o of obj.children)if(!o.material.map)o.geometry.dispose();
+      for(const obj of [main,mag,bolt,...hand,...flat,...fist,...hold])for(const o of obj.children)if(!o.material.map)o.geometry.dispose();
     }
   };
 }

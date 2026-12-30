@@ -27,7 +27,15 @@ export function buildLifts(W,pads){
           bx+.94>b.minX&&bz+.94>b.minZ&&bx-.94<b.maxX&&bz-.94<b.maxZ))continue;
         const diff=Math.max(Math.abs(ground(bx+.64,bz)-by),Math.abs(ground(bx-.64,bz)-by),
           Math.abs(ground(bx,bz-.64)-by),Math.abs(ground(bx,bz+.64)-by));
-        const cost=(freeAt(tx,tz,1.02,s.y)?2:0)+(freeAt(bx,bz,1.67,by)?3:0)+
+        // Leave room for the next stride as well as the landing. Prefer a
+        // three-metre view down the roof over a close wall of machinery.
+        let runway=0;
+        for(const step of [.69,1.38,2.07,2.76,3.45]){
+          const X=tx-step*nx,Z=tz-step*nz;
+          if(Math.abs(X-s.x)>s.w-.49||Math.abs(Z-s.z)>s.d-.49||!freeAt(X,Z,.54,s.y))break;
+          runway+=freeAt(X,Z,.84,s.y)?.94:.61;
+        }
+        const cost=runway+(freeAt(tx,tz,1.02,s.y)?2:0)+(freeAt(bx,bz,1.67,by)?3:0)+
           (freeAt(tx-.84*nx,tz-.84*nz,.61,s.y)?1.4:0)-diff*7-(roadDist(bx,bz)<4.5?4:0)-(s.doors.includes(key)?.45:0)+f*.16;
         if(cost<=bestCost)continue;
         bestCost=cost;

@@ -24,8 +24,8 @@ function bone(d,a,b,r,limit){
   }
   return ball(d,a,r,ball(d,b,r,limit));
 }
-export function poseHit(o,d,u,max){
-  const c=u.char,b=c.bones;
+export function poseHit(o,d,u,max,c=u.char){
+  const b=c.bones;
   const f=c._impactPoints??=Array.from({length:23},()=>new Vector3());
   if(c._impactFrame!==c._frame){
     c._impactFrame=c._frame;

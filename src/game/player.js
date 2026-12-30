@@ -438,10 +438,10 @@ function weaponInput(P, dt) {
   if (!trigger && G.rt - P.lastFire > 0.25) P.recoilIdx = 0;
 }
 
-// Rounds on the weapon itself. A removed magazine reads zero until the new one seats.
-export function displayedRounds(P) {
-  if(P.gun===0 && P.reload>=0 && P.reload/P.reloadTotal<=.765 && P.reload/P.reloadTotal>.345) return 0;
-  return P.ammo[P.gun];
+// A missing magazine is a mechanical state, distinct from an empty one.
+// Preserve the live count for cancellation, swap and shell loading.
+export function betweenMags(P) {
+  return P.gun===0 && P.reload>=0 && P.reload<=P.reloadTotal*.765 && P.reload>P.reloadTotal*.345;
 }
 export function startReload(P) {
   const W = equipped(P);

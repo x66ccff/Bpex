@@ -262,12 +262,12 @@ function brain(u) {
     if (u.legend === 2 && G.my.some((m) => m.alive && !m.down && m.shield < m.shieldMax - 25 && Math.hypot(m.x - u.x, m.z - u.z) < 20)) {
       for (const m of G.my) if (m.alive && !m.down && Math.hypot(m.x - u.x, m.z - u.z) < 22) m.shield = Math.min(m.shieldMax, m.shield + 35);
       ai.abilCd = G.t + 20;
-      radio(u.name, '释放修复脉冲，小队护盾已补充。', unitColor(u));
+      radio(u, '释放修复脉冲，小队护盾已补充。', unitColor(u));
     } else if (u.legend === 1 && best && Math.hypot(best.x - u.x, best.z - u.z) < 48 && G.reveal.scanUntil < G.t) {
       G.reveal.scanUntil = G.t + 4;
       G.reveal.scanned = new Set(G.units.filter((e) => e.alive && e.team !== 0 && Math.hypot(e.x - u.x, e.z - u.z) < 50));
       ai.abilCd = G.t + 22;
-      radio(u.name, `声呐已扫描，发现 ${G.reveal.scanned.size} 名敌军。`, unitColor(u));
+      radio(u, `声呐已扫描，发现 ${G.reveal.scanned.size} 名敌军。`, unitColor(u));
     }
   }
 }

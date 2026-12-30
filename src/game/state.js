@@ -20,7 +20,7 @@ export const G = {
 };
 
 export function toast(text, dur = 2.2, kind = 'info') { G.toast = { text, until: G.t + dur, start: G.t, kind }; }
-export function radio(name, text, color = '#fbc55f') { if(G.radio?.voiceUntil>G.t)return; G.radio = { name, text, until: G.t + 3.8, start: G.t, color }; G.A?.radio(); }
+export function radio(speaker, text, color = '#fbc55f') { if(G.radio?.voiceUntil>G.t)return; G.radio = { name:speaker.name,speaker,text, until: G.t + 3.8, start: G.t, color }; G.A?.radio(); }
 export function banner(title, sub = '', dur = 3, color = '#e8452a') { G.banner = { title, sub, until: G.t + dur, start: G.t, color }; }
 export function killfeed(a, b, mine, kind = 'kill', aColor = '#fff', bColor = '#fff') {
   G.killfeed.unshift({ a, b, mine, kind, until: G.t + 5, start: G.t, aColor, bColor });

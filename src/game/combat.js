@@ -218,6 +218,7 @@ export function revive(t) {
 // --- hit volumes ---
 export function rayUnit(o, d, u, maxDist) {
   if (!u.alive || u.air) return null;
+  if(u.isPlayer&&u.action?.time>0)return poseHit(o,d,u,maxDist,G.drop.pilot);
   if(u.char?.root.visible&&!u.isPlayer)return poseHit(o,d,u,maxDist);
   const lower = u.isPlayer ? Math.max(0, 1.65-u.eye) : .39 * (u.char?.s.crouch || 0);
   // head

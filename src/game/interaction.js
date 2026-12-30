@@ -32,7 +32,7 @@ export function beginPair(a,b,finish=false) {
   const local=a===G.player||b===G.player;
   const r={a,b,local,finish,span:finish?6:3,start:G.t,prev:-1,time:0,
     dir:Math.atan2(a.x-b.x,a.z-b.z),cue:Math.random()<.5?30:31,
-    shout:finish&&G.t-(G.comms?.calls['com'+a.legend+'_54']??-18)>17};
+    shout:finish&&a.team===0&&G.t-(G.comms?.calls['com'+a.legend+'_54']??-18)>17};
   a.action=b.action=r;G.actions.push(r);
   if(!finish){
     b.reviver=a;b.recover=.001;
@@ -61,13 +61,13 @@ export function beginPair(a,b,finish=false) {
     }
     G.pair=r;G.restoreView=false;G.ui.inv=G.ui.map=false;
     G.banner=G.toast=null;G.ui.healWheel=G.ui.wheel=null;
-    p.fireBuffer=p.jumpBuffer=p.pitchReturn=p.yawReturn=p.autoReloadAt=p.ads=p.slide=p.boost=0;
+    p.swap=p.kick=p.punchCam=p.land=p.fireBuffer=p.jumpBuffer=p.pitchReturn=p.yawReturn=p.autoReloadAt=p.ads=p.slide=p.boost=0;
     p.throwT=p.reload=p.punch=p.inspect=p.heal=-1;
     p.grenade=p.throwPending=p.throwQueued=p.pendingPunch=p.adsOn=false;
     p.interact=p.deploy=p.climb=null;p.arc.length=0;
     G.A?.slide(false);G.A?.aim(false);
     if(!finish)G.A?.aidKit();
-    model.dead=false;model.deadT=-1;model.setVisible(true);
+    model.dead=false;model.deadT=-1;model.toppled=false;model.setVisible(true);
     model.root.rotation.set(0,p.yaw,0,'YXZ');model.root.position.set(p.x,p.y,p.z);
     Object.assign(model.s,{air:0,sky:0,sprint:0,jet:0,slide:0,speed:0,turn:0,stand:0,down:p.down?1:0,fall:p.down?1:0,startFall:p.down?1:0,startUp:0,sight:0,help:0,yaw:p.yaw});
     model._lastRootPos.copy(model.root.position);
@@ -82,6 +82,7 @@ function release(r,why){
   const at=G.actions.indexOf(r);if(at!==-1)G.actions.splice(at,1);
   for(const u of [a,b]){
     u.action=null;
+    u.char?.gear.clench(false);
     if(u.ai){
       u.ai.reviving=u.ai.pursue=u.ai.route=null;u.ai.brain=0;u.ai.goal=null;
       u.fireTimer=Math.max(u.fireTimer,.22);
@@ -98,6 +99,7 @@ function release(r,why){
     resetPairCamera(r);
     G.restoreView=true;p.interact=null;p.fireBuffer=0;
     p.actionLatch=down('KeyE');p.shake=0;p.roll=0;
+    if(!why&&!p.holster){G.VM.st.hol=.527;G.VM.st.gm=0;}
     if(r.charge?.end>G.A?.ctx?.currentTime){
       r.charge.g.gain.setTargetAtTime(0,G.A.ctx.currentTime,.023);
     }
@@ -132,8 +134,9 @@ export function updatePairs(dt,revive,eliminate) {
     if(!stepAside||a!==G.player)follow(a,b,k);
     if(!stepAside||b!==G.player)follow(b,a,k);
     const d=dist(a,b);
-    const settle=THREE.MathUtils.smoothstep(t,1.14,2.52);
-    const goal=(finish?.994:.976)-.092*settle;
+    const goal=finish
+      ?1.088-.118*THREE.MathUtils.smoothstep(t,1.38,1.88)+.107*THREE.MathUtils.smoothstep(t,5.1,5.6)
+      :1.031-.107*THREE.MathUtils.smoothstep(t,.288,1.08)+.121*THREE.MathUtils.smoothstep(t,1.36,2.47);
     const v=stepAside?0:clamp((d-goal)*9.3,-2.38,4.12);
     const pull=!finish&&a===G.player&&v>0?THREE.MathUtils.smoothstep(t,.211,.334)*.571:0;
     const angle=d>.025?Math.atan2(a.x-b.x,a.z-b.z):r.dir;
@@ -148,7 +151,7 @@ export function updatePairs(dt,revive,eliminate) {
     }
     a.vy-=23*dt;moveUnit(a,dt,.4,176);a.speed=Math.hypot(a.vx,a.vz);
     b.vy-=23*dt;moveUnit(b,dt,.39,176);
-    if(finish&&t>.78&&(dist(a,b)>1.22||dist(a,b)<.52||Math.abs(a.y-b.y)>.57)){
+    if(finish&&t>.78&&(dist(a,b)>1.29||dist(a,b)<.52||Math.abs(a.y-b.y)>.57)){
       release(r,'reach');continue;
     }
     if(!finish)b.recover=t;
@@ -156,8 +159,8 @@ export function updatePairs(dt,revive,eliminate) {
     const onScreen=local||dist(G.watch?.unit||G.player,a)<95;
     if(onScreen)posePair(r,dt,cue);
     if(local){
-      if(cue(finish?.61:.48))pairCall(r,finish?r.cue:33);
-      if(finish&&cue(r.shout?4.407:5.38))pairCall(r,r.shout?54:32);
+      if(cue(finish?Math.max(.61,r.reply||0):.48))pairCall(r,finish?r.cue:33);
+      if(finish&&cue(r.shout?4.236:a.legend===2?4.76:5.2))pairCall(r,r.shout?54:32);
       pairedCamera(r,dt);
     }
     r.prev=t;
@@ -166,7 +169,15 @@ export function updatePairs(dt,revive,eliminate) {
     if(finish){
       if(onScreen&&b.char)b.char.toppled=true;
       a.finishes=(a.finishes||0)+1;
+      // Only a committed six-second takedown restores the executor.
+      a.hp=100;a.shield=a.shieldMax;a.shortage=null;a.restored=G.t;
       eliminate(b,a);
+      if(a===G.player){
+        a.hurt=0;a.crackedAt=-9;
+        toast('处决  '+b.name,1.9,'kill');
+        G.A?._play('latch',{bus:'ui',gain:.49,rate:1.17,when:.33});
+        G.A?._play('servoHeal',{bus:'ui',gain:.25,rate:1.41,when:.25});
+      }
     }else{
       a.revives=(a.revives||0)+1;revive(b);
       if(local)G.A?._play('lock',{bus:'sfx',cat:'tool',gain:.38,rate:1.14});

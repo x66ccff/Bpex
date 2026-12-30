@@ -488,6 +488,54 @@ class Character {
   setVisible(v) { this.root.visible = !!v; }
   dispose() { this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose(); }
 
+  // Keep the elbow attached below the eye plane as the torso spins.
+  // Re-solve around the world-space wrist so knuckles stay on target.
+  povArms(cam,guard){
+    this.viewArms=true;
+    for(const i of [UARM_L,UARM_R]){
+      const side=i===UARM_L?-1:1,u=this.bones[i],l=this.bones[i+1],h=this.bones[i+2];
+      _v2.setFromMatrixPosition(h.matrixWorld);
+      worldQuat(h,_q4);
+      if(guard>0){
+        _v2.lerp(_v4.set(side*.319,-.305,-.238).applyMatrix4(cam.matrixWorld),guard);
+        worldQuat(cam,_qRoot).multiply(qe(.36,side*.29,side*.81,_q1));
+        _q4.slerp(_qRoot,guard);
+      }
+      _v3.set(side*.47,-.815,.24).transformDirection(cam.matrixWorld);
+      _v4.set(side*.187,-.201,.044).applyMatrix4(cam.matrixWorld);
+      const k=clamp(_v2.distanceTo(_v4)/.559,1,1.156);
+      u.position.copy(_v4).applyMatrix4(_m2.copy(u.parent.matrixWorld).invert());
+      u.scale.setScalar(k);h.scale.setScalar(1/k);u.updateMatrixWorld(true);
+      ik2(u,l,_v2,_v3,UARM_LEN*k,LARM_LEN*k,1,_q1,_q2);
+      u.quaternion.copy(_q1);l.quaternion.copy(_q2);u.updateMatrixWorld(true);
+      setWorldQuat(h,_q4);h.updateMatrixWorld(true);
+    }
+  }
+
+  releaseViewArms(){
+    if(!this.viewArms)return;
+    this.viewArms=false;
+    for(const i of [UARM_L,UARM_R]){
+      this.bones[i].position.copy(this.restPos[i]);
+      this.bones[i].scale.setScalar(1);this.bones[i+2].scale.setScalar(1);
+    }
+  }
+
+  // Place an ankle in the character's frame, then solve both joints
+  // from the actual hip position. The knee pole swings with the kick.
+  boot(left,x,y,z,w,pitch=0,yaw=0,out=.33,high=0,roll=0){
+    if(w<=.001)return;
+    const b=this.bones,j=left?THIGH_L:THIGH_R,u=b[j],l=b[j+1],foot=b[j+2];
+    const body=worldQuat(this.root,_qRoot);
+    _v2.set(x,y,z).applyMatrix4(this.root.matrixWorld);
+    _v3.set((left?-1:1)*out,high,-1).applyQuaternion(body);
+    ik2(u,l,_v2,_v3,THIGH_LEN,SHIN_LEN,-1,_q1,_q2);
+    u.quaternion.slerp(_q1,w);l.quaternion.slerp(_q2,w);
+    u.updateMatrixWorld(true);
+    worldQuat(l,_q2).invert().multiply(body).multiply(qe(pitch,yaw,roll,_q1));
+    foot.quaternion.slerp(_q2,w);foot.updateMatrixWorld(true);
+  }
+
   // World-space grasp after both torsos have their final transforms.
   reach(left,where,amount,angle=0,open=true,high=0,salute=false){
     if(amount<=.001)return;
@@ -509,6 +557,7 @@ class Character {
   }
 
   update(dt, st = {}) {
+    this.releaseViewArms();
     if (st.firing) this._pendingFire = true;
     this._acc += dt;
     this._frame++;

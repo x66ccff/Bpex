@@ -21,7 +21,7 @@ import { FX } from './game/fx.js';
 import { G, toast, banner } from './game/state.js';
 import { LEGENDS, equipped, ENEMY_NAMES } from './game/defs.js';
 import { makeUnit, squadsLeft, updateGrenades } from './game/combat.js';
-import { initPlayer,updateCamera,updatePlayer,placePing,displayedRounds } from './game/player.js';
+import { initPlayer,updateCamera,updatePlayer,placePing,betweenMags } from './game/player.js';
 import { initDrop, updateDrop } from './game/drop.js';
 import { initRing, updateRing } from './game/ring.js';
 import { buildLoot, resetLoot, openLoot, spawnDeathBox, updateLoot } from './game/loot.js';
@@ -458,7 +458,7 @@ async function boot() {
         const crouch = down('ControlLeft') || P.crouchT;
         const sprint = P.slide<=0 && !P.fired && G.rt-P.lastFire>.25 && (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
         const ev = G.VM.update(dt, {
-          gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
+          gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, vertical:P.vy, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
           strafe:P.strafe, nearWall:P.nearWall, cable:P.ride, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
           lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick,
@@ -471,7 +471,7 @@ async function boot() {
           rescue:P.reviving?P.reviving.recover/3:-1,
           assist:P.interact?.kind==='revive'&&!P.reviving&&P.pitch<-.21&&P.fireT<=0,
           grenade: P.grenade, frags:P.frags, throwT: P.throwT,
-          ammo: displayedRounds(P), cap: W.cap, land: P.land, holster: P.holster, time: G.t, choke: P.choke || 0,
+          ammo: P.ammo[P.gun], magOut:betweenMags(P), cap: W.cap, land: P.land, holster: P.holster, time: G.t, choke: P.choke || 0,
         });
         handleVMEvents(ev);
       }

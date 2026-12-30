@@ -20,7 +20,7 @@
 
 [![夜枭在中央中继站前启动声呐，蓝色扫描波穿过货场](./docs/images/sonar.jpg)](https://x66ccff.github.io/Bpex/)
 
-**离线游玩只需一个文件，大小为 985,782 字节。** 右键点击上方「下载离线版」，选择「链接另存为」，保存为 `index.html`。也可以打开 [GitHub 文件页](./index.html)，点击右上角的 **Download raw file**。
+**离线游玩只需一个文件，大小为 990,590 字节。** 右键点击上方「下载离线版」，选择「链接另存为」，保存为 `index.html`。也可以打开 [GitHub 文件页](./index.html)，点击右上角的 **Download raw file**。
 
 在 Windows 或 macOS 上用新版 Chrome 打开 `index.html`，保持 WebGL 2 可用。Three.js、模型、材质、142 条中文对白与播报、音效和三段原创配乐全部内嵌。单独复制这一个文件就能断网游玩，无需安装依赖或启动服务器。
 
@@ -33,20 +33,28 @@
 
 ## 从倒地到夺冠
 
+处决、被处决、救人和被救都保留第一人称视角。靠近倒地的人，准星旁会提示你按住 **E** 能做什么。
+
 <table>
   <tr>
-    <td width="50%"><img src="./docs/images/rescue.jpg" alt="岚锋靠近倒地的夜枭，按住 E 救援，绿色进度条显示剩余时间"></td>
-    <td width="50%"><img src="./docs/images/champions.jpg" alt="冠军小队三人在金色旗帜前庆祝胜利，名牌显示各自的淘汰和伤害"></td>
+    <td width="50%"><img src="./docs/images/finisher.jpg" alt="岚锋一记升龙拳把对手击飞，右拳拖出橙色火光"></td>
+    <td width="50%"><img src="./docs/images/rescue.jpg" alt="岚锋抓住夜枭的手腕往上拉，医疗腕带亮起绿光"></td>
   </tr>
   <tr>
-    <td valign="top"><strong>扶起队友</strong><br>按住 E 救援 3 秒。读条期间暂停流血计时，枪伤、爆炸和毒圈仍会扣血。施救者倒地或目标被淘汰时，救援结束。</td>
-    <td valign="top"><strong>等队友接你回来</strong><br>淘汰后按 E 切换观战。幸存队友会争取空投，使用便携式复活器召回你。三人全倒，小队出局。</td>
+    <td valign="top"><strong>处决对手</strong><br>按住 E 6 秒，旋踢接连拳，最后用升龙拳收尾。成功后生命和当前等级的护甲全部回满。松手或受到交战伤害会中断，毒圈伤害不会打断处决。</td>
+    <td valign="top"><strong>拉起队友</strong><br>按住 E 3 秒，握住队友的手腕把人从地上拉起。救援期间暂停流血计时。枪伤、爆炸和毒圈仍会扣血，施救者倒地或目标被淘汰时救援结束。</td>
+  </tr>
+  <tr>
+    <td><img src="./docs/images/recovery.jpg" alt="从倒地视角看夜枭伸手救援，无线电字幕显示「抓紧，一起走」"></td>
+    <td><img src="./docs/images/champions.jpg" alt="冠军小队三人在金色旗帜前庆祝胜利，名牌显示各自的淘汰和伤害"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>给队友争取时间</strong><br>看到队友被处决，击中正在处决的敌人就能救场。自己淘汰后可以按 E 切换观战，幸存队友会争取空投，部署便携式复活器召回你。</td>
+    <td valign="top"><strong>打到最后一支小队</strong><br>三人全倒，小队出局。夺冠后按 Enter 或空格查看战报，对比三人的淘汰、击倒、伤害、救援和处决数据。</td>
   </tr>
 </table>
 
-面对倒地的敌人，按住 **E** 处决，持续 6 秒。松手或受到交战伤害会中断，毒圈扣血不会打断处决。看到队友被处决，击中正在处决的敌人就能救场。
-
-大厅、跳伞和夺冠各有配乐，设置里可单独调整音乐音量。夺冠时按 **Enter** 或 **Space** 查看战报，对比三人的淘汰、击倒、伤害、救援和处决数据。
+大厅、跳伞和夺冠各有配乐，设置里可单独调整音乐音量。
 
 ## 第一次空降
 
