@@ -2,12 +2,17 @@
 // then cut, high-passed and gain matched. A single decoder pass produces
 // one-shot buffers. Procedural layers also work alone on browsers lacking Opus.
 import encoded from './field.ogg';
+import talk from './squad.ogg';
+import {lines} from './lines.js';
 import { clips } from './clips.js';
 
 export const stepTake={sand:'dune',metal:'grate',asphalt:'road',concrete:'slab'};
-export async function decodeFoley(context, bank){
+export const decodeFoley=(context,bank)=>decodeTape(context,bank,encoded,clips);
+export const decodeLines=(context,bank)=>decodeTape(context,bank,talk,
+  lines.map(([who,k,offset,duration])=>['com'+who+'_'+k,offset,duration]));
+async function decodeTape(context, bank, encoded, clips){
   try{
-    const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+    const bytes=typeof encoded==='string'?Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)):encoded;
     const tape=await context.decodeAudioData(bytes.buffer);
     const sr=tape.sampleRate,data=tape.getChannelData(0),buffers={};
     for(const [key,offset,duration] of clips){

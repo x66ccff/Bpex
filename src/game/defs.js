@@ -21,12 +21,23 @@ export const WEAPONS = [
     recoil: { v: 0.049, h: 0.008, pattern: [0], recover: 5 }, range: 60, ammo: '霰弹' },
 ];
 
+// Two feed systems from an orbital crate, using the rifle and pump controls.
+export const ORDNANCE = [
+  {...WEAPONS[0],name:'熔芯',id:'VX-42',type:'转管机枪',cap:42,delay:.068,reload:2.04,dmg:24,
+    spread:.017,ads:.00183,color:'#ff6a43',head:1.54,ammo:'穿甲',
+    recoil:{...WEAPONS[0].recoil,v:.0055,h:.0021,recover:6.8}},
+  {...WEAPONS[1],name:'断层',id:'PX-08',type:'磁轨重炮',delay:.855,dmg:110,pellets:1,
+    spread:.008,ads:.00047,color:'#ffc369',head:2.11,ammo:'钨芯',range:245,
+    recoil:{...WEAPONS[1].recoil,v:.059,h:.006}},
+];
+export const equipped=(p,i=p.gun)=>(p.ordnance?ORDNANCE:WEAPONS)[i];
+
 export const MEDS = [
   { key: 'cells', name: '小电', full: '护盾电池', time: 1.3, hp: 0, sh: 25, color: '#38c8ff' },
-  { key: 'batteries', name: '大电', full: '大型护盾电池', time: 2.2, hp: 0, sh: 100, color: '#2b8cff' },
+  { key: 'batteries', name: '大电', full: '大型护盾电池', time: 2.2, hp: 0, sh: 125, color: '#2b8cff' },
   { key: 'syringes', name: '小血', full: '注射器', time: 1.5, hp: 25, sh: 0, color: '#5eff8a' },
   { key: 'medkits', name: '大血', full: '医疗箱', time: 2.4, hp: 100, sh: 0, color: '#22d86a' },
-  { key: 'phoenix', name: '凤凰', full: '凤凰治疗包', time: 3.2, hp: 100, sh: 100, color: '#c47dff' },
+  { key: 'phoenix', name: '凤凰', full: '凤凰治疗包', time: 3.2, hp: 100, sh: 125, color: '#c47dff' },
 ];
 
 // [targetRadius, waitSec, closeSec], dps index by phase
@@ -48,9 +59,10 @@ export const TIERS = [
 ];
 export function tierOf(max) { return max >= 125 ? 4 : max >= 100 ? 3 : max >= 75 ? 2 : max > 0 ? 1 : 0; }
 
+// Cumulative damage to standing opponents. Extra damage carries into the next shield.
+export const EVO = [0, 0, 150, 450, 1200];
 export const DIFF = {
-  names: ['休闲', '标准', '精英'],
-  enemyShield: [50, 75, 100],
-  hitVsPlayer: [0.15, 0.26, 0.4],
-  dmgVsPlayer: [7, 9, 12],
+  names: ['休闲', '标准', '精英', '噩梦'],
+  hitVsPlayer: [0.15, 0.26, 0.4, 0.53],
+  dmgVsPlayer: [7, 9, 12, 14],
 };

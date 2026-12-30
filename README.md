@@ -20,9 +20,16 @@
 
 [![夜枭在中央中继站前启动声呐，蓝色扫描波穿过货场](./docs/images/sonar.jpg)](https://x66ccff.github.io/Bpex/)
 
-**离线游玩只需一个文件，大小为 758,586 字节。** 右键点击上方「下载离线版」，选择「链接另存为」，保存为 `index.html`。也可以打开 [GitHub 文件页](./index.html)，点击右上角的 **Download raw file**。
+**离线游玩只需一个文件，大小为 985,108 字节。** 右键点击上方「下载离线版」，选择「链接另存为」，保存为 `index.html`。也可以打开 [GitHub 文件页](./index.html)，点击右上角的 **Download raw file**。
 
-双击 `index.html`，用支持 WebGL 2 和 `DecompressionStream` 的浏览器打开。模型、材质和声音都在文件里，断网也能打完整局。
+在 Windows 或 macOS 上用新版 Chrome 打开 `index.html`，保持 WebGL 2 可用。Three.js、模型、材质、中文语音和音效全部内嵌。单独复制这一个文件就能断网游玩，无需安装依赖或启动服务器。
+
+## 小队作战
+
+- **护甲进化**　白甲开局。打中未倒地的对手，累计有效伤害达到 150、450、1200 时依次进化成蓝、紫、红甲。同一目标连续命中会合并数字，碎甲时显示裂盾图标。
+- **协同集火**　队友会呼叫敌人方位，遇到碎甲或残血时可能连续标点。敌人躲进掩体后，标记留在最后目击点。累计淘汰达到 3 人后，右上角显示全场击杀王。
+- **空投补给**　沿橙色标记寻找空投，用 `E` 领取红甲、特装武器和便携式复活器。队友淘汰后，在开阔地按住 `H` 引导他们重返战场。
+- **接敌与撤退**　默认精英难度，可在大厅选择噩梦。听到手雷警告时向侧面冲刺或躲到实体掩体后面。近距离爆炸会将角色掀离地面。
 
 ## 第一次空降
 
@@ -91,7 +98,7 @@
 
 ## 本地开发
 
-只想玩可以直接打开 [在线版](https://x66ccff.github.io/Bpex/)。修改源码时，在项目根目录用 Node.js 和 npm 构建。
+只想玩可以直接打开 [在线版](https://x66ccff.github.io/Bpex/)。修改源码时，在项目根目录用支持 Zstandard 的 Node.js 24 或更高版本及 npm 构建。
 
 ```bash
 npm ci
@@ -100,10 +107,11 @@ npm run build
 
 开发时可运行 `npm run watch`，保存 `src/` 下的文件后会自动重建。
 
-[构建脚本](./build.mjs) 用 esbuild 打包脚本，再以 gzip 压缩并编码成 Base64，连同样式嵌入根目录的 [`index.html`](./index.html)。生产构建达到 **1,000,000 字节** 就会报错。[README 截图](./docs/images/) 仅用于展示，不参与游戏打包。
+[构建脚本](./build.mjs) 用 esbuild 打包脚本，以 Zstandard 压缩游戏代码和样式，再把 Opus 音轨与解码器一同嵌入根目录的 [`index.html`](./index.html)。生产构建达到 **1,000,000 字节** 就会报错。[README 截图](./docs/images/) 仅用于展示，不参与游戏打包。
 
 ## 致谢
 
 - [Megasu/jimao-3a-game](https://github.com/Megasu/jimao-3a-game) 和 Felix Rieseberg 的原作 *Saltline* 为单文件封装、程序化材质、HDR 后处理和分层枪声提供了参考。
 - [andrewtdiz/anime-meadow](https://github.com/andrewtdiz/anime-meadow) 启发了程序化地貌、动态云影和风沙微粒的实现。
 - [Three.js](https://threejs.org/) 提供 WebGL 渲染与动画支持，采用 MIT 许可。
+- [fzstd](https://github.com/101arrowz/fzstd) 提供内嵌的 Zstandard 解码器，采用 MIT 许可。

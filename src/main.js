@@ -5,6 +5,10 @@ import { Engine } from './render/engine.js';
 import { SUN_DIR } from './render/config.js';
 import { Audio } from './audio/audio.js';
 import { buildMap } from './world/map.js';
+import { updateRescues } from './game/combat.js';
+import { resetSupplies,updateSupplies } from './game/supplies.js';
+import { resetComms, updateComms } from './game/comms.js';
+import { newOpposition,updateOpposition } from './game/opposition.js';
 import { buildNav, initBot, updateBot, freeSpot } from './game/ai.js';
 import { ground, topAt, raycast, hitInfo, acousticWall } from './world/collision.js';
 
@@ -12,7 +16,7 @@ import { ViewModel } from './game/viewmodel.js';
 import { CharacterFactory } from './game/character.js';
 import { FX } from './game/fx.js';
 import { G, toast, banner } from './game/state.js';
-import { LEGENDS, WEAPONS, ENEMY_NAMES, DIFF } from './game/defs.js';
+import { LEGENDS, equipped, ENEMY_NAMES } from './game/defs.js';
 import { makeUnit, squadsLeft, updateGrenades } from './game/combat.js';
 import { initPlayer, updatePlayer, placePing, displayedRounds } from './game/player.js';
 import { initDrop, updateDrop } from './game/drop.js';
@@ -45,6 +49,7 @@ function setMode(m) {
   if (m === 'menu') {
     exitLock();
     G.E.drawVM = false;
+    resetSupplies();
     G.E.inLobby = true;
     if (G.ringMesh) G.ringMesh.visible = false;
     if (G.drop?.ship) G.drop.ship.visible = false;
@@ -58,6 +63,7 @@ function setMode(m) {
     G.ui.wheel = G.ui.healWheel = null;
     if (!input.touch) requestLock(viewCanvas);
   } else if (m === 'paused' || m === 'end') {
+    G.A?.endSpeech();
     exitLock();
   }
 }
@@ -82,9 +88,10 @@ function startMatch() {
 }
 
 function setupMatch() {
-  G.t = 0;
+  G.t = 0; resetComms();
   G.legend = settings.hero | 0;
   G.difficulty = settings.difficulty | 0;
+  G.opposition=newOpposition(G.difficulty);
   G.units = []; G.bots = []; G.squads = []; G.my = [];
   G.ping = null; G.toast = null; G.radio = null; G.banner = null;
   G.killfeed = []; G.dmgNums = []; G.dirHits = [];
@@ -94,15 +101,15 @@ function setupMatch() {
   G.ui = { map: false, inv: false, wheel: null, healWheel: null, cursor: { x: 0, y: 0 } };
   G.result = null;
   for (const g of G.grenades) g.mesh?.removeFromParent();
-  G.grenades = [];
-  resetLoot();
+  G.grenades = [];G.nextIncoming=12;
+  resetLoot();resetSupplies();
   G.FX.reset();
   G.A.indoors = false; G.A.reflectors = null; G.A.roomMix=0; G.A.front=G.A.headroom=12;
 
   G.VM.setLegend(G.legend);
 
   // Player + 2 AI teammates (Squad 0)
-  const P = makeUnit({ name: LEGENDS[G.legend].name, team: 0, legend: G.legend, isPlayer: true, hp: 100, shield: 100, shieldMax: 100 });
+  const P = makeUnit({ name: LEGENDS[G.legend].name, team: 0, legend: G.legend, isPlayer: true });
   initPlayer(P);
   G.player = P;
   G.units.push(P);
@@ -129,7 +136,7 @@ function setupMatch() {
 
   for (let k = 1; k <= 2; k++) {
     const leg = (G.legend + k) % 3;
-    const u = makeUnit({ name: LEGENDS[leg].name, team: 0, legend: leg, hp: 100, shield: 100, shieldMax: 100 });
+    const u = makeUnit({ name: LEGENDS[leg].name, team: 0, legend: leg });
     initBot(u);
     u.char = takeChar(leg, leg, true);
     G.units.push(u); G.bots.push(u); sq0.push(u);
@@ -137,7 +144,6 @@ function setupMatch() {
   G.squads.push(sq0); G.my = sq0;
 
   // 19 enemy squads
-  const esh = DIFF.enemyShield[G.difficulty];
   for (let s = 1; s < 20; s++) {
     let cx, cz;
     if (s <= 12) {
@@ -153,7 +159,7 @@ function setupMatch() {
     for (let m = 0; m < 3; m++) {
       const leg = (s + m) % 3;
       const nm = `${ENEMY_NAMES[(s * 3 + m) % ENEMY_NAMES.length]}·${String(s).padStart(2, '0')}`;
-      const u = makeUnit({ name: nm, team: s, legend: leg, hp: 100, shield: esh, shieldMax: esh });
+      const u = makeUnit({ name: nm, team: s, legend: leg });
       initBot(u);
       u.goal = freeSpot(cx + (Math.random() - 0.5) * 14, cz + (Math.random() - 0.5) * 14);
       u.char = takeChar(leg, pal, false);
@@ -199,9 +205,11 @@ function updatePost(dt) {
   const P = G.player, pp = G.E.post.params;
   if (G.mode !== 'play' || !P) {
     pp.tactical=pp.ultimate=null;pp.surge=0;
-    pp.damage = pp.lowHealth = pp.ads = pp.flash = pp.outside = pp.boost = pp.scan = pp.down = 0;
+    pp.shock=0; pp.damage = pp.lowHealth = pp.ads = pp.flash = pp.outside = pp.boost = pp.scan = pp.down = 0;
     return;
   }
+  const age=G.t-(P.concussionAt??-10);
+  pp.shock=age<2.42?(P.concussion||0)*Math.min(1,age*18)*Math.max(0,1-age/2.42)**1.62:0;
   pp.damage = Math.min(1, P.hurt || 0);
   pp.lowHealth = P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0;
   pp.ads = P.ads || 0;
@@ -384,10 +392,14 @@ async function boot() {
       updatePlayer(dt);
       updateDrop(dt);
       E.updateInterior(G.MAP.rooms,dt);
+      updateOpposition(G,dt);
       for (const b of G.bots) updateBot(b, dt);
       updateGrenades(dt);
       updateLoot(dt);
+      updateSupplies(dt);
       updateRing(dt);
+      updateRescues();
+      updateComms();
       G.FX.update(dt, G.bots, E.camera.position, G.MAP.vents);
 
       // ViewModel
@@ -395,11 +407,11 @@ async function boot() {
       E.drawVM = showVM;
       G.VM.visible = showVM;
       if (showVM) {
-        const W = WEAPONS[P.gun];
+        const W = equipped(P);
         const crouch = down('ControlLeft') || P.crouchT;
         const sprint = P.slide<=0 && !P.fired && G.rt-P.lastFire>.25 && (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
         const ev = G.VM.update(dt, {
-          gun:P.gun, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
+          gun:P.gun, ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
           strafe:P.strafe, nearWall:P.nearWall, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
           lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick,
@@ -409,6 +421,8 @@ async function boot() {
           heal: P.heal >= 0 ? 1 - P.heal / P.healTotal : -1,
           healType: P.healType ?? 0,
           inspect: P.inspect, punch: P.punch,
+          rescue:P.reviving?P.reviving.recover/3:-1,
+          assist:P.interact?.kind==='revive'&&!P.reviving&&P.pitch<-.21&&P.fireT<=0,
           grenade: P.grenade, frags:P.frags, throwT: P.throwT,
           ammo: displayedRounds(P), cap: W.cap, land: P.land, holster: P.holster, time: G.t, choke: P.choke || 0,
         });
@@ -416,6 +430,18 @@ async function boot() {
       }
     }
 
+    // Cosmetic kick comes after the weapon, grenade arc and hit ray have
+    // used the aim camera. Input yaw/pitch and recoil recovery are untouched.
+    if(G.mode==='play'&&G.player){
+      const p=G.player,t=G.t-(p.helmetAt??-9);
+      if(t<.42){
+        const kick=Math.exp(-10.6*t)*(Math.sin(33*t)+.236*Math.cos(71*t));
+        E.camera.rotateX(.047*kick);
+        E.camera.rotateY(.021*kick*p.helmetSide);
+        E.camera.rotateZ(.073*p.helmetSide*Math.exp(-11.2*t)*Math.sin(25*t+.33));
+        E.camera.updateMatrixWorld();
+      }
+    }
     updatePost(dt);
     updateAudio(dt);
     E.render(dt);

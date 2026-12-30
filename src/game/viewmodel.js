@@ -783,6 +783,57 @@ export class ViewModel {
     this.drop.obj.visible = false; this.root.add(this.drop.obj);
   }
 
+  fitOrdnance(gun) {
+    const m=this.mat,b=new GeoBuilder(this.E.M),tube=new GeoBuilder(this.E.M);
+    const rail=gun.id===1;
+    const shell=rail?0xc1c6c9:0x922319,edge=rail?0x28516a:0xc28a42;
+    const light=rail?this.E.M.glow(0x49ebff,3.2):m.redGlow;
+    // Cassette shoulders, toothed feed covers and a copper power bus.
+    for(const s of [-1,1]){
+      b.box(.014,.039,.198,s*.033,.04,-.008,shell,m.paint,{bevel:.0045});
+      b.box(.016,.017,.131,s*.036,.039,-.01,0x1d2329,m.gun,{bevel:.003});
+      for(let i=0;i<7;i++){
+        b.box(.0034,.011,.007,s*.045,.039,-.061+i*.017,edge,m.paint,{rx:-.22,bevel:.0011});
+      }
+      b.box(.008,.011,.103,s*.04,.057,-.014,0x161c24,m.gun,{bevel:.002});
+      b.box(.008,.003,.074,s*.041,.057,-.022,0,light);
+      b.cyl(.01,.01,.053,s*.036,.043,-.142,0xb87344,m.gun,{rx:HP});
+      b.cyl(.013,.013,.023,s*.036,.043,-.164,0x2d363d,m.gun,{rx:HP});
+      b.box(.012,.035,.045,s*.029,.065,.014,edge,m.paint,{bevel:.003});
+      for(let j=0;j<5;j++)b.box(.011,.003,.005,s*.029,.084,.028-.008*j,0x262f39,m.gun);
+      // Forward housing stays below the line through the sights.
+      b.box(.016,.037,.084,s*.026,.047,-.365,shell,m.paint,{bevel:.005});
+      if(rail){
+        b.box(.018,.041,.257,s*.027,.045,-.503,0x191f29,m.gun,{bevel:.004});
+        b.box(.011,.027,.239,s*.037,.049,-.503,shell,m.paint,{bevel:.003});
+        b.box(.007,.018,.188,s*.041,.047,-.503,edge,m.paint,{bevel:.0015});
+        for(let j=0;j<9;j++){
+          b.box(.004,.006,.012,s*.044,.045,-.424-j*.02,0,light);
+          b.box(.014,.009,.011,s*.026,.067,-.424-j*.02,0xc07839,m.gun,{bevel:.0011});
+        }
+      }else{
+        b.box(.011,.029,.025,s*.025,.111,-.044,shell,m.paint,{bevel:.003});
+        b.box(.006,.012,.027,s*.029,.116,-.046,edge,m.paint,{bevel:.0014});
+        b.box(.002,.003,.021,s*.032,.113,-.046,0,light);
+        b.cyl(.0018,.0018,.0035,s*.025,.102,-.031,0x14171d,m.gun,{rx:HP,seg:8});
+        b.cyl(.0018,.0018,.0035,s*.025,.12,-.031,0x2b3037,m.gun,{rx:HP,seg:8});
+      }
+    }
+    if(!rail) {
+      for(let j=0;j<5;j++) {
+        const x=.027*Math.cos(TAU*j/5),y=.027*Math.sin(TAU*j/5);
+        tube.cyl(.0075,.0075,.221,x,y,-.502,0x3a424b,m.gun,{rx:HP,seg:12});
+        tube.cyl(.0085,.0085,.034,x,y,-.593,0x252831,m.gun,{rx:HP,seg:12});
+      }
+      for(const z of [-.423,-.535,-.566]){
+        tube.cyl(.039,.039,.022,0,0,z,0x474f5c,m.gun,{rx:HP,seg:16});
+        tube.cyl(.0393,.0393,.004,0,0,z+.005,0,light,{rx:HP,seg:16});
+      }
+      gun.rotor=tube.build({shadow:false});gun.rotor.position.y=.045;
+    }
+    gun.payload=b.build({shadow:false});gun.root.add(gun.payload);
+    if(gun.rotor)gun.payload.add(gun.rotor);
+  }
   setGun(i) {
     i = i === 1 ? 1 : 0;
     this.cur = i;
@@ -814,6 +865,16 @@ export class ViewModel {
     const lowering=this.cur>=0 && (s.gun|0)!==this.cur && s.swap>.69 && !s.fired && st.hol<.06;
     if (!lowering && (s.gun | 0) !== this.cur) { this.setGun(s.gun | 0); ev.push('draw'); }
     const G = this.guns[this.cur], isAR = this.cur === 0;
+    if(s.ordnance&&!G.payload)this.fitOrdnance(G);
+    if(G.payload){
+      G.payload.visible=!!s.ordnance;
+      G.muzzle.position.z=s.ordnance?(isAR?-.628:-.649):(isAR?-.558:-.59);
+      if(s.ordnance && G.rotor){
+        if(s.fired)G.spin=29;
+        G.spin=(G.spin||0)*Math.exp(-dt*3.75);
+        G.rotor.rotation.z+=dt*G.spin;
+      }
+    }
     const ads = sat(s.ads || 0), k = 1 - ads;
     const speed = s.speed || 0, step = s.step || 0, grounded = s.grounded !== false;
     const reload = s.reload ?? -1, swap = s.swap || 0, heal = s.heal ?? -1, insp = s.inspect ?? -1, punch = s.punch ?? -1, throwT = s.throwT ?? -1;
@@ -1063,6 +1124,33 @@ export class ViewModel {
       if (crossed(pv.heal, p, 0.34)) ev.push('heal');
       if (crossed(pv.heal, p, 0.80)) ev.push('healDone');
     } else { this.heal.root.visible = false; this.heal.light.intensity = 0; }
+    // Lower the muzzle while checking a casualty. A held rescue uses the
+    // injector low and to the side so that the casualty stays in view.
+    const aid=s.rescue>=0;
+    st.attend=damp(st.attend||0,s.assist&&ads<.05&&!healOn&&reload<0?1:0,s.assist?11:28,dt);
+    if(st.attend>.001){
+      P.y-=.122*st.attend;P.x+=.033*st.attend;R.x-=.281*st.attend;
+    }
+    st.rescue=approach(st.rescue||0,aid?1:0,dt/(aid?.251:.169));
+    let dressing=false;
+    if(st.rescue>0&&!healOn&&!s.fired){
+      const H=this.heal,u=st.rescue,p=aid?s.rescue:1,lift=ss(.3,1,u);
+      const press=ss(.192,.31,p),ease=ss(.815,.962,p),flow=ss(.24,.868,p);
+      gunDown=Math.max(gunDown,ss(0,.6,u));
+      dressing=u>.3;
+      healOn=dressing;
+      H.root.visible=dressing;
+      H.syr.visible=true;H.phx.visible=H.cell.visible=false;
+      H.syr.scale.setScalar(1);
+      H.root.position.set(-.141-.039*press+.032*ease,-.185-.286*(1-lift)-.031*press+.018*ease+.006*Math.sin(T*4.7),-.353-.061*press+.043*ease);
+      H.root.rotation.set(-.19+.28*press-.175*ease,-.443,.707-.298*press+.068*Math.sin(T*2.16));
+      H.plunger.position.y=.095-.068*flow;
+      H.syrFluid.scale.y=1-.876*flow;
+      H.syrFluid.position.y=-.047*(1-H.syrFluid.scale.y);
+      const glow=1.78+.63*Math.sin(T*12);
+      H.syrGlow.color.setRGB(.14*glow,glow,.603*glow);
+      H.light.position.copy(H.root.position);H.light.color.setHex(0x5effb5);H.light.intensity=.073*lift;
+    }
     // Lower the outgoing weapon before the model changes below frame.
     // A short upward settle finishes just as the buffered trigger can fire.
     if(swap>0 && st.hol<.025) {
@@ -1081,7 +1169,7 @@ export class ViewModel {
     this.rig.visible = gunDown < 0.985;
 
     // ---- grenade in hand
-    const Gr = this.gren.root, gUp = ss(0.5, 1, gm) * (1 - st.hol);
+    const Gr = this.gren.root, gUp = ss(0.5, 1, gm) * (1 - st.hol)*(1-st.rescue);
     let grenVis = gUp > 0.002, wAimL = 0, openR = 0;
     if (grenVis) {
       const gp = Gr.position.set(0.133, -0.102, -0.346), gr = this._v2.set(0.20, -0.37, -0.34);
@@ -1151,7 +1239,7 @@ export class ViewModel {
       for(const item of lList)item[1]*=1-release;
       lList.push([o,release,POSE.catch]);
     }
-    if(st.hol>0){
+    if(st.hol>0&&!dressing){
       const stride=sat(st.move*.85),reach=ss(.26,1,st.hol);
       for(let j=0;j<2;j++){
         const obj=this.running[j],sd=j?-1:1, list=j?lList:rList;

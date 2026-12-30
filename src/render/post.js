@@ -146,7 +146,7 @@ const COMPOSITE = /* glsl */ `${COMMON}
 uniform sampler2D tScene, tBloom, tBlur, tDirt, tAo, tStreak, tDepth;
 uniform vec3 uSunCol, uCamPos, uCamRight, uCamUp, uCamFwd; uniform vec2 uSunUv;
 uniform float uTime, uAspect, uNear, uFar, uFov, uBloom, uDirt, uStreak, uFlare, uCA, uVignette, uExposure, uSunVis, uAoStrength;
-uniform float uDamage, uLowHealth, uAds, uFlash, uFade, uSat, uOutside, uBoost, uScan, uDown;
+uniform float uShock, uDamage, uLowHealth, uAds, uFlash, uFade, uSat, uOutside, uBoost, uScan, uDown;
 ${fields}
 
 float cn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash12(i), hash12(i + vec2(1,0)), f.x), mix(hash12(i + vec2(0,1)), hash12(i + vec2(1,1)), f.x), f.y); }
@@ -216,6 +216,12 @@ void main(){
     }
   }
   vec3 soft = texture2D(tBlur, vUv).rgb;
+  if(uShock>.001){
+    vec2 push=c*(.006*uShock);
+    vec3 bloom=texture2D(tBlur,vUv+push).rgb;
+    col=mix(col,.62*soft+.38*bloom,clamp(uShock*(.41+.3*smoothstep(.04,.69,r2)),0.,.68));
+    col*=1.-uShock*.102*smoothstep(.09,.78,r2);
+  }
   col = mix(col, soft, clamp(uAds * .62 * smoothstep(.24, .9, r2) + uBoost * .5 * smoothstep(.2, .8, r2) + uDown * .5 * smoothstep(.1, .7, r2), 0., 1.));
   vec3 bloom = texture2D(tBloom, vUv).rgb;
   vec3 dirt = texture2D(tDirt, vUv).rgb;
@@ -290,7 +296,7 @@ export class Post {
     this.params = {
       bloom: 0.085, bloomMix: 0.66, threshold: 0.0, dirt: 0.14, streak: 0.045, streakThr: 2.0, flare: 0.25, ca: 0.00038, vignette: 0.30,
       exposure: 1.01, sat: 1.17, grain: 0.005, sharpen: 0.32, aoStrength: 0.85, aoRadius: 1.05,
-      damage: 0, lowHealth: 0, ads: 0, flash: 0, fade: 0, outside: 0, boost: 0, scan: 0, down: 0,
+      shock:0, damage: 0, lowHealth: 0, ads: 0, flash: 0, fade: 0, outside: 0, boost: 0, scan: 0, down: 0,
       sunUv: new THREE.Vector2(), sunVis: 0, sunCol: new THREE.Color(1, 0.82, 0.62),
     };
     const g = new THREE.BufferGeometry();
@@ -311,7 +317,7 @@ export class Post {
       uSunCol: { value: new THREE.Color() }, uCamPos: { value: new THREE.Vector3() }, uCamRight: { value: new THREE.Vector3() }, uCamUp: { value: new THREE.Vector3() }, uCamFwd: { value: new THREE.Vector3() }, uSunUv: { value: new THREE.Vector2() },
       uTime: { value: 0 }, uAspect: { value: 1 }, uNear: { value: 0.05 }, uFar: { value: 1400 }, uFov: { value: 1.3 }, uBloom: { value: 0 }, uDirt: { value: 0 }, uStreak: { value: 0 }, uFlare: { value: 0 }, uCA: { value: 0 }, uVignette: { value: 0 }, uExposure: { value: 1 }, uSunVis: { value: 0 }, uAoStrength: { value: 0.85 },
       uTactical:{value:new THREE.Vector4(0,0,0,-1)},uUltimate:{value:new THREE.Vector4(0,0,0,-1)},uOperator:{value:0},uSurge:{value:0},
-      uDamage: { value: 0 }, uLowHealth: { value: 0 }, uAds: { value: 0 }, uFlash: { value: 0 }, uFade: { value: 0 }, uSat: { value: 1 }, uOutside: { value: 0 }, uBoost: { value: 0 }, uScan: { value: 0 }, uDown: { value: 0 },
+      uShock:{value:0},uDamage: { value: 0 }, uLowHealth: { value: 0 }, uAds: { value: 0 }, uFlash: { value: 0 }, uFade: { value: 0 }, uSat: { value: 1 }, uOutside: { value: 0 }, uBoost: { value: 0 }, uScan: { value: 0 }, uDown: { value: 0 },
     });
     this.mFinal = mk(FINAL, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uTime: { value: 0 }, uGrain: { value: 0 }, uSharpen: { value: 0 } });
     this.down = []; this.up = [];
@@ -391,7 +397,7 @@ export class Post {
     c.uTime.value = time; c.uAspect.value = this.w / this.h;
     c.uBloom.value = P.bloom; c.uDirt.value = P.dirt; c.uStreak.value = P.streak; c.uFlare.value = P.flare; c.uCA.value = P.ca; c.uVignette.value = P.vignette; c.uExposure.value = P.exposure;
     c.uSunUv.value.copy(P.sunUv); c.uSunVis.value = P.sunVis; c.uSunCol.value.copy(P.sunCol); c.uAoStrength.value = P.aoStrength;
-    c.uDamage.value = P.damage; c.uLowHealth.value = P.lowHealth; c.uAds.value = P.ads; c.uFlash.value = P.flash; c.uFade.value = P.fade; c.uSat.value = P.sat;
+    c.uShock.value=P.shock;c.uDamage.value = P.damage; c.uLowHealth.value = P.lowHealth; c.uAds.value = P.ads; c.uFlash.value = P.flash; c.uFade.value = P.fade; c.uSat.value = P.sat;
     c.uOutside.value = P.outside; c.uBoost.value = P.boost; c.uScan.value = P.scan; c.uDown.value = P.down;
     c.uOperator.value=P.legend||0;
     c.uSurge.value=P.surge||0;

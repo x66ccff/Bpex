@@ -1,0 +1,118 @@
+// Reusable rescue transmitter and four-sided orbital cargo frame.
+import * as THREE from 'three';
+import {GeoBuilder} from '../world/geo.js';
+const white=0xd7d9d0,black=0x131c24,steel=0x5e7077,red=0xce321d,brass=0xf1ab37;
+const hot='glow:ff5224:5',cold='glow:63edcf:5';
+const half=Math.PI/2;
+let kit,transmitter;
+function stencil() {
+  const c=document.createElement('canvas'); c.width=512;c.height=288;
+  const g=c.getContext('2d');
+  g.fillStyle='#fff';g.textAlign='center';g.font='italic 900 137px Arial';
+  g.fillText('RX',243,124);
+  for(let i=0;i<2;i++) {
+    g.beginPath();g.moveTo(99,122+i*38);g.lineTo(256,159+i*38);g.lineTo(413,122+i*38);
+    g.lineTo(413,148+i*38);g.lineTo(256,185+i*38);g.lineTo(99,148+i*38);g.fill();
+  }
+  g.font='bold 32px monospace';g.fillText('ORBITAL   /   04',256,270);
+  const map=new THREE.CanvasTexture(c);map.anisotropy=4;
+  const m=new THREE.MeshStandardMaterial({map,roughness:.68,transparent:true,depthWrite:false});
+  const obj=new THREE.Mesh(new THREE.PlaneGeometry(.876,.511),m);
+  obj.position.set(0,.073,.121);obj.receiveShadow=true;return obj;
+}
+function makeParts(M){
+  const base=new GeoBuilder(M),hatch=new GeoBuilder(M);
+  base.cyl(.94,1.16,.29,0,.135,0,black,'metal',{seg:8,ry:Math.PI/8});
+  base.cyl(.87,.87,1.73,0,1.115,0,black,'metal',{seg:8,ry:Math.PI/8});
+  for(const [r,t,y,col,mat='metal'] of [[1.03,.09,.29,brass],[.94,.18,.438,steel],[.918,.065,.54,0,hot],
+    [.92,.061,1.916,0,hot],[1.02,.21,2.08,black],[.951,.094,2.225,white],[.74,.13,2.31,red],[.44,.08,2.395,steel]]){
+    base.cyl(r,r,t,0,y,0,col,mat,{seg:8,ry:Math.PI/8});
+  }
+  base.cyl(.25,.32,.098,0,2.465,0,0,hot);
+  for(let i=0;i<4;i++){
+    base.push(0,0,0,i*half);
+    // Recessed shock strut, twin actuators and red emergency latch.
+    base.box(.57,1.27,.095,0,1.221,.81,0x324452,'metal',{bevel:.04});
+    base.box(.5,.64,.125,0,1.07,.87,red,'paint',{bevel:.056});
+    for(const s of [-1,1]){
+      base.cyl(.042,.042,1.46,s*.303,1.222,.83,brass,'metal',{seg:9});
+      base.cyl(.065,.065,.53,s*.303,.812,.83,steel,'metal',{seg:10});
+      for(let j=0;j<5;j++)base.box(.128,.04,.02,s*.129,.888+j*.071,.937,black,'metal');
+    }
+    for(const y of [.679,1.725])base.box(.458,.034,.024,0,y,.875,0,hot);
+    base.push(.798,0,.798,Math.PI*.25);
+    base.box(.33,1.93,.273,0,1.22,-.103,0x37444b,'metal',{bevel:.044});
+    base.box(.217,1.24,.082,0,1.284,.056,white,'paint',{bevel:.023});
+    base.box(.073,.711,.024,0,1.4,.106,black,'metal');
+    base.box(.031,.513,.027,0,1.48,.114,0,hot);
+    for(const y of [.57,1.99]){
+      base.box(.343,.18,.354,0,y,-.093,red,'paint',{bevel:.03});
+      for(const s of [-1,1])base.cyl(.039,.039,.038,s*.092,y,.095,black,'metal',{seg:6,rx:half});
+    }
+    base.cyl(.163,.227,.31,0,.291,-.038,steel,'metal',{seg:10});
+    base.cyl(.186,.2,.057,0,.124,-.039,0,hot,{seg:10});
+    base.box(.41,.125,.52,0,.043,-.028,black,'metal',{bevel:.04});
+    base.box(.263,.438,.226,0,2.31,-.135,white,'paint',{rx:-.22,bevel:.042});
+    base.box(.194,.043,.234,0,2.409,-.144,0,hot,{rx:-.22});
+    base.pop();base.pop();
+  }
+  hatch.box(1.146,1.394,.112,0,0,0,white,'paint',{bevel:.071});
+  hatch.box(.957,1.16,.099,0,.011,.066,red,'paint',{bevel:.048});
+  for(const s of [-1,1]){
+    hatch.box(.061,.97,.102,s*.536,0,.039,black,'metal',{bevel:.022});
+    hatch.box(.049,.293,.09,s*.535,.082,.065,0,hot);
+    for(const y of [.622,-.62])hatch.box(.198,.168,.14,s*.445,y,.042,0x394651,'metal',{bevel:.026});
+  }
+  hatch.box(.746,.165,.09,0,-.44,.134,0x262e33,'metal',{bevel:.024});
+  for(let i=-3;i<=3;i++)hatch.box(.045,.091,.025,i*.087,-.442,.183,brass,'paint',{rz:-.38});
+  hatch.box(.423,.081,.037,0,.465,.126,black,'metal',{bevel:.012});
+  hatch.box(.339,.025,.038,0,.465,.147,0,hot);
+  const door=hatch.build();door.add(stencil());
+  const landing=new THREE.Group();
+  const mark=new THREE.MeshBasicMaterial({color:0xff511c,side:THREE.DoubleSide,transparent:true,opacity:.73,depthWrite:false});
+  for(let i=0;i<8;i++){
+    const arc=new THREE.Mesh(new THREE.RingGeometry(2.655,2.756,18,1,i*Math.PI/4,.64),mark);
+    arc.rotation.x=-half;landing.add(arc);
+  }
+  const pillar=new THREE.Mesh(new THREE.CylinderGeometry(.19,.074,82,8),new THREE.MeshBasicMaterial({
+    color:0xff4922,blending:THREE.AdditiveBlending,transparent:true,opacity:.58,depthWrite:false,fog:false
+  }));
+  pillar.position.y=41;
+  return {base:base.build(),door,pillar,landing};
+}
+
+export function cargoModel(M){
+  kit??=makeParts(M);
+  const group=new THREE.Group(),body=kit.base.clone(),doors=[];
+  for(let i=0;i<4;i++){
+    const hinge=new THREE.Group(),panel=kit.door.clone();
+    hinge.rotation.y=i*half;
+    panel.position.set(0,1.226,.985);
+    hinge.add(panel);body.add(hinge);doors.push(panel);
+  }
+  const beam=kit.pillar.clone(),ring=kit.landing.clone();
+  ring.position.y=.095;
+  group.add(body,beam,ring);
+  return {group,body,doors,beam,ring};
+}
+
+export function relayModel(M){
+  if(!transmitter) {
+    const b=new GeoBuilder(M);
+    b.cyl(.34,.47,.26,0,.158,0,black,'metal',{seg:8});
+    b.cyl(.312,.364,.106,0,.302,0,white,'paint',{seg:8});
+    b.cyl(.097,.144,.967,0,.78,0,steel,'metal',{seg:8});
+    for(const y of [.466,1.247])b.cyl(.219,.219,.092,0,y,0,0,cold);
+    for(let i=0;i<3;i++){
+      b.push(0,0,0,i*Math.PI*2/3);
+      b.box(.117,.685,.154,0,.333,.353,white,'paint',{rx:-.658,bevel:.014});
+      b.box(.41,.343,.077,0,.864,.131,0x125c56,'paint',{bevel:.042});
+      b.box(.252,.082,.028,0,.864,.184,0,cold);
+      b.box(.082,.252,.028,0,.864,.184,0,cold);
+      b.pop();
+    }
+    b.torus(.406,.024,0,1.314,0,0,cold,{rx:half});
+    transmitter=b.build();
+  }
+  return transmitter.clone();
+}

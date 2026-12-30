@@ -41,6 +41,10 @@ void main(){
   } else if (vType < 3.5) {                                                                   // smoke / dust
     float n = n2(q * 2.5 + vCol.a * 7.) * .6 + n2(q * 5. + 3.) * .4;
     a = (1.-smoothstep(.16, 1., r + (n - .5) * .73)) * .9;
+  } else if(vType>6.5){
+    float n=.51*n2(q*3.28+vCol.a*2.96)+.31*n2(q*7.9-vCol.a*2.85)+.18*n2(q*16.);
+    float t=r+.86*(n-.46);
+    a=(1.-smoothstep(.08,.98,t))*(.31+.71*smoothstep(.24,.78,n));
   } else if(vType>5.5){
     float edge=max(abs(q.x+.27*q.y),abs(q.y-q.x*.19));
     a=(1.-smoothstep(.62,.86,edge))*(.46+.49*step(q.y,q.x*.5));
@@ -249,18 +253,25 @@ export class FX {
     this.add.spawn(this.P({ x: p.x, y: p.y, z: p.z, life: 0.1, s0: 0.25, s1: 0.4, r: 4, gg: 1.2, b: 0.4, type: 0 }));
   }
   explosion(p) {
-    this.light(p, 0xff9a40, 260, 0.25, 22);
-    for (let i = 0; i < 18; i++) {
-      const v = this._v.set(Math.random() - 0.5, Math.random() * 0.8, Math.random() - 0.5).normalize().multiplyScalar(2 + Math.random() * 7);
-      this.add.spawn(this.P({ x: p.x, y: p.y + 0.4, z: p.z, vx: v.x, vy: v.y, vz: v.z, drag: 4, life: 0.35 + Math.random() * 0.3, s0: 1.2, s1: 3.2, grow: true, r: 9, gg: 4, b: 1.4, type: 0 }));
+    this.light(p,0xff9a40,318,.162,22);
+    this.add.spawn(this.P({x:p.x,y:p.y+.29,z:p.z,life:.097,s0:.56,s1:3.26,grow:true,r:9,gg:6.1,b:2.63,type:0}));
+    for(let i=0;i<16;i++){
+      const a=i*2.41,v=2.5+Math.random()*8.75,y=.9+5.7*Math.random(),k=Math.random();
+      const dir={x:p.x,y:p.y+.266,z:p.z,vx:Math.cos(a)*v,vy:y,vz:Math.sin(a)*v,drag:5.2};
+      this.add.spawn(this.P({...dir,life:.22+.296*k,s0:.317,s1:1.523+1.48*k,grow:true,
+        r:5.567,gg:1.67+.51*k,b:.322,type:7,rot:a,spin:1.34}));
+      this.alpha.spawn(this.P({...dir,life:1.453+1.16*k,s0:.28,s1:2.87+k*1.85,grow:true,
+        drag:2.84,vy:y*.94,r:.154,gg:.13,b:.122,a:.86,type:3,fadeIn:.128,rot:-a,spin:-.66}));
+      const u=16+Math.random()*10;
+      this.alpha.spawn(this.P({x:p.x,y:p.y+.118,z:p.z,vx:u*Math.sin(a),vy:.48+Math.random()*1.29,
+        vz:u*Math.cos(a),drag:4.36,life:.697+.47*k,s0:.25,s1:2.24,grow:true,r:.51,gg:.359,b:.231,a:.538,type:3}));
     }
-    for (let i = 0; i < 26; i++) {
-      const v = this._v.set(Math.random() - 0.5, Math.random() * 1.2, Math.random() - 0.5).normalize().multiplyScalar(8 + Math.random() * 14);
-      this.add.spawn(this.P({ x: p.x, y: p.y + 0.3, z: p.z, vx: v.x, vy: v.y, vz: v.z, g: 16, drag: 1, life: 0.4 + Math.random() * 0.6, s0: 0.09, s1: 0.03, r: 9, gg: 5, b: 2, type: 4 }));
-    }
-    for (let i = 0; i < 14; i++) {
-      const v = this._v.set(Math.random() - 0.5, Math.random() * 0.7 + 0.2, Math.random() - 0.5).normalize().multiplyScalar(1 + Math.random() * 3);
-      this.alpha.spawn(this.P({ x: p.x, y: p.y + 0.6, z: p.z, vx: v.x, vy: v.y, vz: v.z, drag: 1.4, life: 2.5 + Math.random() * 1.5, s0: 1.4, s1: 5.5, grow: true, r: 0.22, gg: 0.2, b: 0.19, a: 0.85, type: 3, fadeIn: 0.05 }));
+    for(let i=0;i<48;i++){
+      const v=this._v.set(Math.random()-.5,Math.random()**2*.64+.035,Math.random()-.5).normalize().multiplyScalar(9+Math.random()*23);
+      const dir={x:p.x,y:p.y+.221,z:p.z,vx:v.x,vy:v.y,vz:v.z,g:21,drag:1.48};
+      if(i<29)this.add.spawn(this.P({...dir,life:.162+Math.random()*.547,s0:.045,s1:.007,r:8,gg:3.49,b:1.28,type:5}));
+      else this.alpha.spawn(this.P({...dir,life:.63+Math.random()*.56,s0:.062+Math.random()*.095,s1:.031,
+        r:.073,gg:.057,b:.048,a:.93,type:6,spin:12+Math.random()*21}));
     }
   }
   dust(p, n = 6, color = [0.66, 0.5, 0.36], spread = 2.5) {

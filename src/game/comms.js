@@ -1,0 +1,225 @@
+// Event-bound radio. A line plays only while the speaker and the situation are valid.
+import { G } from './state.js';
+import { SQUAD_COLORS } from './defs.js';
+import { ground,lineOfSight } from '../world/collision.js';
+import { lines } from '../audio/lines.js';
+
+const spoken = lines.map(([id,k,,seconds,text])=>({id,k,seconds,text,key:'com'+id+'_'+k}));
+const canTalk=u=>u?.team===0&&u.alive&&!u.air;
+const ready=u=>canTalk(u)&&!u.down;
+const meter=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
+export function resetComms() {
+  G.focus=G.king=G.coronation=null;G.scoreOrder=0;
+  G.comms={next:0,last:-20,queue:[],calls:{},cool:{},serial:0};
+}
+function candidates(actor,keys) {
+  const people=actor?[actor]:G.my.filter(u=>u!==G.player&&ready(u));
+  const options=[];
+  for(const u of people){
+    if(!canTalk(u))continue;
+    for(const k of keys) {
+      const l=spoken.find(l=>l.id===u.legend&&l.k===k);
+      if(l && (G.comms.calls[l.key]??-50)<G.t-6)options.push({u,l});
+    }
+  }
+  options.sort((a,b)=>(a.u.spokeAt??-99)-(b.u.spokeAt??-99)||
+    (G.comms.calls[a.l.key]??-40)-(G.comms.calls[b.l.key]??-40));
+  return options;
+}
+function request(tag,actor,keys,priority,delay,life,gap,valid) {
+  const c=G.comms;
+  if(!c || (c.cool[tag]??-1)>G.t || (actor&&!canTalk(actor)))return;
+  const old=c.queue.find(e=>e.tag===tag);
+  if(old && old.end>=G.t && old.priority>=priority)return;
+  if(old)c.queue.splice(c.queue.indexOf(old),1);
+  c.queue.push({tag,actor,keys,priority,start:G.t+delay,end:G.t+delay+life,gap,valid});
+}
+function bearing(enemy) {
+  const p=G.player,a=p.yaw,dx=enemy.x-p.x,dz=enemy.z-p.z;
+  const angle=Math.atan2(dx*Math.cos(a)-dz*Math.sin(a),-dx*Math.sin(a)-dz*Math.cos(a));
+  return Math.abs(angle)>2.33?[10]:Math.abs(angle)>.66?[angle>0?9:8]:[0,25];
+}
+export function contact(u,enemy) {
+  if(!ready(u)||!enemy||enemy.down||meter(u,G.player)>55||G.t<7)return;
+  request('threat',u,()=>bearing(enemy),3,.13,.86,11,()=>u.ai?.target===enemy&&enemy.alive&&!enemy.down);
+}
+export function underFire(u,enemy,broken) {
+  if(!ready(u)||!enemy||enemy.team===0||u.hp<=0)return;
+  if(u===G.player){
+    const critical=broken||u.hp<50;
+    request('danger',null,critical?[14]:()=>bearing(enemy),critical?6:4,.16,1.22,critical?6:4,
+      ()=>ready(u)&&enemy.alive&&!enemy.down&&G.t-u.lastHit<1.7);
+  } else {
+    const focus=G.units.filter(v=>v.alive&&!v.down&&v.team!==0&&v.ai?.target===u&&G.t-v.lastShot<2).length;
+    request('fire'+u.id,u,broken?[2,23]:focus>1?[22,1]:[1],broken?5:2,broken?.08:.25,1.17,broken?8:12,()=>!u.down&&u.hp>0);
+  }
+}
+// Player health at the time the team still had options. Only count quiet
+// seconds with stock available. A single lethal burst never demands healing.
+function windowForMeds(p,t) {
+  if(p.down||p.air||p.heal>=0||p.reviving||!p.ground){p.shortage=null;return}
+  const a=p.items,cell=p.shieldMax-p.shield>=25&&(a.cells||a.batteries||a.phoenix);
+  const kit=p.hp<=65&&(a.syringes||a.medkits||a.phoenix);
+  const key=kit&&(!cell||p.hp<40)?48:cell?47:0;
+  if(!key){p.shortage=null;return}
+  if(p.shortage?.key!==key)p.shortage={key,since:t,quiet:0};
+  if(t-p.lastHit>2.6&&t-p.lastShot>1.3&&t-(p.revivedAt??-10)>2)
+    p.shortage.quiet+=G.dt;
+}
+function exposed(p){
+  // Probe low solid cover in all directions, including uneven ground.
+  let open=0;
+  for(let i=0;i<16;i++){
+    const a=Math.PI*i/8,x=p.x+Math.cos(a)*6.4,z=p.z+Math.sin(a)*6.4;
+    if(Math.abs(ground(x,z)-p.y)<1.07&&lineOfSight(p.x,p.y+.82,p.z,x,p.y+.82,z))open++;
+  }
+  return open>=15;
+}
+function coach(p,by) {
+  const missed=p.shortage;p.shortage=null;
+  p.falls=(p.falls||0)+1;
+  if(p.falls<2||!by||by.team===0||!G.my.some(ready))return;
+  const advice=missed&&missed.quiet>=5.75&&G.t-missed.since>11?missed.key:exposed(p)?46:0;
+  if(!advice)return;
+  p.guideAt=G.t;
+  request('coach',null,[advice],8.9,.82,3.35,6,()=>p.alive&&p.down);
+}
+const reports=['碎甲','大残','一丝','一滴'];
+export function focusCall(u,e,previousHP,broken){
+  if(u===G.player||!ready(u)||e.down||e.hp<=0||e.team===0||!G.player.alive)return;
+  let n=e.hp<=5&&previousHP>5?3:e.hp<=15&&previousHP>15?2:e.hp<=38&&previousHP>38?1:broken?0:-1;
+  if(n<0||Math.random()>[.59,.66,.81,.94][n])return;
+  const old=G.focus,t=G.t;
+  if(old&&t-old.at<1.75&&(old.n>=n||old.enemy!==e&&n<2))return;
+  const f=G.focus={n,label:reports[n],source:u,enemy:e,at:t,until:t+2.64,
+    x:e.x,y:e.y+1.46,z:e.z,seen:t,next:t,pulses:0};
+  // A stronger call in the same burst supersedes the pending one. Individual
+  // ping pulses do not use or overwrite the player's own tactical mark.
+  request('focus',u,[40+n],5.1+n*.35,.095,1.25,1.27,()=>G.focus===f&&e.alive&&!e.down&&ready(u));
+}
+function updateFocus(t) {
+  const f=G.focus;
+  if(!f)return;
+  const u=f.source,e=f.enemy;
+  if(!ready(u)||!e.alive||e.down||t>f.until){G.focus=null;return}
+  if(t<f.next)return;
+  const sight=lineOfSight(u.x,u.y+1.48,u.z,e.x,e.y+1.33,e.z);
+  if(sight){f.x=e.x;f.y=e.y+1.49;f.z=e.z;f.seen=t}
+  if(f.pulses<(f.n>1?5:3)){
+    const n=f.pulses++;
+    G.A?.focusPing(n,f.n);
+    f.pulseAt=t;
+    f.next=t+[.224,.172,.3,.207,.42][n];
+  }else f.next=t+.16;
+}
+export function downCall(u,by) {
+  if(u===G.player)coach(u,by);
+  if(u.team===0) {
+    request('down'+u.id,u,[3,24],9,.06,1.85,3,()=>u.down);
+    return;
+  }
+  if(!ready(by))return;
+  if(by===G.player)request('praise',null,[5,21],7,.34,1.5,4.6,()=>ready(by));
+  else request('strike',by,[4],6,.14,1.48,4.5,()=>ready(by));
+}
+export function fragCall(g){
+  if(g.owner===G.player&&G.player.legend===0){
+    request('toss',G.player,[35],3,0,.43,11,()=>!G.player.down);
+    return;
+  }
+  if(g.owner.team===0||meter(g.end,G.player)>12)return;
+  const friend=G.my.find(u=>ready(u)&&u.legend===0)??G.my.find(ready);
+  if(friend)request('frag',friend,[34],11,.027,1.04,4,()=>g.ticks>24);
+}
+export function rescueCall(u,victim) {
+  if(!ready(u))return;
+  if(G.t-(victim.guideAt??-10)<3)return;
+  const cover=G.my.some(m=>m!==victim&&m!==u&&ready(m));
+  const cues=cover?(u.legend===1?[6,19,45]:[6,19,44]):[6,19];
+  request('aid'+victim.id,u,cues,8,.2,2.5,6,()=>victim.alive&&victim.down&&u.ai?.reviving===victim);
+}
+export function thanks(u) {
+  if(ready(u))request('thanks',u,[7],6,.19,1.44,8,()=>!u.down);
+}
+export function cleared(by,team) {
+  if(ready(by)&&team!==0&&!G.squads[team].some(u=>u.alive&&!u.down)){
+    request('clear',by===G.player?null:by,[16],6,.47,1.92,7,()=>true);
+  }
+}
+export function reloading(u) {
+  if(ready(u)&&u.ai.target&&meter(u,G.player)<22)
+    request('reload',u,[13],1,.03,.43,17,()=>u.ai.reload>.84&&!u.down);
+}
+export function confirmPing(pg) {
+  request('copy',null,pg.kind===1?[20,11]:[11],2,.29,1.44,5,()=>G.ping===pg);
+}
+export function dropCall() {
+  request('supply',null,[12],4,.52,3.4,15,()=>true);
+}
+// Count confirmed eliminations only. A tied challenger must overtake. A
+// downed leader keeps the title until the squad revives them or they die.
+export function updateCrown() {
+  const old=G.king;
+  let winner=old?.alive?old:null;
+  for(const u of G.units){
+    if(!u.alive||u.kills<3)continue;
+    if(!winner||u.kills>winner.kills||
+      (u.kills===winner.kills&&u.scored<winner.scored))winner=u;
+  }
+  if(old===winner)return;
+  G.king=winner;G.crownAt=G.t;
+  const k=winner===G.player?31:old&&!old.alive?32:old?33:30;
+  G.coronation={at:G.t+.36,line:spoken.find(l=>l.id===3&&l.k===k)};
+}
+function announce(c,t) {
+  const notice=G.coronation;
+  if(!notice||t<notice.at||t<(c.crownCD??0)||G.player.down||G.pair)return;
+  const l=notice.line,duration=l.seconds/1.02;
+  G.coronation=null;
+  G.A?.speak(l.key,1.02,0,duration,true);
+  c.next=t+duration+.2;c.last=t;c.crownCD=t+3.4;
+  G.radio={name:'赛场播报',text:l.text,color:'#ffcd67',start:t,voiceUntil:t+duration,until:t+duration+.64};
+}
+export function updateComms() {
+  const c=G.comms,t=G.t,p=G.player;
+  if(!c||p.air||!p.alive||G.mode!=='play')return;
+  updateFocus(t);windowForMeds(p,t);
+  if(c.queue.length>16)c.queue=c.queue.filter(e=>e.end>t);
+  if(G.ring?.closing && Math.hypot(p.x-G.ring.tx,p.z-G.ring.tz)>G.ring.tr+3&&!p.down){
+    if(c.ring!==G.ring.index) {
+      c.ring=G.ring.index;
+      request('ring',null,[17],2,.41,2.4,22,()=>G.ring.closing);
+    }
+  }
+  // Grenade and down calls can interrupt a PA line. A stale announcement
+  // is superseded by the current title rather than queued out of order.
+  if(c.next>t){
+    if(G.radio?.name!=='赛场播报'||!c.queue.some(e=>e.priority>=9&&e.start<=t&&t<e.end))return;
+  }
+  if(!c.queue.length&&!G.coronation)return;
+  c.queue=c.queue.filter(e=>e.end>t&&(!e.actor||canTalk(e.actor))&&e.valid());
+  c.queue.sort((a,b)=>b.priority-a.priority||a.start-b.start);
+  const e=c.queue[0];
+  if((!e||e.priority<5)&&G.coronation&&t>=c.next){
+    announce(c,t);
+    if(c.next>t)return;
+  }
+  if(!e||e.start>t||e.priority<5&&t-c.last<1.9)return;
+  c.queue.shift();
+  const opts=candidates(e.actor,typeof e.keys==='function'?e.keys():e.keys);
+  if(!opts.length)return;
+  const {u,l}=opts[0];
+  if(u.down&&l.k!==3&&l.k!==24)return;
+  c.cool[e.tag]=t+e.gap;
+  if(e.tag==='danger')c.cool.threat=t+7;
+  if(e.tag==='threat')c.cool.danger=t+2.1;
+  c.calls[l.key]=t;u.spokeAt=t;c.serial++;
+  const side=(u.x-p.x)*Math.cos(p.yaw)-(u.z-p.z)*Math.sin(p.yaw);
+  const rate=u.legend===2?1.04:u.legend===1?1.025:1;
+  const length=l.seconds/rate;
+  G.A?.speak(l.key,rate,Math.max(-.24,Math.min(.24,side/32)),length);
+  c.next=t+length+.26;
+  c.last=t;
+  G.radio={name:u.name,text:l.text,start:t,until:t+Math.max(1.74,length+.84),
+    voiceUntil:t+length,speaker:u,color:SQUAD_COLORS[G.my.indexOf(u)]};
+}

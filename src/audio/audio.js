@@ -1,4 +1,4 @@
-import { decodeFoley, stepTake } from './foley.js';
+import { decodeFoley, decodeLines, stepTake } from './foley.js';
 // =============================================================================
 //  Bpex — fully procedural Web Audio engine
 // -----------------------------------------------------------------------------
@@ -499,18 +499,22 @@ function sRlPump(s) { // pump back + forward
 // --- combat feedback ---
 function sHitBody(s) {
   s.nz({ a: 0.0003, peak: 0.7, tau: 0.0025, fx: [['highpass', 2500], ['bandpass', 4200, 1.2]] });
-  s.tone({ type: 'triangle', f: 1650, f2: 1150, glide: 0.03, a: 0.0006, peak: 0.7, tau: 0.022 });
+  s.nz({ a:.0006,peak:.64,tau:.017,fx:[['bandpass',1270,1.4],['lowpass',2770]] });
   s.tone({ f: 240, f2: 130, glide: 0.03, a: 0.001, peak: 0.55, tau: 0.028 });
 }
 function sHitShield(s) { shieldCrunch(s); s.tone({ f: 260, f2: 160, glide: 0.02, a: 0.001, peak: 0.25, tau: 0.02 }); }
-function sHitHead(s) { ding(s, s.rr(2280, 2380)); s.tone({ f: 260, f2: 140, glide: 0.03, a: 0.001, peak: 0.45, tau: 0.025 }); }
-function sHitHeadShield(s) { shieldCrunch(s, 0.5); ding(s, s.rr(2780, 2880), 0.6); }
+function sHitHead(s) {
+  sHitBody(s);
+  mech(s,.012,.62,s.out,1.38);
+  grains(s,5,.015,.047,1200,4500,.22,s.out);
+}
+function sHitHeadShield(s) { shieldCrunch(s, .64); sHitHead(s); }
 function sKill(s) {
   s.nz({ a: 0.0004, peak: 0.7, tau: 0.004, fx: [['highpass', 2000]] });
   const p = s.path(s.W(2.5), s.F('lowpass', 600), s.out);
   s.tone({ f: 170, f2: 48, glide: 0.1, a: 0.002, peak: 0.9, tau: 0.07, to: p });
   whoosh(s, 0, 500, 2600, 0.14, 0.22, s.out, 1.2);
-  bell(s, 0, 1318.5, 0.42, 0.16); bell(s, 0.075, 1975.5, 0.5, 0.24);
+  mech(s,.059,.4,s.out,.66);
   s.nz({ t: 0.075, a: 0.01, peak: 0.07, tau: 0.2, fx: [['highpass', 7000]] });
 }
 function sKnock(s) {
@@ -518,8 +522,7 @@ function sKnock(s) {
   s.tone({ f: 130, f2: 40, glide: 0.12, a: 0.002, peak: 1, tau: 0.1, to: p });
   s.nz({ kind: 'brown', a: 0.002, peak: 0.6, tau: 0.06, fx: [['lowpass', 700]] });
   s.nz({ a: 0.0004, peak: 0.5, tau: 0.004, fx: [['bandpass', 2500, 1]] });
-  s.tone({ type: 'sawtooth', t: 0.03, f: 900, f2: 420, glide: 0.28, a: 0.004, peak: 0.22, tau: 0.14, hold: 0.06, fx: [['lowpass', 2200, 1]] });
-  bell(s, 0.03, 987.8, 0.3, 0.22);
+  mech(s,.015,.35,s.out,.77); whoosh(s,.026,1450,260,.163,.26);
 }
 function sShieldBreak(s) {
   for(const side of [-1,1]){
@@ -729,7 +732,7 @@ function sLoot(s) {
   s.tone({ f: 160, f2: 70, glide: 0.05, a: 0.002, peak: 0.7, tau: 0.05, to: s.path(s.W(2), s.F('lowpass', 700), s.out) });
   mech(s, 0, 0.4, s.out, 0.8); mech(s, 0.05, 0.3, s.out, 0.7);
   s.nz({ t: 0.06, a: 0.04, peak: 0.35, tau: 0.18, hold: 0.1, fx: [['bandpass', 5000, 1, 0, 2000, 0.4]] });
-  [1760, 2637, 3520, 2217].forEach((f, i) => s.tone({ t: 0.25 + i * 0.07, f, a: 0.004, peak: 0.1, tau: 0.25 }));
+  mech(s,.22,.29,s.out,1.28); mech(s,.336,.21,s.out,.8);
 }
 
 // --- abilities ---
@@ -808,7 +811,6 @@ function sPing3(s) {
 }
 function sRadio(s) {
   s.nz({ a: 0.002, peak: 0.45, tau: 0.02, hold: 0.06, fx: [['bandpass', 2000, 0.8], ['highpass', 500]] });
-  s.tone({ type: 'square', f: 1500, a: 0.001, peak: 0.08, tau: 0.02, fx: [['lowpass', 3000]] });
   s.nz({ t: 0.09, a: 0.0003, peak: 0.4, tau: 0.003, fx: [['bandpass', 2500, 2]] });
 }
 function sUiHover(s) { s.tone({ f: 3200, a: 0.0005, peak: 0.25, tau: 0.007 }); s.nz({ a: 0.0002, peak: 0.15, tau: 0.001, fx: [['highpass', 5000]] }); }
@@ -848,6 +850,8 @@ function sHeart(s) {
   const p = s.path(s.W(2), s.F('lowpass', 220), s.out);
   s.tone({ f: 62, f2: 42, glide: 0.06, a: 0.004, peak: 1, tau: 0.05, to: p });
   s.nz({ kind: 'brown', a: 0.004, peak: 0.4, tau: 0.04, fx: [['lowpass', 150]] });
+  s.tone({t:.012,f:131,f2:88,glide:.039,a:.007,peak:.282,tau:.058,to:p});
+  s.tone({t:.169,f:116,f2:83,glide:.039,a:.006,peak:.187,tau:.057,to:p});
   s.tone({ t: 0.16, f: 58, f2: 40, glide: 0.06, a: 0.004, peak: 0.7, tau: 0.05, to: p });
 }
 function sBird(s) {
@@ -996,6 +1000,7 @@ export class Audio {
   }
 
   async _renderBank() {
+    const speech=decodeLines(this.ctx,this.bank);
     const decoded=decodeFoley(this.ctx,this.bank);
     const sr = this.ctx.sampleRate, jobs = [], t0 = performance.now();
     for (const name in DEFS) for (let i = 0; i < DEFS[name].n; i++) jobs.push([name, i]);
@@ -1009,6 +1014,7 @@ export class Audio {
     };
     await Promise.all([worker(), worker(), worker()]);
     this.foleyLoaded=await decoded;
+    this.talkLoaded=await speech;
     this.bankReady = true;
     this.renderMs = Math.round(performance.now() - t0);
     return true;
@@ -1035,7 +1041,8 @@ export class Audio {
   reset() {
     for (const k in this.lv) this.lv[k] = 0;
     this.reflectors=null; this.indoors=false; this.roomMix=0; this.headroom=12; this.front=12;
-    this._stopHeal(0.05); this._stopSlide(0.05); this._shock = 0;
+    this._stopHeal(0.05); this._stopSlide(0.05); this._shock = this._blastPulse = 0;
+    this.endSpeech();
   }
   /** Debug: active voices per category. */
   stats() {
@@ -1142,7 +1149,8 @@ export class Audio {
   // ------------------------------------------------------------- weapons ---
   aim(entering) {
     this._play('webbing',{bus:'sfx',cat:'foley',gain:.12,rate:entering?1.18:.91,pan:-.21});
-    this._play('dry',{bus:'weapons',cat:'foley',gain:.096,when:entering?.084:.02,lp:4600});
+    this._play(entering?'snap':'draw',{bus:'weapons',cat:'foley',gain:entering?.185:.124,
+      rate:entering?1.07:.92,when:entering?.076:.014,lp:entering?6480:3170});
   }
   gunshot(kind = 'ar', pos = null, surface='sand', remaining=30) {
     if (!this._ok()) return;
@@ -1245,6 +1253,43 @@ export class Audio {
     if(clarity<1)this._play(sg?'sg_far':'ar_far',{bus:'weapons',cat:'gunR',sp,prop:true,
       gain:scale*.946*Math.sqrt(1-clarity),wet:.55,vr:.058});
   }
+  incoming(c) {
+    const sp=this._spatial({...c,y:c.y+9},170,56);
+    if(!sp)return;
+    this._play('drop',{bus:'sfx',cat:'pod',sp,gain:.66,rate:.764,wet:.37,lp:4370});
+  }
+  brakePod(c) {
+    const sp=this._spatial({...c,y:c.y+7},162,49);
+    if(!sp)return;
+    this._play('flywheel',{bus:'sfx',cat:'pod',sp,gain:.58,rate:.591,wet:.31});
+    this._play('dash',{bus:'sfx',cat:'pod',sp,gain:.806,when:.89,rate:.559,wet:.31});
+  }
+  landPod(c) {
+    const sp=this._spatial({...c,y:c.y+2.88},187,37);
+    if(!sp)return;
+    this._play('explosion',{bus:'sfx',cat:'pod',sp,gain:.763,lp:4850,rate:.93,wet:.45,prop:true});
+    this._play('capsule',{bus:'sfx',cat:'pod',sp,gain:1.15,rate:1.07,wet:.32,prop:true});
+    this._play('rack',{bus:'sfx',cat:'pod',sp,gain:.735,rate:.682,when:.09,prop:true});
+  }
+  openPod() {
+    this._play('loot',{bus:'sfx',cat:'box',gain:.72,wet:.12});
+    this._play('iris',{bus:'sfx',cat:'box',gain:.423,rate:1.26,pan:-.26,panTo:.35,panDur:.57});
+    this._play('rack',{bus:'sfx',cat:'box',gain:.61,rate:.734,when:.361});
+  }
+  signalRelay() {
+    this._play('lock',{bus:'ui',cat:'relay',gain:.611});
+    this._play('reviveFlux',{bus:'sfx',cat:'relay',gain:.73,when:.127,wet:.311});
+  }
+  heavyShot(slot,rounds) {
+    if(slot){
+      this._play('confirm',{bus:'weapons',cat:'coil',gain:.872,lp:5040,rate:.914,wet:.38});
+      this._play('jetPiston',{bus:'weapons',cat:'coil',gain:.704,rate:1.342,pan:-.21,panTo:.35,panDur:.165});
+      this._play('flywheel',{bus:'sfx',cat:'coil',gain:.29,when:.035,rate:1.66,wet:.12});
+    }else {
+      this._play('punch',{bus:'weapons',cat:'rotor',cap:5,gain:rounds%3?.34:.51,rate:.86,wet:.08});
+      if(rounds%4===0)this._play('bolt',{bus:'sfx',cat:'feed',cap:3,gain:.236,rate:1.68,pan:.31});
+    }
+  }
   dryFire() { this._play('dry', { bus: 'weapons', cat: 'foley', gain: 0.6 }); }
   swap(stow=false,item=0) {
     const sg=item===1, frag=item===2, speed=(stow?.83:frag?1.182:sg?.856:1.054)*(.946+Math.random()*.11);
@@ -1261,6 +1306,39 @@ export class Audio {
   melee(hit = false) {
     this._play('melee_miss', { bus: 'sfx', cat: 'foley', gain: 0.6 });
     if (hit) this._play('melee_hit', { bus: 'sfx', cat: 'foley', gain: 0.9, when: 0.06, wet: 0.1 });
+  }
+  aidKit(){
+    if(!this._ok())return;
+    this._play('webbing',{bus:'sfx',cat:'gear',pan:.19,gain:.36,rate:.78});
+    if(this.foleyLoaded)this._play('snap',{bus:'sfx',cat:'tool',pan:-.31,gain:.264,rate:.976,when:.144});
+  }
+  contact(u,surface,kind) {
+    if(!this._ok())return;
+    const sp=this._spatial({x:u.x,y:u.y+.27,z:u.z},kind==='crawl'?12:24,3.8);
+    if(!sp)return;
+    const tap=(name,gain,rate,when,lp=12000)=>this._play(name,{
+      bus:'sfx',cat:'kit',cap:10,sp,prop:true,gain,rate,when,lp,wet:.071,vr:.082});
+    const sole=this.foleyLoaded?stepTake[surface]:'fs_'+surface;
+    if(kind==='fall'){
+      tap('land',.62,.83,0,3000);
+      tap(sole,.58,.74,.022);
+      tap(this.foleyLoaded?'armorThud':'webbing',.48,.886,.042);
+      tap(sole,.34,.961,.139);
+      tap('webbing',.32,.77,.167);
+    }else if(kind==='stand'){
+      tap('sole_lift',.397,.896,0);
+      tap(sole,.464,.872,.065);
+      tap('webbing',.39,.975,.201);
+      tap(this.foleyLoaded?'snap':'rl_in',.23,1.127,.448);
+    }else if(kind==='slide'){
+      tap('slide_start',.484,.938,0);
+      tap(sole,.36,.67,.04);
+      tap('sole_lift',.247,.607,.155);
+    }else{
+      tap('sole_lift',.245,.741,0,4400);
+      tap(sole,.193,.864,.05,4200);
+      tap('webbing',.129,.857,.104);
+    }
   }
   botReload(u, phase) {
     if (!this._ok()) return;
@@ -1291,27 +1369,75 @@ export class Audio {
     this._lastHit = { t: now, rank };
     const name = ['hit_body', 'hit_shield', 'hit_headShield', 'hit_head'][rank];
     const tactile=this.foleyLoaded,metal=rank===1||rank===2;
-    this._play(name,{bus:'ui',cat:'hit',rate:cascade?.906+Math.random()*.16:1,gain:[.8,.85,.95,.95][rank]*(tactile?(rank>1?.738:.641):1)*(cascade?.703:1)});
+    this._play(name,{bus:'ui',cat:'hit',rate:cascade?.94+Math.random()*.14:1,gain:(tactile?.43:.83)*(cascade?.78:1)});
     if(tactile) {
-      this._play('armorThud',{bus:'sfx',cat:'weight',cap:5,when:.007,gain:metal?.18:.398,rate:rank>1?1.16:.962,wet:.042});
-      if(metal&&!cascade)this._play('plateClack',{bus:'sfx',cat:'plate',cap:4,when:.005,
-        gain:rank===2?.167:.128,rate:rank===2?1.29:1.052,lp:11300,wet:.041});
+      this._play(metal?'plateClack':'punch',{bus:'ui',cat:'weight',cap:5,when:.008,
+        gain:(metal?.491:.57)*(cascade?.91:1),rate:rank>1?1.23:metal?1.12:1.02,vr:.09});
+      if(!cascade)this._play('armorThud',{bus:'sfx',cat:'plate',cap:4,when:.013,
+        gain:metal?.426:.26,rate:metal?1.22:.974,wet:.057});
+      if(rank>1)this._play('split',{bus:'ui',cat:'head',cap:3,gain:.411,rate:1.49,when:.025});
     }
   }
+  // Let an impact cut through sustained fire. Restore immediately for the next volley.
+  accent(seconds, amount) {
+    if (!this._ok()) return;
+    const now=this.ctx.currentTime, g=this.buses.weapons.gain;
+    g.cancelScheduledValues(now);
+    // Impacts must not cancel the longer bed under an active callout.
+    const speech=(this.speechUntil||0)-now;
+    const under=speech>0?this.speechBed:1;
+    g.setTargetAtTime(BUS_GAIN.weapons*Math.min(amount,under),now,.012);
+    if(speech>seconds)g.setTargetAtTime(BUS_GAIN.weapons*under,now+seconds,.035);
+    g.setTargetAtTime(BUS_GAIN.weapons,now+Math.max(speech,seconds),.058);
+  }
   shieldBreak() {
-    this._play('shield_break',{bus:'ui',cat:'hit',gain:this.foleyLoaded?.524:.85,cap:6});
-    if(this.foleyLoaded)this._play('plateFracture',{bus:'sfx',cat:'shards',cap:3,when:.021,
-      gain:.443,lp:15200,rate:1.015,wet:.089});
+    this.accent(.083,.66);
+    this._play('shield_break',{bus:'ui',cat:'hit',gain:this.foleyLoaded?.415:.91,cap:6});
+    this._play('splinter',{bus:'ui',cat:'shards',cap:3,gain:.834,rate:1.265,vr:.082,when:.009,pan:-.082,panTo:.27,panDur:.31});
+    this._play('plateFracture',{bus:'sfx',cat:'glass',cap:3,when:.047,
+      gain:.492,pan:.352,panTo:-.316,panDur:.4,rate:1.29,wet:.094});
+  }
+  evolve(level) {
+    // Let the crack / knock come first when a single round triggers both.
+    const rate=.803+(level-2)*.094;
+    this._play(this.foleyLoaded?'evolve':'ab0',{bus:'ui',cat:'evo',gain:.488,rate,vr:.006,when:.322});
+    this._play('flywheel',{bus:'sfx',cat:'evo',gain:.253,when:.328,rate:rate*1.34,pan:-.45,panTo:.445,panDur:.73,wet:.24});
+    this._play('lock',{bus:'ui',cat:'evo',gain:.496,rate,when:.305+.685/rate});
   }
   revive() {
-    this._play('heal_done',{bus:'ui',cat:'ui',gain:.78,rate:1.16});
+    this._play('heal_done',{bus:'ui',cat:'ui',gain:.245,lp:2130,rate:.844});
+    this._play('lock',{bus:'sfx',cat:'foley',gain:.378,rate:.96});
+    this._play('servoHeal',{bus:'ui',cat:'foley',gain:.281,rate:1.353});
     this._play('webbing',{bus:'sfx',cat:'foley',gain:.22});
   }
-  kill() { this._play('kill', { bus: 'ui', cat: 'ui', gain: 0.9 }); }
-  knock() { this._play('knock', { bus: 'ui', cat: 'ui', gain: 0.85 }); }
+  kill() {
+    this.accent(.105,.55);
+    this._play('kill',{bus:'ui',cat:'ui',gain:this.foleyLoaded?.481:.91});
+    this._play('confirm',{bus:'ui',cat:'confirm',gain:.818,rate:1.117,when:.033});
+    this._play('bolt',{bus:'sfx',cat:'confirm',gain:.334,rate:1.43,when:.135,wet:.22});
+  }
+  knock() {
+    this.accent(.1,.61);
+    this._play('knock',{bus:'ui',cat:'ui',gain:this.foleyLoaded?.47:.86});
+    this._play('confirm',{bus:'ui',cat:'confirm',gain:.673,rate:1.41,when:.014});
+    this._play('lock',{bus:'ui',cat:'confirm',gain:.417,rate:1.11,when:.078});
+  }
+  concussion(k){
+    if(!this._ok())return;
+    this._blastPulse=Math.max(this._blastPulse||0,.47+k*.66);
+    this._hb=.164;
+    this._shock=Math.max(this._shock,.59+.41*k);
+  }
+  helmet(side){
+    if(!this._ok()||!this.foleyLoaded)return;
+    this._play('plateClack',{bus:'ui',cat:'helmet',cap:3,gain:.486,rate:.974,pan:.36*side,wet:.035});
+    this._play('armorThud',{bus:'ui',cat:'helmet',cap:3,gain:.581,rate:.824,lp:2030,when:.017});
+  }
   playerHurt(shield = false) { this._play(shield ? 'hurt_shield' : 'hurt_flesh', { bus: 'sfx', cat: 'mv', gain: 0.55 }); }
   shieldCrackSelf() {
-    if (!this._play('shield_crack', { bus: 'sfx', cat: 'sfx', gain: 0.95, wet: 0.08 })) return;
+    if (!this._play('shield_crack', { bus: 'sfx', cat: 'sfx', gain:this.foleyLoaded?.502:.95, wet: 0.08 })) return;
+    this._play('buckle',{bus:'ui',cat:'shards',gain:.897,rate:.865,pan:.11,panTo:-.46,panDur:.344});
+    this.accent(.108,.54);
     this._shock = Math.max(this._shock, 0.35);
   }
   bulletWhiz(pos) {
@@ -1350,8 +1476,8 @@ export class Audio {
     }
     const sp = this._spatial(pos, RANGE.step, 3);
     if (sp&&this.foleyLoaded&&sp.d<20)this._play(stepTake[surface],{bus:'sfx',cat:'boots',cap:6,sp,
-      gain:(.17+.43*i)*(pos.team===0?.41:1.21),rate:.95+.146*i,wet:.06});
-    if (sp) this._play(name, { bus: 'sfx', cat: 'step', sp, gain: (this.foleyLoaded&&sp.d<20?.73:1)*(.42 + .72 * i) * (pos.team===0?.45:1.18), rate: 0.95 + 0.08 * i, wet: 0.05 });
+      gain:(.188+.457*i)*(pos.team===0?.496:1.21),rate:.966+.149*i+(pos.left?.021:-.034),vr:.061,wet:.06});
+    if (sp) this._play(name, { bus: 'sfx', cat: 'step', sp, gain: (this.foleyLoaded&&sp.d<20?.73:1)*(.42 + .72 * i) * (pos.team===0?.45:1.18), rate: .959+.078*i+(pos.left?-.032:.024), wet:.05 });
   }
   jump() { this._play('jump', { bus: 'sfx', cat: 'mv', gain: 0.5 }); }
   doubleJump() { this._play('djump', { bus: 'sfx', cat: 'mv', gain: 0.6, wet: 0.08 }); }
@@ -1408,7 +1534,23 @@ export class Audio {
   dash() { this._play('dash', { bus: 'sfx', cat: 'mv', gain:this.foleyLoaded?.424:.7, wet: 0.1 }); }
 
   // ------------------------------------------------------- items / world ---
-  grenadeThrow() { this._play('gthrow', { bus: 'sfx', cat: 'foley', gain: 0.6 }); }
+  pinPull(u){
+    if(!this._ok())return;
+    const sp=this._spatial(u,27,5);
+    if(sp&&this.foleyLoaded)this._play('snap',{bus:'sfx',cat:'kit',sp,gain:.415,rate:1.174,wet:.078});
+  }
+  grenadeThrow(u=null) {
+    if(!this._ok())return;
+    const sp=u?this._spatial(u,33,6):null;
+    if(!u||sp)this._play('gthrow',{bus:'sfx',cat:'foley',gain:.67,sp,wet:.062});
+  }
+  fragWarning(g,late){
+    if(!this._ok())return;
+    const sp=this._spatial(g,21,7);
+    if(!sp)return;
+    this._play('gbounce',{bus:'sfx',cat:'warn',sp,gain:.367,rate:late?1.22:1.06});
+    if(this.foleyLoaded)this._play('click',{bus:'sfx',cat:'warn',sp,gain:.27,when:.04,rate:late?1.4:1.07,wet:.033});
+  }
   grenadeBounce(pos) {
     if (!this._ok()) return;
     const sp = pos ? this._spatial(pos, RANGE.bounce, 4) : null;
@@ -1474,6 +1616,23 @@ export class Audio {
   healDone() { this._stopHeal(0.05); this._play('heal_done', { bus: 'ui', cat: 'ui', gain: 0.7 }); }
   healCancel() { if (!this._heal) return; this._stopHeal(0.04); this._play('heal_cancel', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   pickup() { this._play('pickup', { bus: 'sfx', cat: 'foley', gain: 0.6 }); }
+  caseSound(b,open,automatic=false){
+    if(!this._ok())return;
+    const sp=this._spatial({x:b.x,y:b.y+.31,z:b.z},open?10:22,4.1);
+    if(!sp)return;
+    if(!this.foleyLoaded){this._play(open?'loot':'land',{bus:'sfx',cat:'kit',sp,gain:.48});return;}
+    const hit=(name,gain,rate,when)=>this._play(name,{bus:'sfx',cat:'case',cap:12,sp,wet:.083,gain,rate,when,vr:.037});
+    if(open){
+      if(automatic){hit('buckle',.424,1.19,0);hit('snap',.371,1.3,.112);}
+      else {hit('lock',.632,.92,0);hit('snap',.364,.858,.083);}
+      hit('rack',.343,.724,.144);hit('buckle',.36,1.158,.328);
+      hit('plateClack',.272,.91,.482);hit('webbing',.244,1.16,.541);
+      if(automatic)hit('brassTap',.286,1.23,.596);
+    }else{
+      hit('armorThud',.641,.737,0);hit('plateClack',.33,.741,.057);
+      hit('brassTap',.167,.835,.113);
+    }
+  }
   lootOpen(pos = null) {
     if (!this._ok()) return;
     const sp = pos ? this._spatial(pos, RANGE.loot, 4) : null;
@@ -1495,8 +1654,31 @@ export class Audio {
   }
   ringClosing() { this._play('ring_close', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   ringDamageTick() { this._play('ring_tick', { bus: 'sfx', cat: 'mv', gain: 0.5 }); }
-  ping(kind = 0) { this._play('ping' + clamp(kind | 0, 0, 3), { bus: 'ui', cat: 'ui', gain: 0.6 }); }
-  radio() { this._play('radio', { bus: 'ui', cat: 'ui', gain: 0.45 }); }
+  focusPing(n,severity){
+    this._play(n?'click':'ping1',{bus:'ui',cat:'target',cap:2,
+      gain:n?.148:.208,lp:n?3500:3120,rate:n?1.37+n*.055:.89+severity*.038,vr:.026});
+  }
+  ping(kind = 0) { this._play('ping' + clamp(kind | 0, 0, 3), { bus: 'ui', cat: 'ui', gain:.23,lp:2870,rate:.82 });
+    this._play('snap',{bus:'ui',cat:'foley',gain:.23,rate:1.3});
+  }
+  endSpeech() {
+    if (!this.ctx || !this.comVoice) return;
+    const now=this.ctx.currentTime;
+    if(this.comVoice.end>now)this.comVoice.g.gain.setTargetAtTime(0,now,.009);
+    this.comVoice=null;this.speechUntil=0;
+    this.accent(.008,1);
+  }
+  speak(key,rate,pan,duration,pa=false) {
+    if(!this._ok()||!this.bank[key])return;
+    this.endSpeech();
+    this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',gain:pa?.22:.137,rate:pa?1.32:.92,pan});
+    this.speechUntil=this.ctx.currentTime+duration+.03;
+    this.speechBed=pa?.78:.628;
+    this.accent(duration+.025,this.speechBed);
+    this.comVoice=this._play(key,{bus:'ui',cat:'call',cap:2,gain:pa?1.12:1.28,vr:0,pan,rate,when:.037,wet:pa?.115:0});
+    if(!pa)this._play('radio',{bus:'ui',cat:'squelch',gain:.085,when:duration+.01,lp:3770,rate:1.39,pan});
+  }
+  radio() { this._play('radio', { bus: 'ui', cat: 'ui', gain: 0.17 }); }
   uiHover() { this._play('ui_hover', { bus: 'ui', cat: 'ui', gain: 0.35, cap: 3 }); }
   uiClick() { this._play('ui_click', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   uiSelect() { this._play('ui_select', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
@@ -1635,9 +1817,14 @@ export class Audio {
 
     if (!on) return;
     // heartbeat
-    if (lv.low > 0.02) {
-      this._hb -= dt;
-      if (this._hb <= 0) { this._hb = 1.15 - 0.5 * lv.low; this._play('heart', { bus: 'ui', cat: 'amb', gain: 0.3 + 0.6 * lv.low }); }
+    const pulse=this._blastPulse=Math.max(0,(this._blastPulse||0)-dt*.332);
+    if(lv.low>.02||pulse>.036){
+      this._hb-=dt;
+      if(this._hb<=0){
+        this._hb=pulse>.036?.836-.287*pulse:1.15-.5*lv.low;
+        this._play('heart',{bus:'ui',cat:'pulse',cap:2,rate:1+.114*pulse,
+          gain:Math.max(.30+.6*lv.low,.32+1.013*pulse)});
+      }
     } else this._hb = 0;
 
     // tension percussion (lookahead scheduler, 96 BPM 16ths)

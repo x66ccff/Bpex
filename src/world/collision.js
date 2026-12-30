@@ -21,6 +21,17 @@ export function addBox(minX, minZ, maxX, maxZ, y0, y1, o = {}) {
   for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) grid[j * N + i].push(b);
   return b;
 }
+// Only temporary scenery uses removal. Leave the static colliders in place.
+export function removeBox(b) {
+  const index=boxes.indexOf(b);
+  if(index<0)return;
+  for(const group of grid){
+    const i=group.indexOf(b);
+    if(i>=0)group.splice(i,1);
+  }
+  boxes.splice(index,1);
+  for(let i=index;i<boxes.length;i++)boxes[i].id=i;
+}
 // centered convenience
 export function addBoxC(x, z, w, d, y0, h, o) { return addBox(x - w / 2, z - d / 2, x + w / 2, z + d / 2, y0, y0 + h, o); }
 

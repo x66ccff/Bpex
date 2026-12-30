@@ -6,6 +6,9 @@ import { input } from '../core/input.js';
 import { fmt } from './hud.js';
 
 const TIPS = [
+  '白甲开局。对未倒地的敌人造成 150、450、1200 点累计伤害可进化至蓝、紫、红甲。',
+  '追踪橙色空投标记，按 [E] 领取红甲、两件特装武器和便携式复活器。',
+  '队友淘汰后，在开阔地长按 [H] 使用便携式复活器，引导队友重新空降。',
   '按住 [4] 移动鼠标可呼出修复轮盘，快速切换综合修复、护盾电池或急救针。',
   '疾跑时按 [C] 或 [Left Ctrl] 可发动滑铲，空中再按 [Space] 可触发二段跳。',
   '单击鼠标中键标记落点，双击报敌，长按中键呼出四向战术指令轮盘。',
@@ -22,6 +25,7 @@ const KEYS = [
   ['G', '装备或收起手雷 · 按住保留'], ['V', '近战挥拳'],
   ['4 (长按轮盘)', '智能治疗 (小电/大电/小血/大血/凤凰)'], ['Q / Z', '战术技能 / 绝招'],
   ['E', '跳伞 / 开箱 / 长按救援'], ['中键 (长按)', '标记 / 战术指令轮盘'],
+  ['H', '长按使用空投复活器'],
   ['M / Tab', '战术地图 / 背包'], ['N / Esc', '检视武器 / 暂停'],
 ];
 
@@ -139,6 +143,7 @@ export class UI {
     <div class="squad" id="e-squad"></div>
     <div class="btns">
       <button class="primary" id="restart">再来一局</button>
+      <button id="easier" hidden></button>
       <button data-home>返回大厅</button>
     </div>
   </div>
@@ -167,7 +172,7 @@ export class UI {
   bind() {
     const click = (s, fn) => this.root.querySelectorAll(s).forEach((b) => b.addEventListener('click', () => { G.A?.init(); G.A?.uiClick(); fn(b); }));
     click('[data-leg]', (b) => { settings.hero = +b.dataset.leg; saveSettings(); this.cb.onLegend(settings.hero); this.sync(); });
-    click('[data-diff]', (b) => { if (G.mode === 'paused') return; settings.difficulty = +b.dataset.diff; saveSettings(); this.sync(); });
+    click('[data-diff]', (b) => { if (G.mode === 'paused') return; settings.difficulty = +b.dataset.diff; settings.levelChosen = true; saveSettings(); this.sync(); });
     click('[data-qual]', (b) => { settings.quality = +b.dataset.qual; saveSettings(); this.cb.onQuality(); this.sync(); });
     click('[data-ads]', (b) => { settings.adsHold = b.dataset.ads === '1'; saveSettings(); this.sync(); });
     click('[data-open]', (b) => this.openDialog(b.dataset.open));
@@ -176,6 +181,11 @@ export class UI {
       const b=e.target.closest('button');
       if (b && !b.contains(e.relatedTarget)) G.A?.uiHover();
     });
+    this.el('easier').onclick = () => {
+      if (this.el('easier').hidden || G.difficulty < 1) return;
+      settings.difficulty = G.difficulty - 1; settings.levelChosen = true;
+      saveSettings(); this.sync(); this.el('restart').click();
+    };
     this.el('start').onclick = this.el('restart').onclick = () => { G.A?.init(); G.A?.uiSelect(); this.cb.onStart(); };
     this.el('resume').onclick = () => { G.A?.uiClick(); this.cb.onResume(); };
     this.el('dclose').onclick = () => this.closeDialog();
@@ -235,6 +245,10 @@ export class UI {
   closeDialog() { this.el('dialog').hidden = true; }
   isDialogOpen() { return !this.el('dialog').hidden; }
   showEnd({ win, rank, killer, kills, knocks, damage, time, squad }) {
+    const lower = this.el('easier');
+    lower.hidden = win || G.difficulty <= 0;
+    if (!lower.hidden) lower.textContent = '降低至' + DIFF.names[G.difficulty - 1] + '再试？';
+    this.el('restart').textContent = '再战 · ' + DIFF.names[G.difficulty];
     const b = this.el('end-box'); b.classList.toggle('win', win);
     this.el('e-place').innerHTML = `#${rank}<small>/20</small>`;
     this.el('e-title').textContent = win ? '你是捍卫者' : `小队止步第 ${rank} 名`;

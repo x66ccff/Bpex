@@ -1,11 +1,13 @@
 // First-person player controller: movement, camera, weapons, abilities, items, interactions, pings.
 import * as THREE from 'three';
-import { G, toast, radio } from './state.js';
+import { claimPod,deployRelay } from './supplies.js';
+import { confirmPing } from './comms.js';
+import { G, toast } from './state.js';
 import { input, down, hit } from '../core/input.js';
 import { settings } from '../core/settings.js';
-import { WEAPONS, MEDS, LEGENDS, PING_KINDS, PING_RADIO } from './defs.js';
+import { WEAPONS, equipped, MEDS, LEGENDS, PING_KINDS, TIERS, tierOf } from './defs.js';
 import { moveUnit, footSurface, topAt, freeAt, raycast, hitInfo, lineOfSight } from '../world/collision.js';
-import { damage, hitscan, predictGrenade, throwGrenade, alive, enemies, revive, unitColor } from './combat.js';
+import { damage, hitscan, predictGrenade, throwGrenade, alive, enemies, revive } from './combat.js';
 import { clamp, lerp, damp } from '../core/math.js';
 
 const _v = new THREE.Vector3(), _d = new THREE.Vector3(), _o = new THREE.Vector3(), _n = new THREE.Vector2(), _q = new THREE.Quaternion();
@@ -13,7 +15,7 @@ const GRAV = 23;
 
 export function initPlayer(P) {
   Object.assign(P, {
-    isPlayer: true, gun: 0, ammo: [WEAPONS[0].cap, WEAPONS[1].cap], adsOn: false, ads: 0, fireT: 0, reload: -1, swap: 0,
+    isPlayer:true,gun:0,ordnance:false,beacons:0,deploy:null, ammo: [WEAPONS[0].cap, WEAPONS[1].cap], adsOn: false, ads: 0, fireT: 0, reload: -1, swap: 0,
     kick: 0, punchCam: 0, recoilIdx: 0, lastFire: -9, slide: 0, slideCd: 0, dash: 0, ult: 0, boost: 0, items: { cells: 4, batteries: 2, syringes: 4, medkits: 2, phoenix: 1 }, medType: 0, frags: 2, grenade: false,
     heal: -1, healType: 0, inspect: -1, punch: -1, holster: false, semi: false, hurt: 0, shake: 0, land: 0, step: 0, crouchT: false,
     jumps: 0, padCd: 0, eye: 1.65, speed: 0, throwT: -1, throwPending:false, throwQueued: false, fireBuffer:0, jumpBuffer:0,
@@ -73,7 +75,7 @@ function releaseAt(P,camera,delay,tvx,tvz,target){
 }
 
 export function updatePlayer(dt) {
-  const P = G.player, E = G.E, cam = E.camera, W = WEAPONS[P.gun], A = G.A;
+  const P = G.player, E = G.E, cam = E.camera, W = equipped(P), A = G.A;
   const playing = G.mode === 'play';
   const sliding=P.slide>0, aiming=P.adsOn;
   const overrun = P.fireT>0 ? Math.max(0,dt-P.fireT) : 0;
@@ -107,7 +109,7 @@ export function updatePlayer(dt) {
   if (P.lookDX*P.yawReturn<0) P.yawReturn-=Math.sign(P.yawReturn)*Math.min(Math.abs(P.lookDX),Math.abs(P.yawReturn));
   const elapsed=G.t-P.lastShot;
   if (elapsed>(P.gun ? .145 : .159)) {
-    const r=1-Math.exp(-dt*WEAPONS[P.gun].recoil.recover*1.42);
+    const r=1-Math.exp(-dt*equipped(P).recoil.recover*1.42);
     P.pitch-=r*P.pitchReturn; P.yaw-=r*P.yawReturn;
     P.pitchReturn*=1-r; P.yawReturn*=1-r;
   }
@@ -158,6 +160,7 @@ export function updatePlayer(dt) {
   const wasGround = P.ground;
   P.height = crouch || P.slide > 0 || P.down ? 1.15 : 1.8;
   P.blockedX=P.blockedZ=false;
+  if(!P.down&&P.ground)skirtCasualties(P,dt);
   moveUnit(P, dt, .4, 176);
   if (P.blockedX) P.vx=0;
   if (P.blockedZ) P.vz=0;
@@ -248,19 +251,19 @@ export function updatePlayer(dt) {
   P.nearWall=damp(P.nearWall||0,clamp((1.11-wallDistance)/.73,0,1),18,dt);
   if (P.punch>=.26 && P.pendingPunch && !P.down) {P.pendingPunch=false; resolveMelee(P);}
   // ---- weapons ----
-  if (canAct && P.throwT<0) weaponInput(P, dt);
+  if (canAct && P.throwT<0 && !(P.reviving && down('KeyE')) && !(P.beacons && down('KeyH'))) weaponInput(P, dt);
   if (P.adsOn!==aiming) A?.aim(P.adsOn);
   // reload progress
   if (P.reload >= 0) {
     P.reload -= dt;
     // Seat a replacement magazine once. Cancelling after this point preserves it.
-    if (!P.gun && P.reload<=P.reloadTotal*.345) P.ammo[0]=WEAPONS[0].cap;
+    if (!P.gun && P.reload<=P.reloadTotal*.345) P.ammo[0]=equipped(P,0).cap;
     if (P.gun===1 && P.reload>=0) {
-      const n=WEAPONS[1].cap-P.reloadStartAmmo;
+      const n=equipped(P,1).cap-P.reloadStartAmmo;
       const inserted=clamp(Math.floor((.9-P.reload/P.reloadTotal)*n/.7+.4),0,n);
       P.ammo[1]=P.reloadStartAmmo+inserted;
     }
-    if (P.reload <= 0) { P.reload = -1; P.ammo[P.gun] = WEAPONS[P.gun].cap; }
+    if (P.reload <= 0) { P.reload = -1; P.ammo[P.gun] = equipped(P).cap; }
   }
   // healing
   if (P.heal >= 0) {
@@ -373,7 +376,7 @@ function weaponInput(P, dt) {
   if (hit('Digit2')) swapTo(1);
   if (input.mouse.wheel && G.rt - (P.lastWheel || 0) > 0.175) { P.lastWheel = G.rt; swapTo(1 - P.gun); }
   if (hit('Digit3')) { cancelHeal(P); P.throwQueued=false; P.fireBuffer=0; P.holster = !P.holster; P.adsOn = false; P.reload = -1; P.grenade = false; A?.swap(P.holster,P.gun); }
-  if (hit('KeyB') && P.gun === 0) { P.semi = !P.semi; toast(`疾隼  /  ${P.semi ? '单发' : '全自动'}`, 1); A?.uiClick(); }
+  if (hit('KeyB') && P.gun === 0) { P.semi = !P.semi; toast(`${equipped(P).name}  /  ${P.semi ? '单发' : '全自动'}`, 1); A?.uiClick(); }
   if (hit('KeyN') && !P.holster && P.heal < 0 && P.reload < 0 && !P.grenade) { P.inspect = P.inspect >= 0 ? -1 : 0; A?.inspect(); }
   if (hit('KeyG')) {
     if (P.frags > 0) {
@@ -421,7 +424,7 @@ function weaponInput(P, dt) {
   if (press && P.gun===1 && P.reload>=0 && P.ammo[1]>0) {
     P.reload=-1; P.fireT=Math.max(P.fireT,.068);
   }
-  if (P.fireBuffer || (WEAPONS[P.gun].auto && !(P.gun===0 && P.semi) && trigger)) fire(P);
+  if (P.fireBuffer || (equipped(P).auto && !(P.gun===0 && P.semi) && trigger)) fire(P);
   if (!trigger && G.rt - P.lastFire > 0.25) P.recoilIdx = 0;
 }
 
@@ -431,7 +434,7 @@ export function displayedRounds(P) {
   return P.ammo[P.gun];
 }
 export function startReload(P) {
-  const W = WEAPONS[P.gun];
+  const W = equipped(P);
   if (P.punch >= 0 || P.reload >= 0 || P.ammo[P.gun] >= W.cap || P.heal >= 0 || P.swap > 0.3 || P.grenade) return;
   P.reloadStartAmmo=P.ammo[P.gun]; P.fireBuffer=0;
   const duration=P.gun===1 ? .62+(W.cap-P.reloadStartAmmo)*.195 : W.reload;
@@ -490,12 +493,16 @@ function resolveMelee(P) {
 
 const pelletDir = new THREE.Vector3();
 function fire(P) {
-  const W = WEAPONS[P.gun], A = G.A, E = G.E;
+  const W = equipped(P), A = G.A, E = G.E;
   if (P.fireT > 0 || P.swap > 0.25 || P.reload >= 0 || P.heal >= 0 || P.punch >= 0) return;
   if (P.ammo[P.gun] <= 0) { if (G.rt - (P.lastDry || 0) > 0.3) { A?.dryFire(); P.lastDry = G.rt; } startReload(P); return; }
   P.fireBuffer=0; P.ammo[P.gun]--; P.fireT = W.delay-P.fireCarry; P.lastFire = G.rt; P.lastShotT = G.t; P.fired = true;
   P.kick = P.gun ? 1.45 : 0.55; P.punchCam += P.gun ? 1 : 0.35; P.shake = Math.max(P.shake, P.gun ? 0.018 : 0.006);
   A?.gunshot(P.gun ? 'sg' : 'ar', null, footSurface(P), P.ammo[P.gun]);
+  if(P.ordnance) {
+    A?.heavyShot(P.gun,P.ammo[P.gun]);
+    if(P.gun){P.kick=1.68;P.punchCam+=.13;P.shake=Math.max(.022,P.shake)}
+  }
   P.lastShot = G.t; P.nextShot[P.gun]=G.t+P.fireT;
   const cam = E.camera;
   // muzzle position in world (from viewmodel screen position)
@@ -516,10 +523,16 @@ function fire(P) {
     const a = Math.random() * Math.PI * 2, r = spread * Math.sqrt(Math.random());
     pelletDir.set(Math.cos(a) * r, Math.sin(a) * r, -1).normalize().applyQuaternion(cam.quaternion);
     const h = hitscan(cam.position, pelletDir, W.range, P);
-    if (i < 3) G.FX.tracer(muzzle, h.point, P.gun ? 0xffc88a : 0xffe1a8, P.gun ? 0.018 : 0.022, 0.05, 7);
+    if(P.ordnance){
+      G.FX.tracer(muzzle,h.point,P.gun?0x87e6ff:0xff5524,P.gun?.063:.032,P.gun?.148:.067,P.gun?55:10);
+      if(P.gun){
+        G.FX.glow(muzzle,[.41,2.98,5.7],.37,.09);
+        if(h.dist<W.range-.1)G.FX.glow(h.point,[.342,2.14,4.5],.65,.165,.9);
+      }
+    }else if (i < 3) G.FX.tracer(muzzle, h.point, P.gun ? 0xffc88a : 0xffe1a8, P.gun ? 0.018 : 0.022, 0.05, 7);
     if (h.unit) {
       let dmg = W.dmg * (h.head ? W.head : 1);
-      if (P.gun === 1) dmg *= clamp(1 - (h.dist - 10) / 35, 0.32, 1);
+      if (!P.ordnance&&P.gun === 1) dmg *= clamp(1 - (h.dist - 10) / 35, 0.32, 1);
       const e=perTarget.get(h.unit)||{d:0,head:false,p:h.point.clone(),count:0};
       e.p.lerp(h.point,1/(++e.count));
       e.d+=dmg;e.head||=h.head;
@@ -532,12 +545,12 @@ function fire(P) {
   // Collapse overlapping pellet flares into one ring per body, keeping
   // the silhouette visible through a point-blank shield break.
   for(const [u,e] of perTarget) {
-    if(u.shield>0&&!u.down)G.FX.shieldHit(e.p,u.shieldMax>=100?'#b14cff':u.shieldMax>=75?'#3fa9ff':'#e8e8e8',e.d>=u.shield);
+    if(u.shield>0&&!u.down)G.FX.shieldHit(e.p,TIERS[tierOf(u.shieldMax)].color,e.d>=u.shield);
     else G.FX.fleshHit(e.p);
     damage(u,e.d,P,{head:e.head});
   }
   // muzzle flash light in world
-  G.FX.light(muzzle, 0xffa860, P.gun ? 30 : 14, 0.05, 8);
+  G.FX.light(muzzle,P.ordnance?(P.gun?0x5fc8ff:0xff5622):0xffa860,P.gun?30:14,.05,8);
   // recoil
   const R = W.recoil;
   const pat = R.pattern[P.recoilIdx % R.pattern.length];
@@ -551,38 +564,88 @@ function fire(P) {
   if (P.ammo[P.gun] === 0) P.autoReloadAt=G.t+.18;
 }
 
+// Keep momentum around a low body. The displacement still goes through
+// moveUnit, so the slide cannot carry the player through a wall or ledge.
+function skirtCasualties(p,dt){
+  const speed=Math.hypot(p.vx,p.vz);
+  if(speed<.03||dt<=0)return;
+  for(const u of G.units){
+    if(!u.alive||!u.down||Math.abs(p.y-u.y)>.685)continue;
+    const dx=p.x-u.x,dz=p.z-u.z,d=Math.hypot(dx,dz);
+    if(d>1.01+speed*dt||d<.0001)continue;
+    const nx=dx/d,nz=dz/d,along=p.vx*nx+p.vz*nz;
+    if(along>=0)continue;
+    const tangent=p.vz*nx-p.vx*nz;
+    if(Math.abs(tangent)>.74*speed&&d>.84)continue;
+    const limit=clamp((d-.658)/Math.max(.01,dt),0,speed);
+    const into=Math.min(-along,limit)*clamp((d-.65)/.297,0,1);
+    let dir=Math.sign(tangent)||1;
+    if(Math.abs(tangent)<.18*speed){
+      if(p.passTarget===u)dir=p.passSide;
+      else if(!freeAt(p.x-nz*dir*.55,p.z+nx*dir*.55,.4,p.y))dir*=-1;
+      p.passSide=dir;p.passTarget=u;
+    }
+    const turn=dir*Math.sqrt(Math.max(0,speed*speed-into*into));
+    p.vx=-nx*into-nz*turn;p.vz=-nz*into+nx*turn;
+  }
+}
+
 // ---- interactions ----
 function updateInteract(P, dt, canAct) {
   P.interact = null;
   // revive teammates
-  let target = null;
-  for (const u of G.my) if (u !== P && u.alive && u.down && Math.hypot(u.x - P.x, u.z - P.z) < 2.9 && Math.abs(u.y - P.y) < 2.6) target = u;
+  let target=null,nearest=2.9;
+  for(const u of G.my){
+    if(u===P||!u.alive||!u.down||Math.abs(u.y-P.y)>=2.6)continue;
+    const dist=Math.hypot(u.x-P.x,u.z-P.z);
+    if(dist>=nearest||!lineOfSight(P.x,P.y+1,P.z,u.x,u.y+.5,u.z))continue;
+    target=u;nearest=dist;
+    if(u===P.reviving)break;
+  }
+  if(P.reviving && (P.reviving!==target||!canAct||!down('KeyE'))){
+    if(P.reviving.reviver===P) {P.reviving.recover=0;P.reviving.reviver=null}
+    P.reviving=null;
+  }
   if (target && !P.down) {
+    P.deploy=null;
     P.interact = { kind: 'revive', unit: target, text: `按住 E 救援 ${target.name}` };
     if (down('KeyE') && canAct) {
-      target.recover += dt; target.reviver = P; P.reviving = target;
+      if(P.reviving!==target)G.A?.aidKit();
+      P.inspect=-1;P.fireBuffer=0;
+      target.recover+=dt;target.reviver=P;target.helpAt=G.t;P.reviving=target;
+      P.reload=-1;P.autoReloadAt=0;cancelHeal(P);
       P.interact.progress = target.recover / 3;
       P.adsOn = false;
       if (target.recover >= 3) { revive(target); P.reviving = null; }
       return;
-    } else if (P.reviving === target) { target.recover = 0; P.reviving = null; }
+    }
   }
-  // loot bins & death boxes (auto-loot within 2.4m, E works up to 3.2m)
-  let best = null, bd = 3.2;
-  for (const b of G.lootBins) {
-    if (b.open) continue;
-    const d = Math.hypot(b.x - P.x, b.z - P.z);
-    if (d < bd && Math.abs(b.y - P.y) < 2) { best = b; bd = d; }
+  if(deployRelay(P,dt,canAct)){cancelHeal(P);return}
+  if(!P.down&&claimPod(P,canAct)){if(!P.interact)cancelHeal(P);return}
+  if(P.down||target)return;
+  // Automatic pickup uses reach. Manual selection uses the bearing of the
+  // reticle so two adjacent cases never swap just because of a sidestep.
+  let best=null,score=Infinity,auto=null,nearestBox=2.4;
+  const forwardX=-Math.sin(P.yaw),forwardZ=-Math.cos(P.yaw);
+  for(const list of [G.lootBins,G.deathBoxes])for(const b of list){
+    if(b.open||b.empty||b.age<.268||Math.abs(b.y-P.y)>=2)continue;
+    const dx=b.x-P.x,dz=b.z-P.z,d2=dx*dx+dz*dz;
+    if(d2>3.2*3.2)continue;
+    if(b.death&&!lineOfSight(P.x,P.y+P.eye,P.z,b.x,b.y+.418,b.z))continue;
+    const d=Math.sqrt(d2);
+    if(d<nearestBox){nearestBox=d;auto=b;}
+    const facing=(forwardX*dx+forwardZ*dz)/Math.max(.001,d);
+    if(facing<(b.death?.81:.2))continue;
+    const s=d+.4*Math.abs(P.pitch-Math.atan2(b.y+.42-P.y-P.eye,d))+7.4*(1-facing);
+    if(s<score){score=s;best=b;}
   }
-  for (const b of G.deathBoxes) {
-    if (b.empty) continue;
-    const d = Math.hypot(b.x - P.x, b.z - P.z);
-    if (d < bd && Math.abs(b.y - P.y) < 2) { best = b; bd = d; }
-  }
-  if (best) {
-    if (canAct && bd < 2.4) { G.openLoot?.(best); return; }
-    P.interact = { kind: 'loot', box: best, text: best.death ? `[E] 搜刮 ${best.name} 的死亡之箱` : '[E] 打开补给箱', sub: best.death ? '靠近自动拾取 · 大电×2 大血×1 凤凰×1' : '靠近自动拾取 · 小电×2 大电×1 小血×2' };
-    if (hit('KeyE') && canAct) G.openLoot?.(best);
+  if(canAct&&hit('KeyE')&&best){G.openLoot?.(best,false);return;}
+  if(canAct&&auto){G.openLoot?.(auto,true);return;}
+  if(best){
+    const gain=Math.min(60,P.shieldMax-P.shield);
+    P.interact={kind:'loot',box:best,
+      text:best.death?`[E] 回收   ${best.name} 的死亡箱`:'[E] 打开补给箱',
+      sub:best.death?(gain?'护盾 +'+Math.floor(gain)+'   ·   ':'')+'小电 ×2   大电 ×2   大血 ×1   凤凰 ×1':'靠近自动拾取 · 小电 ×2  大电 ×1  小血 ×2'};
   }
 }
 
@@ -634,7 +697,10 @@ export function placePing(P, kind, at = null) {
   G.ping = { kind, x: point.x, y: point.y, z: point.z, target, until: G.t + (G.drop?.phase ? 42 : 21), start: G.t };
   G.A?.ping(kind);
   const mate = G.my.find((u) => u !== P && u.alive && !u.down);
-  if (mate) setTimeout(() => radio(mate.name, PING_RADIO[kind], unitColor(mate)), 380);
+  if (mate) {
+    confirmPing(G.ping);
+    G.ping.ack=G.t+1.55;
+  }
 }
 
 // ---- camera ----
@@ -649,7 +715,7 @@ export function updateCamera(P, dt) {
   P.roll = damp(P.roll, -P.slide * 0.097 - clamp(P.lookDX/Math.max(.001,dt)*.004,-.042,.042) - P.strafe*.022*(1-P.ads), 10, dt);
   cam.rotation.set(clamp(P.pitch + (P.punchCam*.008 + P.kick*.004)*(1-.5*P.ads),-1.54,1.54), P.yaw, P.roll+Math.sin(phase*.84)*sh*.11);
   const base = settings.fov || 74;
-  const adsFov = P.gun === 0 ? base * 0.7 : base * 0.86;
+  const adsFov = base*(P.gun===0?.7:P.ordnance?.54:.86);
   const target = lerp(base, adsFov, P.ads) + 30 * P.boost + 7 * (P.slide > 0 ? 1 : 0) + clamp((P.speed - 6.6) * 1.2, 0, 5) + (G.buffs.speedUntil > G.t ? 4 : 0);
   P.fovK = damp(P.fovK || base, target, 12, dt);
   cam.fov = P.fovK;

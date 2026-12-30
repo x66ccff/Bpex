@@ -3,9 +3,9 @@
 import * as THREE from 'three';
 import {GeoBuilder} from '../world/geo.js';
 
-function grasp(vm,h,socket){
+function grasp(vm,h,socket,pose=socket.userData.pose){
   const B=new GeoBuilder(vm.E.M),m=vm.mat;
-  vm.solveHand(h,[[socket,1,socket.userData.pose]],new THREE.Vector3(0,-.1,.28),0);
+  vm.solveHand(h,[[socket,1,pose]],new THREE.Vector3(0,-.1,.28),0);
   h.hand.position.set(0,0,0);
   h.hand.quaternion.identity();h.fore.quaternion.identity();
   h.grp.updateMatrixWorld(true);
@@ -73,6 +73,8 @@ export function armory(vm){
   const g=vm.guns[0],m=vm.mat;
   const sockets=[g.rGrip,g.lGuard];
   const hand=vm.hands.map((h,i)=>grasp(vm,h,sockets[i]));
+  const flat=vm.hands.map((h,i)=>grasp(vm,h,sockets[i],
+    [.018,.06,.035,.027,.067,.047,.03,.07,.045,.07,.095,.072,.134,.91,.12,.382,.073,.026]));
   const main=firearm(vm,g,g.root),mag=firearm(vm,g,g.mag),bolt=firearm(vm,g,g.ch);
   const skin=new Map();
   return {sockets,
@@ -86,20 +88,20 @@ export function armory(vm){
         const dot=new THREE.MeshBasicMaterial({color:new THREE.Color(color).multiplyScalar(2.2),toneMapped:false});
         skin.set(color,palette=[coat,dot]);
       }
-      const pieces=[main,mag,bolt,hand[0],hand[1]].map((proto,i)=>{
+      const pieces=[main,mag,bolt,...hand,...flat].map((proto,i)=>{
         const obj=proto.clone();
         for(const o of obj.children){
           if(o.material===m.accent)o.material=palette[0];
           if(o.material===m.accentGlow)o.material=palette[1];
         }
-        bones[i<3?20:i===3?13:9].add(obj);
+        bones[i<3?20:i%2?13:9].add(obj);
         return obj;
       });
       return {pieces,mag:pieces[1],bolt:pieces[2]};
     },
     dispose(){
       for(const colors of skin.values())for(const m of colors)m.dispose();
-      for(const obj of [main,mag,bolt,...hand])for(const o of obj.children)if(!o.material.map)o.geometry.dispose();
+      for(const obj of [main,mag,bolt,...hand,...flat])for(const o of obj.children)if(!o.material.map)o.geometry.dispose();
     }
   };
 }

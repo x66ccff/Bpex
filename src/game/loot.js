@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { G, toast } from './state.js';
 import { GeoBuilder } from '../world/geo.js';
-import { TIERS, tierOf } from './defs.js';
+import { tierOf } from './defs.js';
+import {prepareCase,recoveryCase,animateCase} from './recovery.js';
 import { topAt, floorAt, ground, query, freeAt } from '../world/collision.js';
 import { addBox } from '../world/collision.js';
 
@@ -48,6 +49,7 @@ function fitCache(origin) {
 
 export function buildLoot(spots) {
   const M = G.E.M;
+  prepareCase(M);
   const W = 1.35, D = 0.72, H = 0.62;
   const body = new GeoBuilder(M);
   const dark = 0x2c343b, panel = 0x4a5a66, trim = 0x1b1f23;
@@ -93,47 +95,63 @@ function placeLids(b) {
 export function resetLoot() {
   for (const b of G.lootBins) { b.open = false; b.openT = 0; placeLids(b); }
   for (const d of G.deathBoxes) d.mesh.removeFromParent();
-  G.deathBoxes = [];
+  G.deathBoxes = [];G.receipt=null;
 }
 
-let deathProto = null;
-function deathMesh(tier) {
-  if (!deathProto) {
-    deathProto = {};
-    for (const t of [1, 2, 3, 4]) {
-      const B = new GeoBuilder(G.E.M);
-      const hex = TIERS[t].color.replace('#', '');
-      B.box(0.95, 0.75, 0.95, 0, 0.375, 0, 0x2a2e33, 'metal', { bevel: 0.06 });
-      for (const sx of [-1, 1]) for (const sz of [-1, 1]) B.box(0.06, 0.78, 0.06, sx * 0.47, 0.39, sz * 0.47, 0, `glow:${hex}:6`);
-      for (const sy of [0.02, 0.76]) for (const sz of [-1, 1]) B.box(0.98, 0.05, 0.05, 0, sy, sz * 0.47, 0, `glow:${hex}:5`);
-      B.box(0.5, 0.5, 0.02, 0, 0.42, 0.485, 0x15181b, 'metal');
-      B.box(0.12, 0.3, 0.025, 0, 0.42, 0.49, 0, `glow:${hex}:3`);
-      B.box(0.3, 0.12, 0.025, 0, 0.42, 0.49, 0, `glow:${hex}:3`);
-      // holo banner pole
-      B.box(0.03, 1.4, 0.03, 0.4, 1.4, 0.4, 0x6a7076, 'metal');
-      B.box(0.6, 0.32, 0.01, 0.72, 1.92, 0.4, 0, `glow:${hex}:1.6`);
-      deathProto[t] = B.build();
+// Test each corner of the shell before placing it. Turn the handle toward
+// the approach and avoid putting a case through a wall or another case.
+function caseSite(u){
+  const y0=floorAt(u.x,u.z,u.y,.05);
+  const face=Math.atan2(G.player.x-u.x,G.player.z-u.z);
+  for(let i=0;i<26;i++){
+    const a=face+i*2.39996,r=i===0?0:i<9?.58:i<17?1.13:1.6;
+    const x=u.x+r*Math.sin(a),z=u.z+r*Math.cos(a);
+    const y=floorAt(x,z,y0,.05);
+    if(Math.abs(y-y0)>.45||G.deathBoxes.some(b=>Math.abs(b.y-y)<.64&&Math.hypot(x-b.x,z-b.z)<1.39))continue;
+    for(let j=0;j<2;j++){
+      const ry=face+j*Math.PI/2,cs=Math.cos(ry),sn=Math.sin(ry);
+      const dx=.73*Math.abs(cs)+.445*Math.abs(sn),dz=.73*Math.abs(sn)+.445*Math.abs(cs);
+      if(query(x-dx,z-dz,x+dx,z+dz).some(b=>!b.ghost&&b.y0<y+.86&&b.y1>y+.126&&
+        x+dx>b.minX&&x-dx<b.maxX&&z+dz>b.minZ&&z-dz<b.maxZ))continue;
+      const h=(a,b)=>floorAt(x+a*cs+b*sn,z+b*cs-a*sn,y,.013);
+      const l=h(-.57,0),r=h(.57,0),front=h(0,.35),back=h(0,-.35);
+      const rx=Math.atan2(back-front,.70),rz=Math.atan2(r-l,1.14);
+      if(Math.abs(rx)>.454||Math.abs(rz)>.445)continue;
+      let error=0,high=0;
+      for(const a of [-.58,.58])for(const b of [-.33,.33]){
+        const diff=h(a,b)-y-a*Math.tan(rz)+b*Math.tan(rx);
+        error=Math.max(error,Math.abs(diff));high=Math.max(high,diff);
+      }
+      if(error<.097)return {x,z,y:y+high*.66,rx,ry,rz};
     }
   }
-  return deathProto[tier].clone();
-}
-export function spawnDeathBox(u) {
-  const y = floorAt(u.x, u.z, u.y);
-  const mesh = deathMesh(Math.max(1, tierOf(u.shieldMax)));
-  mesh.position.set(u.x, y, u.z); mesh.rotation.y = Math.random() * 6.28;
-  G.E.scene.add(mesh);
-  G.deathBoxes.push({ x: u.x, y, z: u.z, mesh, death: true, name: u.name, empty: false });
-  G.FX?.dust(_p.set(u.x, y, u.z), 4, [0.6, 0.5, 0.4], 1.5);
+  return {x:u.x,y:y0,z:u.z,rx:0,ry:face,rz:0};
 }
 
-export function openLoot(b) {
+export function spawnDeathBox(u) {
+  const site=caseSite(u),data=recoveryCase(G.E.M,Math.max(1,tierOf(u.shieldMax)));
+  const {x,y,z,rx,ry,rz}=site;
+  data.mesh.position.set(x,y,z);data.mesh.rotation.set(rx,ry,rz,'YXZ');
+  const age=u.char&&u.eliminated?-.813:0;
+  data.mesh.visible=age>=0;
+  G.E.scene.add(data.mesh);
+  G.deathBoxes.push({...site,...data,age,openT:0,death:true,name:u.name,empty:false});
+}
+
+export function openLoot(b,automatic=false) {
+  if(b.empty||b.open||b.age<0)return;
   const P = G.player;
   if (b.death) {
     b.empty = true;
     P.items.cells += 2; P.items.batteries += 2; P.items.syringes += 2; P.items.medkits += 1; P.items.phoenix += 1;
-    P.frags = Math.min(4, P.frags + 1); P.shield = Math.min(P.shieldMax, P.shield + 60);
-    toast('自动拾取：大电+2 · 大血+1 · 小电+2 · 凤凰+1', 2.2);
-    b.mesh.traverse((o) => { if (o.isMesh && o.material.isMeshBasicMaterial) o.visible = false; });
+    const grenade=P.frags<4?1:0,gain=Math.min(P.shieldMax-P.shield,60);
+    P.frags+=grenade;P.shield+=gain;
+    const t=G.t;
+    let r=G.receipt;
+    if(!r||r.start<t-1.45)r=G.receipt={n:0,grenades:0,shield:0};
+    r.start=t;r.n++;r.grenades+=grenade;r.shield+=gain;
+    r.auto=automatic;r.tier=b.tier;
+    G.A?.caseSound(b,true,automatic);return;
   } else {
     b.open = true;
     P.items.cells += 2; P.items.batteries += 1; P.items.syringes += 2; P.items.medkits += 1;
@@ -145,5 +163,13 @@ export function openLoot(b) {
 }
 
 export function updateLoot(dt) {
+  for(const b of G.deathBoxes){
+    const age=b.age;
+    animateCase(b,dt,G.player);
+    if(age<.274&&b.age>=.274&&b.near.visible&&b.mesh.visible){
+      G.A?.caseSound(b,false);
+      G.FX?.dust(_p.set(b.x,b.y,b.z),4,[.5,.43,.33],1.18);
+    }
+  }
   for (const b of G.lootBins) if (b.open && b.openT < 1) { b.openT = Math.min(1, b.openT + dt * 3.2); placeLids(b); }
 }
