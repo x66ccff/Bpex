@@ -489,7 +489,7 @@ class Character {
   dispose() { this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose(); }
 
   // World-space grasp after both torsos have their final transforms.
-  reach(left,where,amount,angle=0,open=true,high=0){
+  reach(left,where,amount,angle=0,open=true,high=0,salute=false){
     if(amount<=.001)return;
     const b=this.bones,sg=left?-1:1;
     const upper=b[left?UARM_L:UARM_R],lower=b[left?LARM_L:LARM_R],palm=b[left?HAND_L:HAND_R];
@@ -498,7 +498,7 @@ class Character {
     ik2(upper,lower,where,_v3,UARM_LEN,LARM_LEN,1,_q1,_q2);
     upper.quaternion.slerp(_q1,amount);lower.quaternion.slerp(_q2,amount);
     upper.updateMatrixWorld(true);
-    _q4.copy(body).multiply(qe(-.33+angle,sg*.29,sg*.81,_q1));
+    _q4.copy(body).multiply(salute?qe(.243,-1.379,.29,_q1):qe(-.33+angle,sg*.29,sg*.81,_q1));
     worldQuat(lower,_q2).invert().multiply(_q4);
     palm.quaternion.slerp(_q2,amount);palm.updateMatrixWorld(true);
     if(amount>.28){
@@ -817,12 +817,16 @@ class Character {
       if (S.sprint > 0.001) { _q2.copy(_qRoot).multiply(qe(-.428+.15*thrust+.059*c2,.803+.18*swing,.39-.182*thrust, _q4)); gunQ.slerp(_q2, S.sprint); }
       if (S.reload > 0.001) gunQ.multiply(qe(-0.2 * S.reload, 0, 0.55 * S.reload, _q4));
       if (st.portrait) {
-        const i=this.legend,entry=st.entry||0;
+        const i=this.legend,entry=st.entry||0,carry=st.carry||0;
         const motion=Math.max(0,Math.sin(t*.74+1.32*i))**5;
-        gunPos.set(.128+(i===2?.019:0),[-.03,-.061,-.059][i]+.012*Math.sin(t*1.6)-.093*entry+.017*motion,
-          -.269-.04*entry).applyQuaternion(_qRoot).add(_v2);
-        gunQ.copy(_qRoot).multiply(qe([-.404,-.116,-.271][i]+swayP-.32*entry+.053*motion,
-          [1.2,1.37,1.22][i]+swayY+.09*motion,[.062,.273,-.143][i]+.09*entry,_q4));
+        gunPos.set(.128+(i===2?.019:0),[-.03,-.061,-.059][i]+.012*Math.sin(t*1.6)-.093*entry+.017*motion-.034*carry,
+          -.269-.04*entry+.026*carry).applyQuaternion(_qRoot).add(_v2);
+        gunQ.copy(_qRoot).multiply(qe([-.404,-.116,-.271][i]+swayP-.32*entry+.053*motion-.618*carry,
+          [1.2,1.37,1.22][i]+swayY+.09*motion-.164*carry,[.062,.273,-.143][i]+.09*entry,_q4));
+      }
+      if(st.winch){
+        gunQ.multiply(qe(-.652*st.winch,-.132*st.winch,-.24*st.winch,_q4));
+        gunPos.addScaledVector(_v4.set(.089,-.126,.062).applyQuaternion(_qRoot),st.winch);
       }
       if(tossW>.001){
         gunPos.addScaledVector(_v4.set(-.174,-.141,.029).applyQuaternion(_qRoot),tossW);

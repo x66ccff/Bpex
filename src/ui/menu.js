@@ -6,6 +6,7 @@ import { input } from '../core/input.js';
 import { fmt } from './hud.js';
 
 const TIPS = [
+  '在黄色升降索旁按 [E] 直达屋顶，再按 [空格] 可中途跳离。',
   '白甲开局。对未倒地的敌人造成 150、450、1200 点累计伤害可进化至蓝、紫、红甲。',
   '追踪橙色空投标记，按 [E] 领取红甲、两件特装武器和便携式复活器。',
   '队友淘汰后，在开阔地长按 [H] 使用便携式复活器，引导队友重新空降。',
@@ -14,6 +15,9 @@ const TIPS = [
   '单击鼠标中键标记落点，双击报敌，长按中键呼出四向战术指令轮盘。',
   '淘汰敌人会立即恢复 30 点护盾，死亡之箱内含大量修复包与破片手雷。',
   '按 [3] 收起武器可提升 16% 移动速度，跑圈与拉扯更从容。',
+  '长按 [E] 救援队友，受到攻击仍可继续。全队倒地即淘汰。',
+  '对倒地敌人长按 [E] 处决，持续 6 秒。敌方攻击会打断处决，信号圈伤害不会。',
+  '淘汰后按 [E] 切换观战。队友能从空投取得复活器，带你重返战场。',
   '踩上蓝色发光弹射板可直接跃上建筑屋顶，抢占高点视野。',
 ];
 const KEYS = [
@@ -24,8 +28,8 @@ const KEYS = [
   ['R', '装填弹药'], ['B', '切换 AR 单发/全自动'],
   ['G', '装备或收起手雷 · 按住保留'], ['V', '近战挥拳'],
   ['4 (长按轮盘)', '智能治疗 (小电/大电/小血/大血/凤凰)'], ['Q / Z', '战术技能 / 绝招'],
-  ['E', '跳伞 / 开箱 / 长按救援'], ['中键 (长按)', '标记 / 战术指令轮盘'],
-  ['H', '长按使用空投复活器'],
+  ['E', '跳伞 / 开箱 / 升降索 / 切换观战'], ['中键 (长按)', '标记 / 战术指令轮盘'],
+  ['长按 E', '救援队友 / 处决敌人'], ['长按 H', '使用空投复活器'],
   ['M / Tab', '战术地图 / 背包'], ['N / Esc', '检视武器 / 暂停'],
 ];
 
@@ -39,9 +43,10 @@ export class UI {
   build() {
     this.root.innerHTML = `
 <section id="loading" class="loading">
-  <div class="lt">BPEX <b>//</b> 边境突围</div>
+  <div id="brief"><i></i><span>▲　北</span></div>
+  <div class="lt">BPEX <b>//</b> 赤砂峡谷</div>
   <div class="ls">FRONTIER LEAGUE · SECTOR 07 · RED SAND CANYON</div>
-  <div class="bar"><i id="lbar"></i></div>
+  <div id="status"></div><div class="bar"><i id="lbar"></i></div>
   <div class="tip"><b>TIP</b><span id="ltip">${TIPS[0]}</span></div>
 </section>
 
@@ -133,7 +138,7 @@ export class UI {
     </div>
     <div id="d-controls" hidden>
       <div class="keys">${KEYS.map(([k, v]) => `<div class="key"><kbd>${k}</kbd><span>${v}</span></div>`).join('')}</div>
-      <p class="note">你与两名 AI 队友共同对抗 19 支三人小队。击倒敌方全队才会彻底淘汰；小队有人存活时可按住 E 救援倒地队友。淘汰敌方恢复 30 点护盾。</p>
+      <p class="note">全队倒地即淘汰。长按 E 救援队友，松开取消。处决需要 6 秒，遭到攻击会中断。淘汰敌人可恢复 30 点护盾。</p>
     </div>
   </div>
 </section>
@@ -141,7 +146,7 @@ export class UI {
 <section id="victory" hidden>
   <div class="laurel"><small>BPEX   /   CHAMPIONS</small><b>冠军小队</b></div>
   <div id="podium"></div>
-  <button id="skip">查看战报　↵</button><div class="time"></div>
+  <button id="skip"><kbd>Enter ↵</kbd> 查看战报</button><div class="time"></div>
 </section>
 <section id="end" hidden>
   <div class="end" id="end-box">
@@ -248,7 +253,7 @@ export class UI {
   }
   setProgress(p, msg) {
     this.el('lbar').style.width = `${Math.round(p * 100)}%`;
-    if (msg) this.el('ltip').textContent = msg;
+    if (msg) this.el('status').textContent=msg;
   }
   trackInfo(){
     const on=G.A?.ctx?.state==='running'&&settings.sound&&settings.volume>0&&settings.music>0;
@@ -264,7 +269,11 @@ export class UI {
     this.el('end').hidden = mode !== 'end';
     this.el('touch').hidden = !input.touch || mode !== 'play';
     if (mode !== 'paused' && mode !== 'menu') this.closeDialog();
-    if (mode === 'loading') this.el('ltip').textContent = TIPS[(Math.random() * TIPS.length) | 0];
+    if(mode==='loading'){
+      this.el('ltip').textContent=TIPS[Math.random()*TIPS.length|0];
+      const map=G.HUD.mapImg;
+      if(map&&!map.parentNode)this.el('brief').appendChild(map);
+    }
     if (mode === 'menu') this.sync();
   }
   openDialog(kind) {
@@ -279,13 +288,13 @@ export class UI {
   showEnd({win,rank,killer,kills,knocks,damage,time,squad,squadKiller}) {
     const lower = this.el('easier');
     lower.hidden = win || G.difficulty <= 0;
-    if (!lower.hidden) lower.textContent = '降低至' + DIFF.names[G.difficulty - 1] + '再试？';
+    if (!lower.hidden) lower.textContent = '改用' + DIFF.names[G.difficulty - 1] + '再试';
     this.el('restart').textContent = '再战 · ' + DIFF.names[G.difficulty];
     const b = this.el('end-box'); b.classList.toggle('win', win);
     this.el('e-place').innerHTML = `#${rank}<small>/20</small>`;
     this.el('e-title').textContent=win?'冠军小队':rank<=3?'决赛圈惜败':'小队已淘汰';
     const reason=squadKiller&&squadKiller!==killer?'对手 '+squadKiller+' 淘汰了最后一名队员':killer?'淘汰者　'+killer:'小队未能逃出信号圈';
-    this.el('e-sub').textContent=win?'赤砂峡谷最后一支小队，三人并肩夺冠。':reason;
+    this.el('e-sub').textContent=win?'你的小队在赤砂峡谷战至最后。':reason;
     this.el('e-time').textContent=fmt(time);
     this.el('e-arena').textContent='赤砂峡谷　/　三人小队　/　'+DIFF.names[G.difficulty];
     const sum=k=>squad.reduce((n,u)=>n+(u[k]||0),0);
@@ -296,7 +305,7 @@ export class UI {
       '<div style="--c:'+SQUAD_COLORS[i]+'"><b>'+u.name+'</b><span>'+u.kills+' 淘汰　/　'+Math.round(u.damage)+' 伤害</span></div>').join('');
     const fields=['kills','knocks','damage','revives','finishes'];
     const record=fields.map(k=>Math.max(0,...squad.map(u=>Math.round(u[k]||0))));
-    const headers=['队员','淘汰','击倒','伤害','救援','处决'];
+    const headers=[record.some(Boolean)?'队员 <i>◆ 单项队内最高</i>':'队员','淘汰','击倒','伤害','救援','处决'];
     const el=this.el('e-squad');
     el.innerHTML='<div class="keysRow">'+headers.map(x=>'<span>'+x+'</span>').join('')+'</div>'+
       squad.map((u,i)=>{

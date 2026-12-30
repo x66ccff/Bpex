@@ -3,6 +3,7 @@ import {coreCargo,registry,portColor} from './freight.js';
 // turbines, billboards, masts, pads, poles. Everything merges into the static world builder.
 import * as THREE from 'three';
 import { addBox } from './collision.js';
+import {decks,roofs} from './access.js';
 import { rng } from '../core/math.js';
 
 const PI = Math.PI;
@@ -45,13 +46,38 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   for (const [key, [ang, L, off]] of Object.entries(sides)) {
     B.push(0, 0, 0, ang);
     const doors = doorSides.includes(key) ? [{ x: (o.doorOffset?.[key] ?? 0), w: 2.34, h: 2.65 }] : [];
+    // Real sightlines, with identical masonry and hitscan openings. A low
+    // sill protects a crouched player. The high lintel keeps it a firing port.
+    const bays=Math.max(1,Math.round(L/2.4)),bay=L/bays;
+    const cut=!doors.length&&(floors===2||key==='W'||key==='N');
+    const half=cut?(bays%2?.5:1)*bay:0;
+    const sill=(floors-1)*H1+(floors===1?1.207:1.065),head=sill+1.052;
+    const wallPiece=(a,b,base,top)=>{
+      const width=b-a;
+      B.box(width,top-base,T,(a+b)*.5,(base+top)*.5,off-T/2,PAL.interior,'concrete');
+      return solid(W,(a+b)/2,base,off-T/2,width,top-base,T,{kind:'wall'});
+    };
+    if(cut){
+      wallPiece(-L/2,-half,0,h);wallPiece(half,L/2,0,h);
+      wallPiece(-half,half,0,sill);wallPiece(-half,half,head,h);
+      for(const sign of [-1,1]){
+        B.box(.19,1.43,.51,(half+.094)*sign,(sill+head)*.5,off-.148,PAL.darkSteel,'metal');
+        B.box(.108,.764,.048,(half+.083)*sign,head-.297,off-.422,accent,'paint');
+        B.box(.037,.242,.022,(half+.08)*sign,head-.32,off-.451,0,'glow:ffbe6b:5');
+      }
+      for(const y of [sill-.062,head+.062]){
+        B.box(2*half+.39,.124,.62,0,y,off-.103,PAL.darkSteel,'metal');
+        B.box(2*half+.41,.035,.651,0,y,off-.103,PAL.steel,'metal');
+      }
+      B.box(2*half,.084,.061,0,sill-.179,off-.374,PAL.yellow,'paint');
+    }
     // wall segments (collision + core)
     const cuts = [-L / 2, ...doors.flatMap((dd) => [dd.x - dd.w / 2, dd.x + dd.w / 2]), L / 2];
     for (let i = 0; i < cuts.length; i += 2) {
       const a = cuts[i], b = cuts[i + 1], sw = b - a;
       if (sw <= 0.01) continue;
-      B.box(sw, h, T, (a + b) / 2, h / 2, off - T / 2, PAL.interior, 'concrete');
-      const wall=solid(W,(a+b)/2,0,off-T/2,sw,h,T,{kind:'wall'});
+      if(cut)continue;
+      const wall=wallPiece(a,b,0,h);
       if(doors.length) {
         const jamb=local2world(W,i===0?b:a,0,off-T/2);
         wall.jambX=jamb.x;wall.jambZ=jamb.z;
@@ -103,12 +129,17 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       B.box(sw, 1.05, 0.08, (a + b) / 2, 0.68, off + 0.04, PAL.concrete, 'concrete', { grad: 0.35 });
     }
     // cladding panels by bay
-    const bay = L / Math.max(1, Math.round(L / 2.4));
+
     for (let bx = -L / 2; bx < L / 2 - 0.01; bx += bay) {
       const cx = bx + bay / 2;
       const hitsDoor = doors.some((dd) => Math.abs(cx - dd.x) < dd.w / 2 + bay / 2 - 0.05);
       const y0 = hitsDoor ? doors[0].h + 0.2 : 1.2;
       const y1 = h - 0.55;
+      if(cut&&Math.abs(cx)<half){
+        for(const [lo,hi] of [[y0,sill-.076],[head+.076,y1]])if(hi>lo)
+          B.box(bay-.07,hi-lo,.06,cx,(hi+lo)*.5,off+.03,wall,'paint');
+        continue;
+      }
       if (y1 - y0 > 0.3) {
         B.box(bay - 0.07, y1 - y0, 0.06, cx, (y0 + y1) / 2, off + 0.03, wall, 'paint', { vary: 0.06 });
         // windows on non-door bays
@@ -184,9 +215,9 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   for (let i = -1; i <= 1; i += 2) B.box(Math.min(w * 0.5, 3), 0.05, 0.18, 0, h - 0.39, i * d * 0.2, 0, 'glow:fff1d6:5');
   // 2nd floor
   if (floors === 2) {
-    const sw = 1.15, stepH = 0.3, steps = Math.ceil(H1 / stepH), run = 0.3;
-    const sx0 = -w / 2 + T + sw / 2 + 0.05, sz0 = -d / 2 + T + 0.4;
-    const holeLen = steps * run + 0.6;
+    const sw=1.57, stepH=.255, steps=Math.ceil(H1/stepH),run=.33;
+    const sx0 = -w / 2 + T + sw / 2 + 0.05, sz0 = -d / 2 + T + 1.05;
+    const holeLen=steps*run+1.22;
     // slab with stair hole along -X wall
     B.box(w - 2 * T - sw - 0.1, 0.25, d - 2 * T, sw / 2 + 0.05, H1 - 0.12, 0, PAL.interior, 'concrete');
     solid(W, sw / 2 + 0.05, H1 - 0.25, 0, w - 2 * T - sw - 0.1, 0.25, d - 2 * T, { kind: 'floor' });
@@ -196,14 +227,30 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       solid(W, sx0, H1 - 0.25, d / 2 - T - rest / 2, sw + 0.1, 0.25, rest, { kind: 'floor' });
     }
     for (let i = 0; i < steps; i++) {
-      const top = Math.min(H1, (i + 1) * stepH);
+      const top=(i+1)*H1/steps;
       const zc = sz0 + i * run + run / 2;
       B.box(sw, top, run, sx0, top / 2, zc, i % 2 ? 0x77736c : 0x807b73, 'concrete');
       B.box(sw, 0.03, 0.05, sx0, top + 0.01, zc - run / 2 + 0.03, PAL.yellow, 'paint');
       solid(W, sx0, 0, zc, sw, top, run, { kind: 'stair' });
     }
-    // railing along stair hole edge
-    B.box(0.05, 1.0, holeLen, sx0 + sw / 2 + 0.05, H1 + 0.5, sz0 + holeLen / 2 - 0.3, PAL.darkSteel, 'metal');
+    // Full lower and upper landings. The stair markers and geometry are
+    // produced from the same dimensions, including the opening in the slab.
+    const entry=sz0-.312,exit=sz0+steps*run+.81,sx=sx0+sw/2+.052;
+    const marker=(x,y,z)=>local2world(W,x,y,z);
+    decks.push({x,z,w:w*.5,d:d*.5,y:y+H1,turns:[[
+      marker(sx+.728,.15,entry),marker(sx0,.15,entry),
+      marker(sx0,H1,exit),marker(sx+.735,H1,exit)
+    ]]});
+    for(let i=0;i<4;i++){
+      const dz=sz0-1.005+i*(holeLen-.11)/3;
+      B.box(.062,.963,.063,sx,H1+.476,dz,PAL.darkSteel,'metal');
+      B.box(.073,.159,.075,sx,H1+.757,dz,PAL.yellow,'paint');
+    }
+    const end=sz0+holeLen*.5-1.05;
+    B.box(.088,.065,holeLen,sx,H1+.937,end,PAL.yellow,'paint');
+    B.box(.058,.045,holeLen,sx,H1+.424,end,PAL.darkSteel,'metal');
+    B.box(.098,.15,holeLen,sx,H1+.075,end,PAL.darkSteel,'metal');
+    solid(W,sx,H1,end,.09,.97,holeLen,{kind:'metal',noAO:true});
     interiorPts.push(local2world(W, w / 4, H1, 0));
     for (let i = -1; i <= 1; i += 2) B.box(Math.min(w * 0.4, 2.4), 0.05, 0.16, w * 0.15, H1 - 0.27, i * d * 0.22, 0, 'glow:fff1d6:4');
   }
@@ -263,6 +310,33 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       const ceil=f===floors-1?h-.4:H1-.28;
       B.box(L-.6,.16,.16,0,ceil-.11,off-T-.12,0x242c35,'metal');
       B.box(L-.7,.041,.04,0,ceil-.13,off-T-.215,accent,'paint');
+      if(f){
+        const back=off-T, col=0x273742;
+        B.box(L-.62,.789,.052,0,H1+.442,back-.02,col,'paint');
+        B.box(L-.65,.103,.065,0,H1+.793,back-.029,accent,'paint');
+        B.box(L-.62,.132,.122,0,H1+.091,back-.052,0x21282e,'metal');
+        for(const side of [-1,1]){
+          const px=side*(L*.5-1.01);
+          B.box(.22,h-H1-.63,.076,px,(H1+h)*.5-.143,back-.051,col,'metal');
+          B.box(.143,1.3,.035,px,H1+1.46,back-.104,accent,'paint');
+          for(let i=0;i<3;i++)B.box(.074,.09,.04,px,H1+1.92-i*.147,back-.119,0xd3dacd,'paint');
+        }
+        if(doorSides.includes(key)){
+          const sz=L*.5-1.71;
+          B.box(2*sz,1.37,.052,0,H1+1.62,back-.03,0x3d4a52,'paint');
+          B.box(.17,1.37,.03,sz-.09,H1+1.62,back-.067,accent,'paint');
+          D.quad(B.top,sz*.57,H1+1.576,back-.076,PI,sz*.583,1.03,D.text('02',{bg:null,fg:'#ffefbf',font:'900 131px Bahnschrift,Arial',w:176,h:132}));
+          D.quad(B.top,-sz*.258,H1+1.578,back-.08,PI,Math.min(4,sz*1.15),.942,
+            D.text(['REFINERY','GANTRY','LOOKOUT','CRYO'][W.district??num%4],{w:384,h:108,font:'900 60px Bahnschrift,Arial',bg:'#28333b',stripe:'#daa036',sub:'LEVEL 02    /    OPERATIONS'}));
+          B.box(2*sz,.046,.132,0,H1+2.328,back-.061,PAL.steel,'metal');
+          B.box(sz*.96,.05,.151,0,H1+2.301,back-.062,0,'glow:e6fffd:4');
+        }else{
+          for(const side of [-1,1]){
+            B.box(1.34,.45,.07,side*L*.271,H1+.45,back-.061,PAL.darkSteel,'metal');
+            for(let j=0;j<4;j++)B.box(1.22,.034,.066,side*L*.271,H1+.31+.091*j,back-.107,0x798687,'metal');
+          }
+        }
+      }
       if(!doorSides.includes(key)){
         for(const px of [-.24*L,.24*L]) {
           B.box(1.4,.14,.15,px,ceil-.26,off-T-.1,PAL.darkSteel,'metal');
@@ -275,6 +349,17 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   for(const side of [-1,1]){
     const east=doorSides.includes('E');
     B.box(east?w-1:.07,.009,east ? .07 : d-1,east?0:side*1.18,.175,east?side*1.18:0,0xd99233,'paint');
+  }
+  if(floors===2){
+    // Grounded trim around the landing and two suspended work lamps.
+    const edge=-w/2+2.34;
+    for(const dz of [-1,1]){
+      B.box(w-2.94,.012,.059,1,H1+.014,dz*(d*.5-1.11),0xcca557,'paint');
+      B.box(.053,.012,d-2.27,dz<0?edge:w*.5-1.13,H1+.014,0,0xcca557,'paint');
+      B.box(w*.5,.102,.252,.56,h-.408,dz*d*.202,0x263444,'metal');
+      B.box(w*.41,.048,.191,.56,h-.469,dz*d*.202,0,'glow:cbf5ff:4');
+    }
+    D.quad(B.top,edge+.602,H1+.021,d*.22,PI/2,1.49,.32,D.hazard(),0xffffff,-PI/2);
   }
   interiorPts.push(local2world(W, -w * 0.15, 0.15, -d * 0.15), local2world(W, w * 0.12, 0.15, d * 0.1));
   // roof details
@@ -312,11 +397,7 @@ export function building(W, x, z, y, w, d, h, o = {}) {
     B.sphere(0.09, axn, h + 4.6, azn, 0, 'glow:ff2a14:8');
     W.beacons?.push(local2world(W, axn, h + 4.6, azn));
   }
-  // rooftop ladder (visual) on E side
-  B.push(0, 0, 0, PI / 2);
-  for (const s of [-0.25, 0.25]) B.box(0.05, h + 1, 0.05, d * 0.3 + s, (h + 1) / 2, w / 2 + 0.35, PAL.darkSteel, 'metal');
-  for (let yy = 0.4; yy < h + 0.8; yy += 0.35) B.box(0.5, 0.035, 0.035, d * 0.3, yy, w / 2 + 0.35, PAL.steel, 'metal');
-  B.pop();
+  roofs.push({x,z,w:w*.5,d:d*.5,y:y+h,doors:doorSides,link:o.linkSide});
   B.pop();
   const lootPts = interiorPts;
   W.loot.push(...lootPts.map((p) => ({ x: p.x, y: p.y, z: p.z, indoor: true })));
@@ -793,6 +874,7 @@ export function northSpan(W){
   const steel=0x28333b, trim=0xb6c5bd, paint=0xb8451a, yellow=0xe1a12c;
   const beam=(a,b,r=.055,c=steel)=>B.rod(new THREE.Vector3(...a),new THREE.Vector3(...b),r,c,'metal',8);
   B.push(0,0,-48);
+  const span={x:0,z:-48,y:h,w:6.72,d:1.92,turns:[]};decks.push(span);
   B.box(13.44,.26,3.84,0,h-.13,0,0x717a78,'plate');
   solid(W,0,h-.26,0,13.44,.26,3.84,{kind:'bridge',noAO:true});
   for(const side of [-1,1]){
@@ -818,6 +900,7 @@ export function northSpan(W){
       B.box(.29,.085,.16,i*1.25,h-.213,z,trim,'metal');
     }
     B.box(7.7,.067,.09,0,h+1.02,z,yellow,'paint');
+    solid(W,0,h+.986,z,7.7,.067,.09,{kind:'metal',ghost:true,shot:true,noAO:true});
     D.quad(B.top,0,h+.32,z+side*.082,side>0?0:PI,4.84,.58,D.text('R-02    NORTH LINK',{w:640,h:80,font:'900 64px Bahnschrift,Arial',bg:'#21313e',stripe:'#e58429'}));
     for(const dx of [-3.25,3.25])D.quad(B.top,dx,h+.325,z+side*.082,side>0?0:PI,.88,.53,D.hazard(192,96));
     for(const dx of [-2.42,0,2.42]){
@@ -827,6 +910,7 @@ export function northSpan(W){
     // The stairs climb in opposite directions. A solid steel stringer supports each tread.
     const n=22, run=.385, dz=-side, approach=1.92+n*run;
     const floor=-.027;
+    span.turns.push([local2world(W,x,floor,dz*(approach+.84)),local2world(W,x,h,dz*.47)]);
     for(let i=0;i<n;i++){
       const z=dz*(approach-(i+.5)*run), top=floor+(i+1)*(h-floor)/n;
       B.box(2.03,.14,run+.022,x,top-.07,z,0x707879,'plate');

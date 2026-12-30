@@ -5,103 +5,13 @@ import { opponentRate,drawSkill } from './opposition.js';
 import { G, radio } from './state.js';
 import {contact,rescueCall,reloading} from './comms.js';
 import { DIFF, LEGENDS, WEAPONS, TIERS, RING_DPS, tierOf } from './defs.js';
-import { boxes, ground, footSurface, moveUnit, lineOfSight, freeAt, STEP, raycast, hitInfo } from '../world/collision.js';
+import { boxes, ground, footSurface, moveUnit, lineOfSight, freeAt, raycast, hitInfo } from '../world/collision.js';
 import { damage, alive, enemies, revive, unitColor,botGrenade } from './combat.js';
 import { clamp, angDiff } from '../core/math.js';
 
-// ---------------- nav grid ----------------
-const NO = -176, NN = 353;
-let nav = null; // 1 = blocked
-export function buildNav() {
-  nav = new Uint8Array(NN * NN);
-  const gh = new Float32Array(NN * NN);
-  for (let j = 0; j < NN; j++) for (let i = 0; i < NN; i++) {
-    const x = NO + i, z = NO + j;
-    gh[j * NN + i] = ground(x, z);
-    if (Math.hypot(x, z) > 172) nav[j * NN + i] = 1;
-  }
-  const m = 0.42;
-  for (const b of boxes) {
-    if (b.ghost) continue;
-    const i0 = Math.max(0, Math.ceil(b.minX - m - NO)), i1 = Math.min(NN - 1, Math.floor(b.maxX + m - NO));
-    const j0 = Math.max(0, Math.ceil(b.minZ - m - NO)), j1 = Math.min(NN - 1, Math.floor(b.maxZ + m - NO));
-    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
-      const g = gh[j * NN + i];
-      if (b.y0 < g + 1.7 && b.y1 > g + STEP) nav[j * NN + i] = 1;
-    }
-  }
-}
-const cellFree = (i, j) => i >= 0 && j >= 0 && i < NN && j < NN && !nav[j * NN + i];
-function nearestFree(i, j) {
-  if (cellFree(i, j)) return [i, j];
-  for (let r = 1; r < 8; r++) for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) if (Math.max(Math.abs(di), Math.abs(dj)) === r && cellFree(i + di, j + dj)) return [i + di, j + dj];
-  return null;
-}
-// binary heap A*
-const gScore = new Float32Array(NN * NN), came = new Int32Array(NN * NN), stampArr = new Uint32Array(NN * NN), closed = new Uint32Array(NN * NN);
-let stamp = 1;
-const heapI = new Int32Array(40000), heapF = new Float32Array(40000);
-let hn = 0;
-function hpush(i, f) { let k = hn++; heapI[k] = i; heapF[k] = f; while (k > 0) { const p = (k - 1) >> 1; if (heapF[p] <= heapF[k]) break; [heapI[p], heapI[k]] = [heapI[k], heapI[p]]; [heapF[p], heapF[k]] = [heapF[k], heapF[p]]; k = p; } }
-function hpop() { const r = heapI[0]; hn--; heapI[0] = heapI[hn]; heapF[0] = heapF[hn]; let k = 0; for (;;) { const l = 2 * k + 1, rr = l + 1; let m = k; if (l < hn && heapF[l] < heapF[m]) m = l; if (rr < hn && heapF[rr] < heapF[m]) m = rr; if (m === k) break; [heapI[m], heapI[k]] = [heapI[k], heapI[m]]; [heapF[m], heapF[k]] = [heapF[k], heapF[m]]; k = m; } return r; }
-function walkLine(i0, j0, i1, j1) {
-  const n = Math.max(Math.abs(i1 - i0), Math.abs(j1 - j0));
-  for (let s = 1; s < n; s++) { const t = s / n; if (!cellFree(Math.round(i0 + (i1 - i0) * t), Math.round(j0 + (j1 - j0) * t))) return false; }
-  return true;
-}
-export function findPath(x0, z0, x1, z1, maxExp = 6000) {
-  const s = nearestFree(Math.round(x0 - NO), Math.round(z0 - NO)), e = nearestFree(Math.round(x1 - NO), Math.round(z1 - NO));
-  if (!s || !e) return null;
-  stamp++; hn = 0;
-  const si = s[1] * NN + s[0], ei = e[1] * NN + e[0];
-  gScore[si] = 0; stampArr[si] = stamp; came[si] = -1;
-  const H = (i, j) => { const dx = Math.abs(i - e[0]), dy = Math.abs(j - e[1]); return dx + dy - 0.586 * Math.min(dx, dy); };
-  hpush(si, H(s[0], s[1]));
-  let best = si, bestH = Infinity, exp = 0;
-  while (hn > 0 && exp < maxExp) {
-    const cur = hpop();
-    if (closed[cur] === stamp) continue;
-    closed[cur] = stamp; exp++;
-    const ci = cur % NN, cj = (cur / NN) | 0;
-    const h = H(ci, cj);
-    if (h < bestH) { bestH = h; best = cur; }
-    if (cur === ei) { best = cur; break; }
-    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-      if (!di && !dj) continue;
-      const ni = ci + di, nj = cj + dj;
-      if (!cellFree(ni, nj)) continue;
-      if (di && dj && (!cellFree(ci + di, cj) || !cellFree(ci, cj + dj))) continue;
-      const nidx = nj * NN + ni;
-      if (closed[nidx] === stamp) continue;
-      const g = gScore[cur] + (di && dj ? 1.414 : 1);
-      if (stampArr[nidx] !== stamp || g < gScore[nidx]) {
-        stampArr[nidx] = stamp; gScore[nidx] = g; came[nidx] = cur;
-        if (hn < 39990) hpush(nidx, g + H(ni, nj) * 1.15);
-      }
-    }
-  }
-  // reconstruct
-  const cells = [];
-  for (let c = best; c !== -1 && cells.length < 2000; c = came[c]) cells.push(c);
-  cells.reverse();
-  // string pulling
-  const out = [];
-  let anchor = 0;
-  for (let k = 2; k < cells.length; k++) {
-    const a = cells[anchor], b = cells[k];
-    if (!walkLine(a % NN, (a / NN) | 0, b % NN, (b / NN) | 0)) { anchor = k - 1; out.push(cells[anchor]); }
-  }
-  if (cells.length > 1) out.push(cells[cells.length - 1]);
-  return out.map((c) => ({ x: (c % NN) + NO, z: ((c / NN) | 0) + NO })).reverse(); // stack: pop from end
-}
-export function freeSpot(x, z) {
-  for (let i = 0; i < 320; i++) {
-    const a = i * 2.4, r = 0.77 * Math.sqrt(i);
-    const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
-    if (Math.hypot(px, pz) < 168 && cellFree(Math.round(px - NO), Math.round(pz - NO))) return { x: px, z: pz };
-  }
-  return { x, z };
-}
+import {hook,rideLift} from './hoist.js';
+import {itinerary,deck,lane} from './navigation.js';
+export {findPath,buildNav,freeSpot} from './navigation.js';
 
 // ---------------- bot behaviour ----------------
 const _v = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3();
@@ -179,7 +89,7 @@ function pickGoal(u) {
         const sx=x+(x-danger.x)*r,sz=z+(z-danger.z)*r;
         if(freeAt(sx,sz,.5)&&Math.abs(ground(sx,sz)-downed.y)<1.6){x=sx;z=sz}
       }
-      return {x,z,kind:'revive'};
+      return {x,y:downed.y,z,kind:'revive'};
     }
     if(!u.team||rescuer!==u||inRing(downed.x,downed.z,1))ai.guarding=downed;
   }
@@ -193,7 +103,7 @@ function pickGoal(u) {
         if(freeAt(xx,zz,.56)&&inRing(xx,zz,2))return {x:xx,z:zz,kind:'guard'};
       }
     }
-    return {x:d.x,z:d.z,kind:'guard'};
+    return {x:d.x,y:d.y,z:d.z,kind:'guard'};
   }
   let goal = null;
   if(!u.team&&!P.alive&&u.ai.mission){
@@ -213,16 +123,22 @@ function pickGoal(u) {
         goal.z=P.z+(goal.z-P.z)*leash/distance;
       }
       ai.hold = ping.kind === 0 || ping.kind === 3;
+      if(deck(ping)&&ai.hold&&distance<=leash)goal={x:ping.x,y:ping.y,z:ping.z};
     } else {
       const cy = Math.cos(P.yaw), sy = Math.sin(P.yaw);
-      goal = { x: P.x + cy * 3.6 * side + sy * 2, z: P.z - sy * 3.6 * side + cy * 2 };
+      goal={x:P.x+cy*3.6*side+sy*2,z:P.z-sy*3.6*side+cy*2};
+      const level=deck(P);
+      if(level){
+        goal.y=P.y;
+        if(deck(goal)!==level||!freeAt(goal.x,goal.z,.45,goal.y))goal={x:P.x,y:P.y,z:P.z};
+      }
     }
   } else if(u.objective&&!u.objective.open&&G.t-u.objective.eta<20&&inRing(u.objective.x,u.objective.z,7)){
     const a=2.094*G.squads[u.team].indexOf(u);
     goal={x:u.objective.x+Math.sin(a)*6.4,z:u.objective.z+Math.cos(a)*6.4,kind:'supply'};
   } else {
     const lead = G.squads[u.team].find((m) => m.alive && !m.down);
-    if (lead && lead !== u) { const side = G.squads[u.team].indexOf(u) === 1 ? 1 : -1; goal = { x: lead.x + side * 5, z: lead.z + side * 4 }; }
+    if (lead && lead !== u) { const side = G.squads[u.team].indexOf(u) === 1 ? 1 : -1; goal=deck(lead)?{x:lead.x,y:lead.y,z:lead.z}:{x:lead.x+side*5,z:lead.z+side*4}; }
   }
   // ring edge: head to the next centre
   if (Math.hypot(u.x - ring.x, u.z - ring.z) > ring.r - 5) goal = { x: ring.tx ?? ring.x, z: ring.tz ?? ring.z, kind: 'ring' };
@@ -230,7 +146,7 @@ function pickGoal(u) {
     // leaders roam: nearest enemy inside ring, else drift to ring centre / loot
     let best = null, bd = 1e9;
     for (const e of G.units) if (e.alive && !e.air && enemies(e, u) && inRing(e.x, e.z, 3)) { const d = Math.hypot(e.x - u.x, e.z - u.z); if (d < bd) { bd = d; best = e; } }
-    goal = best && bd < 140 ? { x: best.x, z: best.z } : { x: ring.x + Math.sin(u.id * 1.7) * ring.r * 0.4, z: ring.z + Math.cos(u.id * 1.3) * ring.r * 0.4 };
+    goal = best && bd < 140 ? {x:best.x,y:best.y,z:best.z} : { x: ring.x + Math.sin(u.id * 1.7) * ring.r * 0.4, z: ring.z + Math.cos(u.id * 1.3) * ring.r * 0.4 };
   }
   return goal;
 }
@@ -305,7 +221,7 @@ function brain(u) {
     const victim=finishTarget(u,10.8);
     if(victim&&victim.downUntil-G.t>6.14){
       ai.pursue=victim;best=null;ai.cover=null;ai.flank=null;ai.hold=true;
-      ai.goal={x:victim.x,z:victim.z,kind:'finish'};
+      ai.goal={x:victim.x,y:victim.y,z:victim.z,kind:'finish'};
     }
   }
   if (best && best !== ai.target) { if(u.team===0)contact(u,best); u.fireTimer = Math.max(u.fireTimer, (.24+Math.random()*.37)/opponentRate(G,u,best)); ai.lastSeen = G.t; }
@@ -366,6 +282,7 @@ export function updateBot(u, dt) {
   if (u.air||u.action) return; // drop or paired interaction positions these units
   const eye=G.watch?.unit||P,distP=Math.hypot(u.x-eye.x,u.z-eye.z);
   const far = distP > 80;
+  if(u.ride&&rideLift(u,dt)){animate(u,dt,distP,false);return}
   if(!u.ground&&G.t-u.blastAt<.81){
     u.vy-=23*dt;
     u.vx*=Math.exp(-dt*.68);u.vz*=Math.exp(-dt*.68);
@@ -412,21 +329,34 @@ export function updateBot(u, dt) {
   const angling=!ai.reviving&&!takingCover&&ai.flank&&ai.flank.until>G.t&&ai.flank.target===tgt&&alive(tgt);
   if(takingCover)goal=ai.cover;
   else if(angling)goal=ai.flank;
-  const gd = Math.hypot(goal.x - u.x, goal.z - u.z);
+  const gd=Math.hypot(goal.x-u.x,goal.z-u.z,(goal.y??u.y)-u.y);
   const outside = !inRing(u.x, u.z);
   const mustMove=!!ai.pursue||outside||angling||goal.kind==='relay'|| (goal.kind==='supply'&&gd>18) || (takingCover && gd > 1.5) || ai.reviving || (u.team === 0 && gd > (G.ping && G.ping.until > G.t ? 4 : 9)) || (u.team !== 0 && G.squads[u.team][0] !== u && gd > 20);
-  let dx = 0, dz = 0;
+  let dx = 0, dz = 0, turning=false;
   const helping=ai.reviving?.alive&&!ai.reviving.action&&ai.reviving.down&&Math.hypot(u.x-ai.reviving.x,u.z-ai.reviving.z)<(ai.reviving.reviver===u?1.9:1.32)&&Math.abs(u.y-ai.reviving.y)<.86&&lineOfSight(u.x,u.y+1,u.z,ai.reviving.x,ai.reviving.y+.52,ai.reviving.z);
   const stopDist=ai.pursue?.8:goal.kind==='relay'?.42:angling ? .92 : takingCover ? 1.25 : ai.reviving ? .14 : ai.hold ? 1.25 : 2.15;
-  if ((!tgt || mustMove || ai.hold) && gd > stopDist) {
+  let precise=false;
+  if ((!tgt || mustMove || ai.hold) && (gd>stopDist||ai.route?.at(-1)?.stair)) {
     // follow route
-    if (!ai.route || G.t > ai.routeT || !ai.routeGoal || Math.hypot(ai.routeGoal.x - goal.x, ai.routeGoal.z - goal.z) > 4) {
-      ai.route = findPath(u.x, u.z, goal.x, goal.z, far ? 2500 : 6000);
-      ai.routeGoal = { x: goal.x, z: goal.z };
+    const old=ai.routeGoal;
+    if(!ai.route||!old||!ai.route.at(-1)?.stair&&(G.t>ai.routeT||Math.hypot(old.x-goal.x,old.z-goal.z)>4||Math.abs((old.y??0)-(goal.y??0))>1.7)){
+      ai.route=itinerary(u,goal,far?2500:6000);
+      ai.routeGoal={x:goal.x,z:goal.z,y:goal.y};
       ai.routeT = G.t + (u.team === 0 ? 0.69 : 1.6 + Math.random() * 1.6);
     }
     let wp = ai.route?.at(-1);
-    while (wp && Math.hypot(wp.x - u.x, wp.z - u.z) < 1.03) { ai.route.pop(); wp = ai.route.at(-1); }
+    while(wp){
+      const gap=Math.hypot(wp.x-u.x,wp.z-u.z);
+      const next=ai.route.at(-2)||goal;
+      if(wp.rail&&gap<.39&&Math.abs(u.y-wp.y)<.59&&hook(u,wp.rail))return;
+      if(wp.stair){
+        if(wp.rail||gap>.137||Math.abs(u.y-wp.y)>.54){turning=precise=true;break}
+      }else if(gap>1.26||gap>.322&&!lane(u.x,u.z,next.x,next.z,.422)){
+        turning=gap<2.34;break;
+      }
+      ai.route.pop();wp=ai.route.at(-1);
+    }
+    if(turning)ai.slideT=0;
     wp = wp || goal;
     dx = wp.x - u.x; dz = wp.z - u.z;
   } else if (tgt && !ai.reviving && !ai.hold && !takingCover) {
@@ -443,7 +373,7 @@ export function updateBot(u, dt) {
   if(ai.throwing){dx=dz=0;ai.slideT=0;}
   // A squad should spread across the firing line without sprinting through
   // partners. Pass steering through moveUnit, including when dodging a grenade.
-  if(!helping&&!ai.throwing&&!ai.reviving&&u.ground){
+  if(!precise&&!helping&&!ai.throwing&&!ai.reviving&&u.ground){
     for(const member of G.squads[u.team]){
       if(member===u||!member.alive||Math.abs(member.y-u.y)>1.4)continue;
       const x=u.x-member.x,z=u.z-member.z,d=Math.hypot(x,z);
@@ -482,7 +412,7 @@ export function updateBot(u, dt) {
   const boost = u.team === 0 && G.buffs.speedUntil > G.t ? 1.4 : 1;
   const healing = ai.healT > 0;
   // Trigger slide when sprinting to cover/goal or dodging fire
-  if (!ai.reviving && u.ground && !healing && ai.slideCd <= 0 && l > 1.5 && ((mustMove && u.speed > 5.8 && Math.random() < dt * 0.9) || (recentlyHit && tgt && Math.random() < dt * 3.5))) {
+  if (!ai.reviving && u.ground && !healing && ai.slideCd <= 0 && !turning && l > 4.68 && ((mustMove && u.speed > 5.8 && Math.random() < dt * 0.9) || (recentlyHit && tgt && Math.random() < dt * 3.5))) {
     ai.slideT = 0.68; ai.slideCd = 2.8 + Math.random() * 2.4;
     u.vx = (dx / l) * 12.2; u.vz = (dz / l) * 12.2;
     if (distP < 50) G.FX?.dust(_v.set(u.x, u.y, u.z), 3, [0.66, 0.5, 0.36], 1.6);
@@ -491,18 +421,24 @@ export function updateBot(u, dt) {
   if (!ai.reviving && !ai.throwing && u.ground && !healing && tgt && recentlyHit && ai.dodgeCd <= 0 && ai.slideT <= 0 && Math.random() < dt * 2.8) {
     u.vy = 8.4; u.ground = false; ai.dodgeCd = 2.4 + Math.random() * 2.0; ai.strafe *= -1;
   }
-  const speed = l < 0.05 || G.t-(u.revivedAt??-2)<.38 ? 0 : ai.reviving && gd<3 ? Math.max(.8,(gd-.71)*2.82) : healing ? 2.6 : u.team === 0 ? (mustMove ? 9.5 : 5.8) * boost : outside ? 7.8 : tgt ? 4.8 : 5.4;
+  let speed = l < 0.05 || G.t-(u.revivedAt??-2)<.38 ? 0 : ai.reviving && gd<3 ? Math.max(.8,(gd-.71)*2.82) : healing ? 2.6 : u.team === 0 ? (mustMove ? 9.5 : 5.8) * boost : outside ? 7.8 : tgt ? 4.8 : 5.4;
+  if(precise)speed=Math.min(speed,4.57,.66+l*6.4);
+  else if(turning)speed=Math.min(speed,2.41+l*3.1);
   if (ai.slideT > 0) {
     const dec = Math.exp(-0.9 * dt); u.vx *= dec; u.vz *= dec;
     if (distP < 45 && Math.random() < dt * 18) G.FX?.dust(_v.set(u.x, u.y, u.z), 1, [0.66, 0.5, 0.36], 0.9);
   } else {
     const tvx = l > 0 ? (dx / l) * speed : 0, tvz = l > 0 ? (dz / l) * speed : 0;
-    const kk = u.ground ? 11 : 2.6;
+    const kk = u.ground ? precise?27:turning?17:11 : 2.6;
     u.vx += (tvx - u.vx) * (1 - Math.exp(-kk * dt)); u.vz += (tvz - u.vz) * (1 - Math.exp(-kk * dt));
   }
-  // teammate jumps (follow onto roofs / unstick)
-  if (u.team === 0 && u.ground && ai.padT < G.t) {
-    if (P.alive&&!P.air&&G.t-(u.arrival??-99)>1.25&&P.y-u.y>2 && distP < 7 && !(G.ping && G.ping.until > G.t)) { u.vy = 19; ai.padT = G.t + 3; }
+  // Mount small free-standing props without treating a slope like a launch pad.
+  if(!precise&&!u.team&&u.ground&&ai.padT<G.t&&P.alive&&!P.air&&distP<4.14&&
+     !deck(P)&&!deck(u)&&P.ground&&P.y-ground(P.x,P.z)>.85&&!(G.ping&&G.ping.until>G.t)){
+    const rise=P.y-u.y;
+    if(rise>.85&&rise<3.22&&lineOfSight(u.x,u.y+rise+.55,u.z,P.x,P.y+.55,P.z)){
+      u.vy=Math.sqrt(46*(rise+.32));ai.padT=G.t+2;
+    }
   }
   u.vy -= 23 * dt;
   const px = u.x, pz = u.z;
@@ -515,7 +451,7 @@ export function updateBot(u, dt) {
   u.speed=Math.min(Math.hypot(u.vx,u.vz)+.06,Math.hypot(u.x-px,u.z-pz)/Math.max(.001,dt));
   u.travelYaw=u.speed>.04?Math.atan2(px-u.x,pz-u.z):u.yaw;
   // jump pads
-  for (const pad of G.MAP.pads) if (u.ground && Math.hypot(u.x - pad.x, u.z - pad.z) < 1.9 && ai.padT < G.t && (u.team === 0 ? P.y - u.y > 3 : Math.random() < dt * 1.2)) { u.vy = 19.8; ai.padT = G.t + 2; }
+  for (const pad of G.MAP.pads) if (u.ground && Math.hypot(u.x - pad.x, u.z - pad.z) < 1.9 && ai.padT < G.t && !precise&&Math.abs(pad.y-u.y)<1.2&&((goal.y??-Infinity)-u.y>3&&!deck(goal)||tgt&&recentlyHit&&!ai.reviving&&Math.random()<dt*1.2)) { u.vy = 19.8; ai.padT = G.t + 2; }
   // facing
   const look=helping?ai.reviving:tgt;
   const faceX = look ? look.x - u.x : u.vx, faceZ = look ? look.z - u.z : u.vz;
@@ -624,6 +560,7 @@ function animate(u, dt, distP, fired, tgt) {
   let aimPitch = 0;
   if (tgt) { const dy = (tgt.y + 1.2) - (u.y + 1.4), dd = Math.hypot(tgt.x - u.x, tgt.z - u.z); aimPitch = Math.atan2(dy, dd); }
   if(u.ai?.reviving?.reviver===u)aimPitch=-.68;
+  if(u.ride)aimPitch=(u.ride.down?-.32:.54)*u.ride.w;
   const phase=c.phase,lastDrop=c.s.fall||0,sliding=c.s.slide||0,standing=c.s.stand;
   const toss=u.ai.throwing?G.t-u.ai.throwing.start:-1;
   if(toss>=0&&distP<30&&!c.frag){
@@ -631,7 +568,12 @@ function animate(u, dt, distP, fired, tgt) {
     c.bones[13].add(c.frag);c.frag.position.set(0,-.042,-.077);
   }
   if(c.frag)c.frag.visible=distP<30&&toss>.104&&toss<.531;
-  c.update(dt, { toss,blast:u.ground?0:Math.max(0,1-(G.t-(u.blastAt??-8))/.86)*(u.impulse||0),focus:!!tgt&&!u.ai.throwing, hitSide:u.hitSide, aided:!!u.reviver, helping:u.ai.reviving?.reviver===u, slide:u.ai.slideT>0, speed: u.speed, moveAngle: moveAng, crouch: u.ai?.healT > 0 || u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
+  c.update(dt, { toss,winch:u.ride?.w,blast:u.ground?0:Math.max(0,1-(G.t-(u.blastAt??-8))/.86)*(u.impulse||0),focus:!!tgt&&!u.ai.throwing, hitSide:u.hitSide, aided:!!u.reviver, helping:u.ai.reviving?.reviver===u, slide:u.ai.slideT>0, speed: u.speed, moveAngle: moveAng, crouch: u.ai?.healT > 0 || u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
+  if(u.ride?.grab&&distP<39){
+    const a=u.ride,l=a.l;
+    _v.set(l.base.x-l.nx*.369-l.nz*.084,a.holdY,l.base.z-l.nz*.369+l.nx*.084);
+    c.reach(true,_v,a.grab,.48,false,.129);
+  }
   if(distP<35&&u.ground){
     const plant=(phase<.5)!==(c.phase<.5);
     if(u.down){

@@ -24,7 +24,11 @@ export function geology(create,footprints){
     const h=heightAt(x,z),a=rand()*6.28;
     if(pavedAt(x,z)||roadDist(x,z)<4.18+r||!freeAt(x,z,.62*r))return;
     const half=r*rand.range(.71,1.19), ht=r*(flat?.49:rand.range(.9,1.33));
-    const model=zone(x,z).geo(rubble[k%6],x,h-.13*r,z,0xd2ac8e,'rock',{sx:r,sy:ht,sz:half,keepColor:true,ry:a,rz:rand.range(-.22,.22)});
+    // Keep a passage beside large shelves. Close fragments still add
+    // texture but lie below ankle height and do not snag an incoming foot.
+    const scree=ht>.87&&!freeAt(x,z,.68*Math.max(r,half)+1.14);
+    const model=zone(x,z).geo(rubble[k%6],x,h-.13*r,z,0xd2ac8e,'rock',{sx:r,sy:scree?.37:ht,sz:half,keepColor:true,ry:a,rz:rand.range(-.22,.22)});
+    if(scree)return;
     if(ht>.87)traceSurface(model);
     if(ht>.87)addBox(x-r*.67,z-half*.67,x+r*.67,z+half*.67,h-.66*r,h+ht*.438,{kind:'rock',noShot:true});
   }

@@ -6,6 +6,7 @@ import {advanceArmor,makeUnit,alive} from './combat.js';
 import {initPlayer} from './player.js';
 import {returnPilot} from './watch.js';
 import {initBot} from './ai.js';
+import {obstacle} from './navigation.js';
 import {dropCall} from './comms.js';
 import {down,hit} from '../core/input.js';
 import {ORDNANCE} from './defs.js';
@@ -15,7 +16,7 @@ const ease=t=>t*t*(3-2*t);
 
 export function resetSupplies(){
   for(const pod of G.supplies||[]){
-    if(pod.block)removeBox(pod.block);
+    if(pod.block){obstacle(pod.block,-1);removeBox(pod.block)}
     pod.group.removeFromParent();
   }
   G.relay?.mesh.removeFromParent();
@@ -34,7 +35,7 @@ function chooseSite(){
     if(Math.hypot(x,z)>163||Math.hypot(x-r.x,z-r.z)>r.r-5||!freeAt(x,z,2.16,y))continue;
     if(G.supplies.some(c=>Math.hypot(c.x-x,c.z-z)<13)||
        G.lootBins.some(c=>Math.hypot(c.x-x,c.z-z)<6.2)||
-       G.MAP.pads.some(c=>Math.hypot(c.x-x,c.z-z)<4.6))continue;
+       G.MAP.pads.some(c=>Math.hypot(c.x-x,c.z-z)<4.6)||G.MAP.lifts.some(l=>Math.hypot(l.base.x-x,l.base.z-z)<3.3))continue;
     if(query(x-1.47,z-1.47,x+1.47,z+1.47).some(b=>b.y1>y+.16&&x+1.47>b.minX&&x-1.47<b.maxX&&z+1.47>b.minZ&&z-1.47<b.maxZ))continue;
     let tilt=0;
     for(let j=0;j<8;j++)tilt=Math.max(tilt,Math.abs(ground(x+Math.sin(j*.7854)*1.52,z+Math.cos(j*.7854)*1.52)-y));
@@ -70,6 +71,8 @@ function touchdown(c) {
   c.body.position.y=0;c.body.rotation.set(0,0,0);
   c.landed=true;c.ring.visible=false;
   c.block=addBoxC(c.x,c.z,2.15,2.15,c.y-.22,2.59,{kind:'metal',noAO:true});
+  obstacle(c.block);
+  for(const u of G.bots)if(u.ai&&range(u,c)<22)u.ai.route=null;
   // An occupant rides onto the lid instead of getting trapped under the hull.
   for(const u of G.units)if(u.alive&&!u.air&&u.y<c.y+2.38&&Math.abs(u.x-c.x)<1.51&&Math.abs(u.z-c.z)<1.51){
     u.y=c.y+2.37;u.vy=0;u.ground=true;

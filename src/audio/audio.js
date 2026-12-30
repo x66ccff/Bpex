@@ -818,9 +818,30 @@ function sUiClick(s) {
   s.nz({ a: 0.0003, peak: 0.5, tau: 0.003, fx: [['bandpass', 3000, 1.5]] });
   s.tone({ type: 'triangle', f: 900, f2: 600, glide: 0.03, a: 0.001, peak: 0.4, tau: 0.02 });
 }
+// Ratchet teeth accelerate as the cable takes load. Short one-shots can be
+// reeled off early on a jump without leaking a motor into the next action.
+function sWinch(s){
+  // Wound steel sliding over the two pulleys. Separate bursts prevent a
+  // pitched whine; slip, impact and the main drag do not share an envelope.
+  const grit=s.grp(1.04,2.7);
+  s.nz({kind:'pink',a:.085,peak:.66,hold:.374,tau:.103,fx:[['bandpass',256,.69,0,544,.36]],to:grit});
+  s.nz({a:.137,peak:.25,hold:.383,tau:.155,fx:[['bandpass',1364,1.81,0,2902,.59]],to:grit});
+  s.nz({kind:'brown',a:.103,peak:.77,hold:.34,tau:.156,fx:[['highpass',58],['lowpass',338]]});
+  s.tone({f:96,f2:47,glide:.16,peak:.28,tau:.071});
+  for(let i=0;i<39;i++){
+    const t=.711*Math.pow(i/38,.819)+s.rr(0,.0037);
+    const amp=s.rr(.34,.78)*(i%5?.66:1)*(1-.73*smooth(.53,.71,t));
+    s.nz({t,a:.00046,peak:amp,tau:s.rr(.0028,.011),fx:[['bandpass',s.rr(1432,4260),1.23]],to:grit});
+    if(i%3===1)s.nz({kind:'pink',t,a:.00046,peak:amp*.86,tau:.018,fx:[['bandpass',s.rr(477,878),2.24]]});
+  }
+}
 function sUiSelect(s) {
-  s.tone({ type: 'triangle', f: 880, a: 0.002, peak: 0.35, tau: 0.05, hold: 0.02 });
-  s.tone({ t: 0.07, type: 'triangle', f: 1320, a: 0.002, peak: 0.35, tau: 0.08, hold: 0.02 }); s.tone({ t: 0.07, f: 2640, a: 0.002, peak: 0.07, tau: 0.06 });
+  // Latching buckle, a brief air release, then the weight of the door.
+  s.nz({a:.0004,peak:.44,tau:.009,fx:[['bandpass',2350,1.4]]});
+  s.nz({t:.013,a:.026,peak:.25,tau:.049,fx:[['bandpass',1170,.84]]});
+  s.nz({t:.076,a:.0004,peak:.76,tau:.019,fx:[['bandpass',686,1.36]]});
+  s.tone({t:.081,f:167,f2:62,glide:.088,a:.001,peak:.74,tau:.091});
+  s.tone({t:.081,f:817,f2:653,glide:.069,a:.0005,peak:.105,tau:.037});
 }
 function sTick(s) {
   s.nz({ a: 0.0003, peak: 0.4, tau: 0.002, fx: [['highpass', 2000]] });
@@ -910,7 +931,7 @@ const DEFS = { // ordered by render priority
   melee_miss: D(0.35, 2, sMeleeMiss, { vr: 0.08 }), melee_hit: D(0.4, 2, sMeleeHit, { vr: 0.06 }),
   swap: D(.46,5,sSwap), stow:D(.42,4,sStow), sole_lift:D(.25,11,sLift), inspect: D(1.0, 1, sInspect, { vr: 0.01 }),
   jump: D(0.35, 2, sJump, { vr: 0.06 }), djump: D(0.6, 2, sDJump, { vr: 0.05 }), land: D(0.5, 3, sLand, { vr: 0.06 }),
-  slide_start: D(0.4, 2, sSlideStart), jumppad: D(1.0, 1, sJumpPad), dash: D(0.8, 2, sDash),
+  winch:D(.79,1,sWinch,{vr:.035}), slide_start: D(0.4, 2, sSlideStart), jumppad: D(1.0, 1, sJumpPad), dash: D(0.8, 2, sDash),
   gthrow: D(0.45, 1, sGThrow), gbounce: D(0.35, 3, sGBounce, { vr: 0.08, rms: -10 }),
   heal_done: D(0.8, 1, sHealDone, { vr: 0 }), heal_cancel: D(0.3, 1, sHealCancel, { vr: 0 }),
   pickup: D(0.3, 2, sPickup), loot: D(1.4, 1, sLoot),
@@ -1122,14 +1143,17 @@ export class Audio {
         const f=c.createBiquadFilter();f.type=kind;f.frequency.value=hz;
         f.Q.value=q;f.gain.value=db;f.connect(head);head=f;nodes.push(f);
       };
-      filter('lowpass',o.radio===2?3100:3610,.79);
-      filter('peaking',2740,1.57,o.radio===2?2.34:1.44);
+      // A constant mic and codec curve per voice. No event-dependent
+      // resonances, sample-rate ramps or random pitch on dialogue.
+      const role=o.radio-1;
+      filter('lowpass',[3960,3910,4380][role],.65);
+      filter('peaking',2580,1.1,1.52);
       const clip=c.createWaveShaper();
-      this._radioCurve??=Float32Array.from({length:257},(_,i)=>Math.tanh((i-128)*.024)*.511);
+      this._radioCurve??=Float32Array.from({length:257},(_,i)=>Math.tanh((i-128)*.0158)*.673);
       clip.curve=this._radioCurve;clip.oversample='2x';
       clip.connect(head);head=clip;nodes.push(clip);
-      filter('peaking',1740,1.35,3.05);
-      filter('highpass',o.radio===2?388:305,.73);
+      filter('peaking',[488,1060,2180][role],.899,[2.12,2.05,1.52][role]);
+      filter('highpass',[167,206,228][role],.71);
     }
     let tail = g;
     if (pan || o.panTo !== undefined) {
@@ -1564,6 +1588,20 @@ export class Audio {
     for (const x of h.srcs) { try { x.stop(now + fade * 6 + 0.02); } catch (e) { /* noop */ } }
     setTimeout(() => h.out.disconnect(), fade * 6000 + 200);
   }
+  hoist(u,stage){
+    const sp=u.isPlayer?null:this._spatial(u,31,4.3);
+    if(!u.isPlayer&&!sp)return;
+    const emit=(k,gain,rate,when=0)=>this._play(k,{bus:'sfx',cat:'hoist',cap:9,sp,gain,rate,when,wet:.119,pan:-.143});
+    if(stage===0){emit('plateClack',.56,.87);emit('webbing',.39,.79,.052)}
+    else if(stage===1){
+      const r=u.ride;
+      if(r)r.motor=emit('winch',r.down?.42:.45,.789/r.asc,r.down?.277:.025);
+    }else{
+      const m=u.ride?.motor;
+      if(m?.g)m.g.gain.setTargetAtTime(0,this._now(),.013);
+      emit('lock',.43,.822);emit('plateClack',.28,1.06,.061);
+    }
+  }
   jumpPad() { this._play('jumppad', { bus: 'sfx', cat: 'mv', gain: 0.75, wet: 0.15 }); }
   dash() { this._play('dash', { bus: 'sfx', cat: 'mv', gain:this.foleyLoaded?.424:.7, wet: 0.1 }); }
 
@@ -1705,30 +1743,30 @@ export class Audio {
   speak(key,rate,pan,duration,pa=false,hot=false) {
     if(!this._ok()||!this.bank[key])return;
     this.endSpeech();
-    this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',gain:pa?.192:.228,rate:pa?1.32:1.11,pan});
+    this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',gain:pa?.192:.127,rate:pa?1.32:1.11,pan});
     this.speechUntil=this.ctx.currentTime+duration+.03;
     this.speechBed=pa?.78:hot?.576:.674;
     this.accent(duration+.025,this.speechBed);
-    const loud=Number(key.split('_')[1])>=50;
-    const v=this.comVoice=this._play(key,{bus:'ui',cat:'call',cap:2,gain:pa?1.105:loud?.897:1.025,vr:0,
-      pan,rate,when:.038,wet:pa?.119:loud?.081:.038,radio:pa?0:hot?2:1});
+    const who=Number(key[3]);
+    this.comVoice=this._play(key,{bus:'ui',cat:'call',cap:2,gain:pa?1.105:hot?1.028:.977,vr:0,
+      pan,rate:pa?rate:1,when:.038,wet:pa?.119:.037,radio:pa?0:who+1});
     if(!pa){
-      if(v?.src){
-        const t=this.ctx.currentTime+.038;
-        v.src.playbackRate.setValueAtTime(rate*(hot?1.032:1.012),t);
-        v.src.playbackRate.linearRampToValueAtTime(rate*.987,t+Math.min(.32,duration*.5));
-        v.src.playbackRate.linearRampToValueAtTime(rate*.987,t+duration);
-      }
       // Soft carrier behind the words, distinct press and release.
-      this._play('radio',{bus:'ui',cat:'squelch',gain:hot?.071:.044,rate:.393,lp:2840,pan,when:.077});
-      if(loud)this._play('webbing',{bus:'sfx',cat:'gear',gain:.086,rate:.64,lp:1930,pan:-pan,when:.018});
-      this._play('radio',{bus:'ui',cat:'squelch',gain:.148,when:duration+.035,lp:3580,rate:1.23,pan});
+      this._play('radio',{bus:'ui',cat:'squelch',gain:hot?.039:.023,rate:.393,lp:2840,pan,when:.077});
+      if(hot)this._play('webbing',{bus:'sfx',cat:'gear',gain:.086,rate:.64,lp:1930,pan:-pan,when:.018});
+      this._play('radio',{bus:'ui',cat:'squelch',gain:.066,when:duration+.035,lp:3580,rate:1.23,pan});
     }
   }
   radio() { this._play('radio', { bus: 'ui', cat: 'ui', gain: 0.17 }); }
   uiHover() { this._play('ui_hover', { bus: 'ui', cat: 'ui', gain: 0.35, cap: 3 }); }
   uiClick() { this._play('ui_click', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   uiSelect() { this._play('ui_select', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
+  board(){
+    if(!this._ok())return;
+    // This ramp runs on the audio thread while the first shaders link.
+    this.setShipHum(.52);
+    this._loop('ship').out.gain.setTargetAtTime(.416,this._now(),.32);
+  }
   matchStart() { this._play('match_start', { bus: 'ui', cat: 'ui', gain: 0.8 }); }
   victory() {
     if(this.bank.crown)this._play('stamp',{bus:'sfx',cat:'result',gain:.47,rate:.806,wet:.14});
@@ -1777,7 +1815,7 @@ export class Audio {
       cue=this.cue={src,gain,key};
       src.start();
     }
-    const amp=(key==='sundown'?1.46:key==='crown'?2.36:1.96)*duck;
+    const amp=(key==='sundown'?1.46:2.36)*duck;
     if(cue.amp!==amp){
       const tau=cue.amp!=null?.083:key==='sundown'?.29:key==='freefall'?.128:.024;
       this._st(cue.gain.gain,amp,tau);cue.amp=amp;
@@ -1885,7 +1923,7 @@ export class Audio {
       }
       if (lv.sky > 0 || this.loops.sky) {
         const S = this._loop('sky'), l = lv.sky;
-        st(S.out.gain, 0.9 * Math.pow(l, 1.3), 0.2); st(S.lp.frequency, 350 + 2800 * l, 0.2);
+        st(S.out.gain, (.754-(this.cue?.key==='freefall'?.187*this.musicLevel:0)) * Math.pow(l,1.3),l?.178:.096); st(S.lp.frequency, 350 + 2800 * l, 0.2);
         st(S.lfoG.gain, 0.25 * l, 0.3); st(S.lfo.frequency, 4 + 6 * l, 0.5);
       }
       if (lv.ship > 0 || this.loops.ship) st(this._loop('ship').out.gain, 0.8 * lv.ship, 0.3);

@@ -1,3 +1,4 @@
+import {relief,tacticalKey} from './relief.js';
 // Bpex 2D HUD rendered on a canvas overlay.
 import * as THREE from 'three';
 import {insignia} from './insignia.js';
@@ -52,6 +53,7 @@ export class HUD {
       r = l + (r - l) * 0.7; g = l + (g - l) * 0.7; b = l + (b - l) * 0.7;
       img.data[di] = Math.min(255, r * 1.05); img.data[di + 1] = Math.min(255, g * 1.02); img.data[di + 2] = Math.min(255, b); img.data[di + 3] = 255;
     }
+    relief(img.data,N,S);
     cx.putImageData(img, 0, 0);
     // grid overlay
     cx.strokeStyle = 'rgba(255,255,255,0.07)'; cx.lineWidth = 1;
@@ -341,6 +343,11 @@ export class HUD {
       const bw=this.measure(label,13*s)+32*s,bh=23*s;
       if(tags.some(t=>Math.abs(x-t.x)<124*s&&Math.abs(y-t.y)<31*s))y+=y<cy?32*s:-32*s;
       y=Math.max(78*s,Math.min(h-116*s,y));
+      if(G.radio?.until>G.t&&x<419*s&&Math.abs(h-285*s-y)<34*s)y=h-329*s;
+      if(visible&&!u.down&&d<3.9&&p.y<96*s&&middle.y<cy+58*s){
+        x=Math.max(74*s,Math.min(w-74*s,middle.x+(middle.x>cx?-1:1)*Math.min(147*s,279*s/d)));
+        y=Math.max(92*s,middle.y-52*s);
+      }
       tags.push({x,y});
       g.save();
       if(!u.down&&!talk)g.globalAlpha=edge?.92:P.ads>.62?.68:.9;
@@ -352,6 +359,11 @@ export class HUD {
         if(Math.hypot(p.x-cx,ty-cy)>30*s){
           g.fillStyle=col;g.beginPath();g.moveTo(p.x-5*s,ty);g.lineTo(p.x+5*s,ty);g.lineTo(p.x,ty+5*s);g.fill();
         }
+      }
+      if(visible&&d<3.9&&Math.abs(x-middle.x)>75*s){
+        g.beginPath();g.moveTo(x,y+3*s);
+        g.lineTo(middle.x+(x>middle.x?1:-1)*52*s,y+14*s);
+        g.strokeStyle=col+'c7';g.lineWidth=1.28*s;g.stroke();
       }
       const left=x-bw*.5;
       this.slant(left,y-bh*.5,bw,bh,u.down?'#450e12eb':'#081520c7',5*s);
@@ -558,7 +570,7 @@ export class HUD {
     }
   }
   drawPrompts(s) {
-    const P = G.player, cx = this.w / 2, y = this.h * (P.interact?.unit?.alive ? .464:.64);
+    const P = G.player, cx = this.w / 2, y = this.h * (P.interact?.unit?.alive?.464:P.interact?.kind==='hoist'?.746:.64);
     if (P.down) {
       const left = Math.max(0, P.downUntil - G.t);
       this.slant(cx - 170 * s, y - 22 * s, 340 * s, 44 * s, PANEL2, 10 * s);
@@ -841,6 +853,23 @@ export class HUD {
       if(!q.behind)this.text(v.name+(v.down?' · 倒地':''),q.x,q.y,14*s,v.down?RED:SQUAD_COLORS[G.my.indexOf(v)],'center',700);
     }
   }
+  liftMarks(s,k,x=0,z=0,angle=0,big=false){
+    const g=this.g;
+    g.save();
+    g.lineJoin='round';g.lineWidth=1.94*s;g.strokeStyle='#ffd779';g.fillStyle='#172331';
+    for(const l of G.MAP.lifts){
+      const dx=l.base.x-x,dz=l.base.z-z;
+      if(!big&&dx*dx+dz*dz>39*39)continue;
+      g.save();g.translate(dx*k,dz*k);g.rotate(-angle);
+      g.fillRect(-5.4*s,-6*s,10.8*s,12*s);
+      g.beginPath();
+      for(const h of [-1.28,2.89]){
+        g.moveTo(-3.16*s,h*s);g.lineTo(0,(h-2.39)*s);g.lineTo(3.16*s,h*s);
+      }
+      g.stroke();g.restore();
+    }
+    g.restore();
+  }
   drawMinimap(s) {
     const g=this.g,P=G.watch?.unit||G.player,R=G.ring;
     const size = 190 * s, x = 30 * s, y = 30 * s, cx = x + size / 2, cy = y + size / 2;
@@ -865,6 +894,7 @@ export class HUD {
       g.setLineDash([5, 4]); g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 1.5;
       g.beginPath(); g.arc((R.tx - px) * k, (R.tz - pz) * k, R.tr * k, 0, TAU); g.stroke(); g.setLineDash([]);
     }
+    if(!ship&&!P.air)this.liftMarks(s,k,px,pz,P.yaw);
     // drop path
     if (G.drop?.phase) { g.strokeStyle = 'rgba(120,220,255,0.8)'; g.setLineDash([6, 5]); g.lineWidth = 2; g.beginPath(); g.moveTo((0 - px) * k, (160 - pz) * k); g.lineTo((0 - px) * k, (-200 - pz) * k); g.stroke(); g.setLineDash([]); }
     // ping
@@ -1197,13 +1227,14 @@ export class HUD {
     this.text('[TAB] 关闭', x + w, iy + 110 * s, 12 * s, GREY, 'right');
   }
   drawBigMap(s) {
-    const g = this.g, P = G.player, R = G.ring;
+    const g = this.g, P = G.watch?.unit||G.player, R = G.ring;
     this.rect(0, 0, this.w, this.h, 'rgba(8,10,12,0.8)');
     const size = Math.min(this.w, this.h) * 0.8, x = this.w / 2 - size / 2, y = this.h / 2 - size / 2;
     const S = this.mapS || 360, k = size / S;
     if (this.mapImg) g.drawImage(this.mapImg, x, y, size, size);
     g.save(); g.beginPath(); g.rect(x, y, size, size); g.clip(); g.translate(x + size / 2, y + size / 2);
     this.ringPath(g, R.x * k, R.z * k, R.r * k, size);
+    this.liftMarks(s,k,0,0,0,true);
     if (R.tr !== undefined) { g.setLineDash([8, 6]); g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 2; g.beginPath(); g.arc(R.tx * k, R.tz * k, R.tr * k, 0, TAU); g.stroke(); g.setLineDash([]); }
     if (G.drop?.phase) { g.strokeStyle = 'rgba(120,220,255,0.9)'; g.setLineDash([10, 8]); g.lineWidth = 3; g.beginPath(); g.moveTo(0, 160 * k); g.lineTo(0, -200 * k); g.stroke(); g.setLineDash([]); }
     for(const pod of G.supplies)if(!pod.open){
@@ -1211,7 +1242,12 @@ export class HUD {
       this.text('空投',pod.x*k,pod.z*k+19*s,13*s,'#ffbd65','center',800);
     }
     // names
-    for (const n of G.MAP.names) this.text(n.name, n.x * k, n.z * k - 10, 12 * s, 'rgba(255,255,255,0.85)', 'center', 700);
+    for(const n of G.MAP.names){
+      const X=n.x*k,Z=n.z*k-(n.x||n.z?16:19)*s;
+      const sz=Math.min(13*s,7.04*k),w=this.measure(n.name,sz)+11*s;
+      this.rect(X-w/2,Z-9*s,w,18*s,'rgba(10,16,24,.73)');
+      this.text(n.name,X,Z,sz,WHITE,'center',700,false);
+    }
     // squad
     G.my.forEach((u, i) => { if (!u.alive) return; g.fillStyle = SQUAD_COLORS[i]; g.beginPath(); g.arc(u.x * k, u.z * k, u === P ? 6 : 4.5, 0, TAU); g.fill(); });
     if (G.ping && G.ping.until > G.t) { g.strokeStyle = '#ffc24a'; g.lineWidth = 2.5; g.beginPath(); g.arc(G.ping.x * k, G.ping.z * k, 8, 0, TAU); g.stroke(); }
@@ -1219,11 +1255,13 @@ export class HUD {
     // cursor
     const cu = G.ui.cursor;
     cu.x = Math.max(-size / 2, Math.min(size / 2, cu.x)); cu.y = Math.max(-size / 2, Math.min(size / 2, cu.y));
-    const mx = this.w / 2 + cu.x, my = this.h / 2 + cu.y;
+    const clip=Math.min(1,167*k/Math.max(.001,Math.hypot(cu.x,cu.y)));
+    const mx=this.w/2+cu.x*clip,my=this.h/2+cu.y*clip;
     g.strokeStyle = WHITE; g.lineWidth = 1.5; g.beginPath(); g.moveTo(mx - 10, my); g.lineTo(mx + 10, my); g.moveTo(mx, my - 10); g.lineTo(mx, my + 10); g.stroke();
     this.text('赤砂峡谷  RED SAND CANYON', x, y - 18 * s, 18 * s, WHITE, 'left', 800);
-    this.text('鼠标移动光标  ·  中键标记位置  ·  白色虚线为下个安全区  ·  [M] 关闭', x + size, y - 16 * s, 12 * s, GREY, 'right');
-    G.ui.mapCursorWorld = { x: cu.x / k, z: cu.y / k };
+    const point=G.ui.mapCursorWorld={x:cu.x*clip/k,z:cu.y*clip/k};
+    this.text(x>245*s?'M   /   战术地图':'[M] 关闭',x+size,y-16*s,14*s,'#ffd779','right',800);
+    tacticalKey(this,s,x,y,size,P,point);
   }
 }
 export function fmt(t) { t = Math.max(0, Math.ceil(t)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; }

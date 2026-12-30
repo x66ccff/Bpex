@@ -229,9 +229,11 @@ export function updateComms() {
   c.calls[l.key]=t;u.spokeAt=t;c.serial++;
   const side=(u.x-p.x)*Math.cos(p.yaw)-(u.z-p.z)*Math.sin(p.yaw);
   const hot=e.tag!=='thanks'&&(e.priority>=8||e.tag==='focus'||t-u.lastHit<1.42||t-p.lastHit<1.17);
-  const rate=(l.k>=50?.982:(u.legend===2?1.028:1.013)*(hot?1.058:1.004))*(.982+.036*Math.random());
-  const length=l.seconds/rate;
-  G.A?.speak(l.key,rate,Math.max(-.24,Math.min(.24,side/32)),length,false,hot);
+  // A squad member always uses the same receiver in the stereo field.
+  // Stress is performed in the take; playback never repitches the actor.
+  const length=l.seconds;
+  const ear=u===p?0:G.my.indexOf(u)===1?-.136:.136;
+  G.A?.speak(l.key,1,ear+Math.max(-.061,Math.min(.061,side/98)),length,false,hot);
   c.next=t+length+.26;
   c.last=t;
   G.radio={name:u.name,text:l.text,start:t,until:t+Math.max(1.74,length+.84),
@@ -259,8 +261,9 @@ export function pairCall(action,k){
   }
   const l=spoken.find(s=>s.id===u.legend&&s.k===k);
   if(!l)return;
-  const speed=(k>=50?.981:action.finish?k===32?1.055:1.062:1.086)*(.983+.029*Math.random()),duration=l.seconds/speed;
-  G.A?.speak(l.key,speed,u===G.player?-.04:.051,duration,false,!action.finish||k>=50);
+  const duration=l.seconds;
+  const ear=u.team?.05:u===G.player?0:G.my.indexOf(u)===1?-.136:.136;
+  G.A?.speak(l.key,1,ear,duration,false,!action.finish||k>=50);
   G.radio={name:u.name,text:l.text,speaker:u,action,start:t,voiceUntil:t+duration,
     until:t+duration+.52,color:u.team?'#ff836c':SQUAD_COLORS[G.my.indexOf(u)]};
   c.last=t;c.next=t+duration+.13;c.calls[l.key]=t;u.spokeAt=t;

@@ -12,11 +12,12 @@ import { damage, hitscan, predictGrenade, throwGrenade, alive, enemies, revive }
 import { clamp, lerp, damp } from '../core/math.js';
 
 const _v = new THREE.Vector3(), _d = new THREE.Vector3(), _o = new THREE.Vector3(), _n = new THREE.Vector2(), _q = new THREE.Quaternion();
+import {nearbyLift,hook,rideLift} from './hoist.js';
 const GRAV = 23;
 
 export function initPlayer(P) {
   Object.assign(P, {
-    isPlayer:true,gun:0,ordnance:false,beacons:0,deploy:null, ammo: [WEAPONS[0].cap, WEAPONS[1].cap], adsOn: false, ads: 0, fireT: 0, reload: -1, swap: 0,
+    isPlayer:true,ride:null,gun:0,ordnance:false,beacons:0,deploy:null, ammo: [WEAPONS[0].cap, WEAPONS[1].cap], adsOn: false, ads: 0, fireT: 0, reload: -1, swap: 0,
     kick: 0, punchCam: 0, recoilIdx: 0, lastFire: -9, slide: 0, slideCd: 0, dash: 0, ult: 0, boost: 0, items: { cells: 4, batteries: 2, syringes: 4, medkits: 2, phoenix: 1 }, medType: 0, frags: 2, grenade: false,
     heal: -1, healType: 0, inspect: -1, punch: -1, holster: false, semi: false, hurt: 0, shake: 0, land: 0, step: 0, crouchT: false,
     jumps: 0, padCd: 0, eye: 1.65, speed: 0, throwT: -1, throwPending:false, throwQueued: false, fireBuffer:0, jumpBuffer:0,
@@ -127,9 +128,13 @@ export function updatePlayer(dt) {
   }
   if (!P.alive) return;
 
-  // ---- input states ----
   const f = (down('KeyW') ? 1 : 0) - (down('KeyS') ? 1 : 0) - input.stick.y;
   const s = (down('KeyD') ? 1 : 0) - (down('KeyA') ? 1 : 0) + input.stick.x;
+  if(P.ride&&rideLift(P,dt,hit('Space')||hit('KeyE'),f,s)){
+    updateCamera(P,dt);
+    return;
+  }
+  // ---- input states ----
   let mx = s, mz = f; const ml = Math.hypot(mx, mz); if (ml > 1) { mx /= ml; mz /= ml; }
   if (settings.adsHold && P.adsHoldStart && !input.mouse.right) {P.adsOn=false;P.adsHoldStart=0;}
   const canAct = playing && !uiOpen && !P.down && !P.climb;
@@ -647,6 +652,18 @@ function updateInteract(P, dt, canAct) {
     const s=d+.4*Math.abs(P.pitch-Math.atan2(b.y+.42-P.y-P.eye,d))+7.4*(1-facing);
     if(s<score){score=s;best=b;}
   }
+  // Aimed cases take priority over the hoist. Never cover the ammo
+  // display with an idle interaction hint while the player is engaging.
+  const lift=!P.throwPending&&P.throwT<0&&!best&&nearbyLift(P);
+  if(lift){
+    if(canAct&&hit('KeyE')&&hook(P,lift)){cancelHeal(P);return}
+    if(!P.adsOn&&P.ads<.15&&G.t-P.lastShot>.36&&P.reload<0&&P.heal<0&&P.punch<0){
+      const x=lift.base.x-lift.nx*.45-P.x,z=lift.base.z-lift.nz*.45-P.z;
+      const f=forwardX*x+forwardZ*z,side=forwardX*z-forwardZ*x;
+      const bearing=f<-.29?'身后  ':Math.abs(side)>Math.max(.27,f*.76)?(side<0?'← 左侧  ':'右侧 →  '):'';
+      P.interact={kind:'hoist',text:'[E] '+bearing+(P.y>lift.top.y-1?'沿升降索下行':'乘升降索上屋顶')};
+    }
+  }
   if(canAct&&hit('KeyE')&&best){G.openLoot?.(best,false);return;}
   if(canAct&&auto){G.openLoot?.(auto,true);return;}
   if(best){
@@ -721,10 +738,10 @@ export function updateCamera(P, dt) {
   const phase=G.t*103;
   cam.position.set(P.x+sway*Math.cos(P.yaw)+Math.sin(phase)*sh*.4, P.y+P.eye+P.stepLift+bob-P.land*.12+Math.cos(phase*1.13)*sh*.44, P.z-sway*Math.sin(P.yaw));
   P.roll = damp(P.roll, -P.slide * 0.097 - clamp(P.lookDX/Math.max(.001,dt)*.004,-.042,.042) - P.strafe*.022*(1-P.ads), 10, dt);
-  cam.rotation.set(clamp(P.pitch + (P.punchCam*.008 + P.kick*.004)*(1-.5*P.ads),-1.54,1.54), P.yaw, P.roll+Math.sin(phase*.84)*sh*.11);
+  cam.rotation.set(clamp(P.pitch + (P.punchCam*.008 + P.kick*.004)*(1-.5*P.ads),-1.54,1.54), P.yaw, P.roll+Math.sin(phase*.84)*sh*.11+(P.ride?.w||0)*.052);
   const base = settings.fov || 74;
   const adsFov = base*(P.gun===0?.7:P.ordnance?.54:.86);
-  const target = lerp(base, adsFov, P.ads) + 30 * P.boost + 7 * (P.slide > 0 ? 1 : 0) + clamp((P.speed - 6.6) * 1.2, 0, 5) + (G.buffs.speedUntil > G.t ? 4 : 0);
+  const target = lerp(base, adsFov, P.ads)+6.14*(P.ride?.w||0) + 30 * P.boost + 7 * (P.slide > 0 ? 1 : 0) + clamp((P.speed - 6.6) * 1.2, 0, 5) + (G.buffs.speedUntil > G.t ? 4 : 0);
   P.fovK = damp(P.fovK || base, target, 12, dt);
   cam.fov = P.fovK;
   cam.updateProjectionMatrix();

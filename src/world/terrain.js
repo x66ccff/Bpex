@@ -1,3 +1,4 @@
+import {gradeCore} from './grading.js';
 import {paving} from './paving.js';
 // Heightfield terrain: dunes + flattened plateaus + canyon rise, splat-shaded (sand / road / rock).
 import * as THREE from 'three';
@@ -104,6 +105,9 @@ export function buildTerrain(M, size=640, seg=408) {
     pos.setXYZ(j*(seg+1)+i,x,y,z);
     if(i>=crop && j>=crop && i<=seg-crop && j<=seg-crop)elevations[(j-crop)*COUNT+i-crop]=y;
   }
+  gradeCore(elevations,COUNT,HALF,flats);
+  for(let j=0;j<COUNT;j++)for(let i=0;i<COUNT;i++)
+    pos.setY((j+crop)*(seg+1)+i+crop,elevations[j*COUNT+i]);
   // Use normals of the triangles actually drawn. Additional high frequency relief is in the splat.
   geo.computeVertexNormals();
   geo.deleteAttribute('uv');
@@ -187,7 +191,8 @@ export function buildTerrain(M, size=640, seg=408) {
           float endRoad=1.-smoothstep(117.,139.,radius+erode*6.);
           float extent=(1.-smoothstep(3.77,4.13,edge))*endRoad;
           vec2 yardUv=p*uAOScale+.5;
-          float yard=texture2D(tYard,yardUv).r;
+          vec3 apron=texture2D(tYard,yardUv).rgb;
+          float yard=apron.r;
           float yardMask=smoothstep(.21,.69,yard+(erode-.52)*.25);
           vec2 pavUV=p*.216;
           vec3 ch=texture2D(tPave,pavUV).rgb;
@@ -222,14 +227,18 @@ export function buildTerrain(M, size=640, seg=408) {
           pave*=1.-min(.53,smear);
           vec3 concrete=vec3(.247,.227,.193)*(.56+.7*oil+.49*grit);
           vec2 lines=abs(fract(p*.228)-.5);
-          float seam=smoothstep(.489,.5,max(lines.x,lines.y))*(1.-smoothstep(10.,32.,dist));
+          float seam=smoothstep(.486,.499,max(lines.x,lines.y))*(1.-smoothstep(10.,32.,dist));
           concrete*=1.-seam*.52;
           float paved=max(extent,yardMask*.91);
           vec3 path=mix(concrete,pave,extent);
           path*=1.-.52*min(1.,breaks);
           path=mix(path,path*vec3(.24,.28,.36),tar*.74);
           path*=1.-.21*smoothstep(.24,.62,breaks+tar);
-          float mixRoad=paved*(1.-dust*.81);
+          float yardWet=yardMask*(1.-extent);
+          float seal=clamp(.96+.48*grit-.57*breaks-.29*tar+.42*(erode-.44),.12,1.)*yardWet;
+          path=mix(path,vec3(.966,.457,.043),apron.g*seal);
+          path=mix(path,vec3(.846,.847,.776),apron.b*seal);
+          float mixRoad=paved*(1.-dust*(.81-.51*yardWet));
           sa=mix(sa,path*(1.+grit*.7*gravelNear),mixRoad);
           sn=normalize(mix(sn,vec3(rough*.66+splits*.29*gravelNear,1.),mixRoad));
           so.g=mix(so.g,.749-.084*tracks-.188*tar-.057*tread+.136*grit,mixRoad);
@@ -239,7 +248,7 @@ export function buildTerrain(M, size=640, seg=408) {
           so.r*=1.-.19*tracks*extent;
           // rock on slopes (triplanar) with strata by height
           float slope = 1. - gn.y;
-          float rk = smoothstep(.115,.286,slope+(m2-.5)*.17+(m3-.51)*.073);
+          float rk = smoothstep(.115,.286,slope+(m2-.5)*.17+(m3-.51)*.073)*(1.-.95*yardMask);
           vec3 ra = vec3(0.), ro = vec3(0.), rn = vec3(0., 1., 0.);
           if (rk > .001) {
             vec3 tw = pow(abs(gn), vec3(4.)); tw /= dot(tw, vec3(1.));
@@ -309,8 +318,43 @@ export function bakeTerrainAO(mesh, boxes, spots) {
     g.fillStyle='#000';g.fillRect(0,0,N,N);
     g.translate(N/2,N/2);g.scale(N/S,N/S);
     for(const {x,z,w,d} of yards){
-      g.fillStyle='#e4e4e4';g.fillRect(x-w/2,z-d/2,w,d);
-      g.strokeStyle='#8d8d8d';g.lineWidth=.54;g.strokeRect(x-w/2,z-d/2,w,d);
+      g.fillStyle='#e40000';g.fillRect(x-w/2,z-d/2,w,d);
+      g.strokeStyle='#8d0000';g.lineWidth=.54;g.strokeRect(x-w/2,z-d/2,w,d);
+    }
+    // Spare channels carry worn ochre and white markings. Drawing into
+    // this surface keeps every stripe on the slope without decal shimmer.
+    const ochre='#ffff00',ivory='#ff00ff';
+    for(const sx of [-1,1])for(const sz of [-1,1]){
+      g.save();
+      g.scale(sx,sz);
+      g.fillStyle=ochre;
+      for(const x of [24.89,31.11]){
+        g.fillRect(x,11.2,.211,7.03);
+        g.fillRect(x,29.67,.211,8.82);
+      }
+      for(const z of [5.66,10.3]){
+        g.fillRect(31,z,9.38,.178);
+        g.fillRect(51,z,4.45,.178);
+      }
+      for(const x of [18.65,37.34]){
+        g.fillRect(x,18.3,.177,12.07);
+        g.fillRect(x<20?x:x-1.85,30.24,2,.177);
+      }
+      for(const z of [17.81,30.06]){
+        g.fillStyle=ivory;
+        g.fillRect(25.05,z,5.93,.225);
+        g.fillStyle=ochre;
+        for(let i=0;i<9;i++){
+          g.save();g.translate(25.41+.648*i,z<20?z-.91:z+.52);
+          g.transform(1,0,.46,1,0,0);g.fillRect(0,0,.295,.602);g.restore();
+        }
+      }
+      g.fillStyle=ivory;
+      for(const z of [33.5,34.58]){
+        g.beginPath();g.moveTo(26.9,z+.06);g.lineTo(28,z-.68);g.lineTo(29.1,z+.06);
+        g.lineTo(29.1,z+.518);g.lineTo(28,z-.189);g.lineTo(26.9,z+.518);g.fill();
+      }
+      g.restore();
     }
   },false);
   yardsTex.flipY=false;

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import {G,toast} from './state.js';
 import {down} from '../core/input.js';
-import {lineOfSight,moveUnit,freeAt,ground} from '../world/collision.js';
+import {lineOfSight,moveUnit,freeAt,floorAt} from '../world/collision.js';
 import {clamp,angDiff,lerp} from '../core/math.js';
 import {pairCall,interruptCall} from './comms.js';
 import {posePair,pairedCamera,resetPairCamera} from './choreography.js';
@@ -53,7 +53,7 @@ export function beginPair(a,b,finish=false) {
       for(const sign of [ally.ai.strafe,-ally.ai.strafe]){
         const dx=sign*Math.cos(r.dir),dz=-sign*Math.sin(r.dir);
         const x=ally.x+dx,z=ally.z+dz;
-        if(freeAt(x,z,.44,ally.y)&&ground(x,z)>ally.y-.56&&
+        if(freeAt(x,z,.44,ally.y)&&Math.abs(floorAt(x,z,ally.y)-ally.y)<.37&&
           lineOfSight(ally.x,ally.y+.45,ally.z,x,ally.y+.45,z)){
           r.aside={dx,dz};break;
         }

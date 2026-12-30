@@ -159,6 +159,12 @@ export function moveUnit(u, dt, r = 0.4, boundR = 176) {
         }
       }
     }
+    // Carry the current supporting tread into the next horizontal substep.
+    // A single frame can cross two risers while sprinting on a slow device.
+    if(s+1<n&&u.ground&&u.vy<=0){
+      const f=floorAt(u.x,u.z,u.y,r*.95);
+      if(Math.abs(f-u.y)<=STEP)u.y=f;
+    }
   }
   const d = Math.hypot(u.x, u.z);
   if (d > boundR) { u.x *= boundR / d; u.z *= boundR / d; }

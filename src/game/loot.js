@@ -29,6 +29,7 @@ function fitCache(origin) {
     const n=stride?12:1;
     for(let j=0;j<n;j++){
       const a=j*2*Math.PI/n,x=ox+Math.sin(a)*stride,z=oz+Math.cos(a)*stride;
+      if(G.MAP.lifts?.some(r=>[r.base,r.top].some(p=>Math.abs(oy-p.y)<1&&Math.hypot(p.x-x,p.z-z)<1.52)))continue;
       const y=floorAt(x,z,oy,.05);
       if(Math.abs(y-oy)>(origin.indoor?.23:.42))continue;
       for(const angle of [turn,turn+1]){

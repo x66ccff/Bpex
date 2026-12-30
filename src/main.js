@@ -79,6 +79,7 @@ function startMatch() {
   G.E.inLobby=false;
   G.A.init();
   G.A.reset();
+  G.A.board();
   setMode('loading');
   ui.setProgress(0.4, '正在集结 20 支小队 · 准备登机...');
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -247,9 +248,9 @@ function updateAudio(dt) {
   const A = G.A, P = G.player;
   if (!A) return;
   const dive=(G.mode==='play'||G.mode==='paused')&&G.drop?.phase==='dive';
-  const key=G.mode==='menu'?'sundown':G.mode==='victory'?'crown':dive?'freefall':null;
-  A.soundtrack(key,settings.music,G.mode==='paused'?.12:G.mode==='menu'&&ui.isDialogOpen()?.43:
-    dive&&(G.drop?.ready||G.radio?.voiceUntil>G.t)?.37:1);
+  const key=(G.mode==='menu'||G.mode==='loading')?'sundown':G.mode==='victory'?'crown':dive?'freefall':null;
+  A.soundtrack(key,settings.music,G.mode==='loading'?.54:G.mode==='paused'?.12:G.mode==='menu'&&ui.isDialogOpen()?.43:
+    dive&&(G.drop?.ready||G.radio?.voiceUntil>G.t)?.41:1);
   if (G.mode === 'play' && P) {
     const ear=G.E.camera;A.setListener(ear.position.x,ear.position.y,ear.position.z,ear.rotation.y);
     if (!P.air && G.t >= (P.probeAt || 0)) {
@@ -337,8 +338,8 @@ async function boot() {
 
   ui.setProgress(0.7, '烘焙导航网格与战术地图...');
   await new Promise((r) => setTimeout(r, 16));
-  buildNav();
   buildLoot(G.MAP.loot);
+  buildNav();
   G.HUD.captureMap(E);
 
   ui.setProgress(0.84, '装配第一人称武器与传奇角色骨骼...');
@@ -459,7 +460,7 @@ async function boot() {
         const ev = G.VM.update(dt, {
           gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
-          strafe:P.strafe, nearWall:P.nearWall, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
+          strafe:P.strafe, nearWall:P.nearWall, cable:P.ride, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
           lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick,
           mode: P.semi ? 'semi' : 'auto',
           reload: P.reload >= 0 ? 1 - P.reload / P.reloadTotal : -1,

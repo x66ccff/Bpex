@@ -236,14 +236,17 @@ export function pairedCamera(r,dt){
   const nod=f&&t>5.047?Math.exp(-12*(t-5.047))*Math.sin((t-5.047)*57):0;
   const avg=.5*(a.y+b.y);
   center.set((a.x+b.x)*.5,avg+1.028-.142*k+.156*rise+.283*charge-.213*release,(a.z+b.z)*.5);
+  // Check a low ray as well as the chest. A parapet can be invisible to
+  // a single chest probe but cover an entire handshake at the bottom of frame.
   if(r.side==null){
+    const foot=left.copy(center);foot.y=avg+.24;
     let best=-1;
     for(const q of [1,-1]){
       let score=0;
       for(const phase of [-.46,0,.52]){
         const v=r.dir+q*(1.55+phase);
         ray.set(Math.sin(v),.163,Math.cos(v)).normalize();
-        score+=raycast(center,ray,3.14);
+        score+=raycast(center,ray,3.14)+1.38*raycast(foot,ray,2.93);
       }
       if(score>best){r.side=q;best=score}
     }
@@ -252,7 +255,12 @@ export function pairedCamera(r,dt){
   const side=r.side,ang=r.dir+side*(1.08+.659*k+.405*charge-.635*snap-.211*release-.419*rise);
   let len=(f?2.335:2.217)-.327*k-.391*charge+.567*release+.234*rise+.45*(1-smooth(t,0,.75))+.091*nod;
   const h=.421-(f?.556:.414)*k+.244*charge+.365*rise+.363*release;
-  const boom=ray.set(Math.sin(ang),h,Math.cos(ang)).normalize();
+  const foot=left.copy(center);foot.y=avg+.21;
+  const dir=ray.set(Math.sin(ang),.048,Math.cos(ang)).normalize();
+  const edge=raycast(foot,dir,len+.65);
+  const target=clamp(1.13/Math.max(.56,edge)-.084,0,1.34)*(1-smooth(edge,len+.04,len+.63));
+  r.over=target+((r.over??target)-target)*Math.exp(-dt*(target>r.over?17:3.1));
+  const boom=ray.set(Math.sin(ang),Math.max(h,r.over),Math.cos(ang)).normalize();
   let max=raycast(center,boom,len+.19)-.166;
   if(max<1.65){
     // Score both oblique angles before trying a high shoulder in corners.

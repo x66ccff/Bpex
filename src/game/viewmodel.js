@@ -212,6 +212,8 @@ export class ViewModel {
     // free sockets in camera space
     this.fist = sock(this.root, [-0.05, -0.1, -0.42], [0, 0, 0], [0, 0, 0], POSE.fist);
     this.projector=new Emitter(this.root);
+    this.trolley=this.buildBrake();
+    this.root.add(this.trolley);
     this.castL=sock(this.root,[-.161,-.12,-.38],[0,0,0],[0,0,0],POSE.relax);
     this.lowL = sock(this.root, [-0.22, -0.55, -0.25], { f: [0.2, 0.3, -1], p: [0.5, -0.8, 0] }, [0, 0, 0], POSE.relax);
     this.lowR = sock(this.root, [0.25, -0.55, -0.25], { f: [-0.2, 0.3, -1], p: [-0.5, -0.8, 0] }, [0, 0, 0], POSE.relax);
@@ -263,6 +265,37 @@ export class ViewModel {
   }
 
   // -------------------------------------------------------------- AR-30 "疾隼"
+  buildBrake(){
+    // Spring-loaded rollers and the insulated grip of a removable ascender.
+    const m=this.mat,B=new GeoBuilder(this.E.M),iron=0x232931,gold=0xd78722;
+    B.box(.114,.173,.102,0,0,0,iron,m.gun,{bevel:.014});
+    B.box(.093,.129,.034,0,-.005,.052,0x515b65,m.paint,{bevel:.006});
+    for(const s of [-1,1]){
+      B.box(.138,.037,.116,0,s*.071,0,gold,m.paint,{bevel:.006});
+      B.box(.116,.009,.041,-.104,.064*s,.019,iron,m.gun,{bevel:.003});
+      B.box(.045,.038,.056,-.142,s*.067,.021,gold,m.paint,{bevel:.007});
+      B.cyl(.059,.059,.018,0,s*.085,0,iron,m.gun,{seg:18});
+      cz(B,.011,.011,.009,.027,.038*s,-.073,0x1f242b,m.gun,8);
+      cz(B,.006,.006,.01,.027,.038*s,-.074,0x8d9695,m.gun,6);
+      for(let i=0;i<4;i++)B.box(.012,.019,.006,-.045+i*.028,.071*s,.058,iron,m.poly,{rz:.41});
+    }
+    B.cyl(.019,.019,.123,-.144,0,.021,0x181b1e,m.rubber,{seg:14});
+    for(let i=-4;i<=4;i++)B.cyl(.021,.021,.003,-.144,i*.012,.021,0x353535,m.poly,{seg:14});
+    for(let j=0;j<4;j++)B.box(.026,.005,.004,-.016,-.03+.014*j,.069,0,m.warmHot);
+    B.box(.045,.027,.005,-.016,.034,.07,0x21282b,m.gun);
+    for(let i=0;i<5;i++)B.box(.0027,.018,.004,-.03+i*.007,.034,.072,0x8b9299,m.gun);
+    for(const i of [-1,1]){
+      cz(B,.005,.005,.008,-.042,.042*i,-.073,0x161819,m.rubber,9);
+      B.box(.007,.033,.008,.039,.006*i,.069,0xcb8e47,m.gun);
+      B.box(.056,.004,.012,-.005,.048*i,.073,0x27292b,m.gun);
+    }
+    const root=B.build({name:'brake'});
+    root.visible=false;root.scale.setScalar(.675);
+    root.left=sock(root,[-.144,0,.02],{f:[.324,-.1,-1],p:[.988,.096,.29]},[0,-.034,-.083],POSE.jog);
+    root.hold=V3();
+    return root;
+  }
+
   buildAR() {
     const m = this.mat, C = COL, B = new GeoBuilder(this.E.M);
     const G = { id: 0, root: new THREE.Group() };
@@ -946,6 +979,11 @@ export class ViewModel {
     const wall=(s.nearWall||0)*k*(reload<0&&insp<0&&punch<0?1:.18)*(1-.63*st.spr);
     R.x-=.28*wall;R.y+=.29*wall;R.z-=.37*wall;
     P.x+=.029*wall;P.y-=.017*wall;P.z+=.046*wall;
+    if(s.cable){
+      const m=s.cable.w;
+      P.y-=.093*m; P.x+=.034*m; P.z+=.049*m;
+      R.x-=.68*m;R.y-=.093*m;R.z-=.445*m;
+    }
     const vault=s.mantle||0;
     R.x-=vault*.55; R.z+=vault*.28; P.y-=vault*.116;
     // SG lever cycle after a shot
@@ -1287,6 +1325,25 @@ export class ViewModel {
       for(const item of lList)item[1]*=1-wave;
       lList.push([o,wave*(1-flex),id?POSE.hold:POSE.relax],[o,wave*flex,id===0?POSE.jog:id===1?POSE.signal:POSE.open]);
     }else st.show=0;
+    const brake=this.trolley;
+    brake.visible=false;
+    if(s.cable?.grab>.001){
+      // Project the *world cable* into the separate weapon camera. Looking
+      // away lets the working hand leave the screen without dragging the wire.
+      const a=s.cable,l=a.l;
+      const q=brake.hold.set(l.base.x-l.nx*.45,a.holdY,l.base.z-l.nz*.45).project(this.E.camera);
+      const v=a.grab*(1-ss(.69,1.13,Math.abs(q.x)))*(1-ss(.68,1.16,Math.abs(q.y)));
+      if(v>.008&&q.z<1&&q.z>-.97){
+        const proj=this.E.vmCamera.projectionMatrix.elements;
+        brake.visible=true;
+        brake.position.set(.364*q.x/proj[0]-.315*(1-v),.364*q.y/proj[5]-.26*(1-v),-.364+.046*(1-v));
+        brake.rotation.set(-.129,.074+.314*(1-v),-.033+.008*Math.sin(T*28)-.574*(1-v));
+        brake.updateMatrixWorld(true);
+        const grip=ss(.005,.305,v);
+        for(const item of lList)item[1]*=1-grip;
+        lList.push([brake.left,grip,POSE.jog]);
+      }
+    }
     const elbowR = this._v.set(lerp(0.3, 0.18, ads), lerp(-0.45, -0.4, ads), lerp(0.05, 0.12, ads));
     this.solveHand(this.hands[0], rList, elbowR, 0);
     const elbowL = this._v.set(lerp(-0.24, -0.15, ads), lerp(-0.52, -0.46, ads), lerp(-0.14, -0.04, ads));

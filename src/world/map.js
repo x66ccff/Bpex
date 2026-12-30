@@ -1,3 +1,4 @@
+import {buildLifts,lifts} from './access.js';
 import {relayDeck} from './apron.js';
 import {lift,cooling} from './yard.js';
 // Red Sand Canyon (赤砂峡谷) layout: plans flattening, builds terrain, structures, nature and
@@ -77,7 +78,9 @@ export function buildMap(E, onProgress = () => {}) {
     W.district=n-1;
     const accent = [0xd54b29,0xd99921,0x168cb2,0x12846e][n-1];
     const wall = [S.PAL.offwhite, 0xd6d0c2, 0xc9ccc6, 0xdcd4c4][n - 1];
-    hardstand(e*28,t*24,19,16);
+    hardstand(e*28,t*24,19.8,17);
+    hardstand(e*28,t*30,7.5,17.8);
+    hardstand(e*27,t*14,11,10);
     hardstand(e*40,t*9,24,14);
     hardstand(e*12,t*48,17,16);
     if(n%2===0) hardstand(e*23,t*40,29,8);
@@ -96,6 +99,8 @@ export function buildMap(E, onProgress = () => {}) {
       let [x,z,h,s]=QUAD_CRATES[j];
       if(j===3)[x,z]=[[6.09,20.01],[6.58,21.07],[6.58,23.03],[6.51,23.58]][n-1];
       if(j===4)[x,z]=[[8.21,23.2],[8.21,24.13],[7.1,19.95],[7.6,20.52]][n-1];
+      if(j===6){x=34.64;z=12.18}
+      if(j===7){x=35.76;z=14.06}
       if(j===5)z+=[-2.57,2.68,.92,-1.28][n-1];
       S.crate(W,x*e,z*t,heightAt(x*e,z*t),h,s);
     }
@@ -275,6 +280,8 @@ export function buildMap(E, onProgress = () => {}) {
     stone.receiveShadow=true;
     scene.add(stone);
     groves(spots);
+    for(const key of ['grass','shrubs'])
+      spots[key]=spots[key].filter(v=>!MAP.pads.some(p=>(p.x-v.x)**2+(p.z-v.z)**2<9.61));
     bakeTerrainAO(terrain, boxes, spots);
     const veg = buildVegetation(E, spots);
     scene.add(veg);
@@ -283,6 +290,7 @@ export function buildMap(E, onProgress = () => {}) {
     scene.add(motes);
     MAP.windMats.push({ userData: { wind: motes.userData.wind } });
   }
+  buildLifts(newW(),MAP.pads);MAP.lifts=lifts;
   // ---- finalize ----
   for (const W of clusters) {
     const g = W.B.build();

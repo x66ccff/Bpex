@@ -132,13 +132,14 @@ export function knock(t, attacker) {
     t.ai.brain=0;
     t.height=1.05;
   }
-  t.reviver=null;t.down = true; t.hp = 100; t.shield = 0; t.downUntil = G.t + 30; t.recover = 0; t.knockedBy = attacker;
+  if(t.ride){G.A?.hoist(t,2);t.vy=Math.min(t.vy,1.5)}
+  t.ride=t.reviver=null;t.down = true; t.hp = 100; t.shield = 0; t.downUntil = G.t + 30; t.recover = 0; t.knockedBy = attacker;
   if (attacker && attacker !== t) attacker.knocks = (attacker.knocks || 0) + 1;
   const P = G.player;
   killfeed(attacker ? attacker.name : '信号圈', t.name, attacker === P, 'knock', attacker ? unitColor(attacker) : '#ff8a3c', unitColor(t));
   if (t === P) {
     P.ads = 0; P.adsOn = false; P.reload = -1; P.heal = -1; P.inspect = -1;
-    G.A?.knock();
+    G.toast=null;G.A?.knock();
     banner('你已被击倒', '等待队友救援 · 可缓慢爬行', 3, '#e8452a');
   }
   downCall(t,attacker);
@@ -152,7 +153,8 @@ function retire(t,killer) {
   if(t.action)cancelPair(t);
   t.reviver=null;t.recover=0;t.hp=t.shield=0;
   if(t.ai)t.ai.reviving=null;
-  t.alive = false; t.down = false; t.eliminated = true; t.deathT = G.t;
+  if(t.ride)G.A?.hoist(t,2);
+  t.ride=null;t.alive = false; t.down = false; t.eliminated = true; t.deathT = G.t;
   if(killer&&killer!==t&&killer.team!==t.team){
     killer.kills++;
     killer.scored=++G.scoreOrder;
