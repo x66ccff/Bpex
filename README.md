@@ -1,76 +1,107 @@
-# Bpex
+<h1 align="center">
+  <img src="./docs/images/bpex.svg" width="40" alt="">
+  BPEX · 边境突围
+</h1>
 
-**约 945 KB，单个 HTML 文件，完全离线运行的 3D 战术竞技（大逃杀）射击游戏。**
+<p align="center">
+  <strong>一个 HTML 文件，60 人空降赤砂峡谷。</strong><br>
+  单人离线战术射击 · 你与两名 AI 队友并肩作战，迎战 19 支 AI 小队
+</p>
 
-**[在线试玩（GitHub Pages）](https://x66ccff.github.io/Bpex/)** · [下载单文件 index.html](https://github.com/x66ccff/Bpex/raw/refs/heads/main/index.html)
+<p align="center">
+  <a href="https://x66ccff.github.io/Bpex/"><strong>▶ 在线试玩</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/x66ccff/Bpex/raw/refs/heads/main/index.html"><strong>↓ 下载离线版</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#操作速查">操作速查</a>
+  &nbsp;·&nbsp;
+  <a href="#本地开发">本地开发</a>
+</p>
 
-无需安装客户端、无需联网下载任何模型、贴图或音频文件——打开 [index.html](./index.html) 即可在支持 WebGL 2 的现代浏览器中直接进入 20 支小队、60 人同屏空降的「赤砂峡谷」。
+[![夜枭在中央中继站前启动声呐，蓝色扫描波穿过货场](./docs/images/sonar.jpg)](https://x66ccff.github.io/Bpex/)
 
----
+**离线版只有一个 [`index.html`](./index.html) 文件，大小为 758,586 字节。** 下载后双击，用支持 WebGL 2 和 `DecompressionStream` 的浏览器打开即可。模型、材质和声音都在文件里，断网也能打完整局。
 
-## 核心特色
+## 第一次空降
 
-- **单文件、1 MB 以内、零外部依赖**：Three.js 渲染引擎、GPU 程序化 PBR 贴图生成器、HDR 后处理管线、第一人称枪械/角色骨骼建模、60 人 AI 寻路与战斗逻辑、Web Audio 分层合成音效全部打包在单一 `index.html` 中。
-- **Bpex 战术大逃杀玩法**：
-  - **20 支三人小队（60 人）**：你与 2 名 AI 队友搭乘军用 VTOL 空投运输机跳伞入场，支持编队滑翔、跳伞指挥官标点、倒地爬行与按住 `E` 救援。
-  - **3 名传奇英雄**：
-    - **岚锋（突击）**：`Q` 矢量突进 / `Z` 极速领域（全队提速 + 缩短突进冷却）
-    - **夜枭（侦察）**：`Q` 声呐探测（55m 透视） / `Z` 天眼追踪（全图追踪）
-    - **白鹭（支援）**：`Q` 修复脉冲（范围回盾） / `Z` 生命链接（瞬间扶起倒地队友 + 全队持续恢复）
-  - **双武器 + 完整第一人称动作**：AR-30「疾隼」突击步枪（全息瞄具 + 实时数字弹药屏）与 SG-08「碎岩」能量霰弹枪，配备抛壳、分阶段换弹、检视、挥拳、破片手雷抛物线预瞄。
-  - **统一 `[4]` 智能治疗五件套**：小电 / 大电 / 小血 / 大血 / 凤凰治疗包独立计数，单击 `[4]` 自动根据当前缺盾/缺血量择优使用，长按 `[4]` 呼出五向轮盘，并配有第一人称护盾电池充能、注射器推液、凤凰核心展开动画与打光。
-  - **靠近自动拾取与战术系统**：靠近蓝色补给箱或死亡之箱自动开箱拾取；支持中键标点与四向小队指令轮盘、动态缩圈与能量毒墙、弹射板跃上屋顶。
+在大厅选好英雄和难度，点击「开始对局」。你是跳伞指挥官，先按 `M` 打开地图，用鼠标中键标出落点。再按一次 `M` 关掉地图，按 `E` 带队出舱。
 
----
+<table>
+  <tr>
+    <td width="50%"><img src="./docs/images/skydive.jpg" alt="三人小队编队滑翔，俯瞰峡谷里的风机、建筑群和公路"></td>
+    <td width="50%"><img src="./docs/images/frag.jpg" alt="队友在货柜之间展开，玩家预瞄破片手雷的落点"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>空中选路线</strong><br>用 WASD 调整航向，压低视角加速。两名队友会跟随你滑翔，接近地面时自动减速。</td>
+    <td valign="top"><strong>落地抢掩体</strong><br>靠近补给箱自动拾取。遇到躲在箱后的敌人，按 G 拿出手雷，白圈标出反弹点，红圈标出预计起爆位置。</td>
+  </tr>
+</table>
 
-## 程序化渲染与音效技术
+开阔地用 **AR-30「疾隼」** 点射，进屋前换 **SG-08「碎岩」**。想快速穿过街道，按住 `Shift` 疾跑，接 `Ctrl` 滑铲，再按 `Space` 起跳保留惯性。留意左上角的缩圈倒计时，提前给队友标出下一处掩体。
 
-| 模块 | 实现方式 |
+## 选择英雄
+
+<table>
+  <tr>
+    <td width="33%"><img src="./docs/images/gale.jpg" alt="岚锋，橙红色突击装甲和封闭式头盔"></td>
+    <td width="33%"><img src="./docs/images/nightjar.jpg" alt="夜枭，蓝色兜帽和多目侦察镜"></td>
+    <td width="33%"><img src="./docs/images/egret.jpg" alt="白鹭，绿白色医疗护甲和护目镜"></td>
+  </tr>
+  <tr>
+    <th>岚锋 · 突击</th>
+    <th>夜枭 · 侦察</th>
+    <th>白鹭 · 支援</th>
+  </tr>
+  <tr>
+    <td valign="top"><kbd>Q</kbd> <strong>矢量突进</strong><br>沿移动方向冲刺约 6 米，能侧移出火线，也能贴近敌人。</td>
+    <td valign="top"><kbd>Q</kbd> <strong>声呐探测</strong><br>标记 55 米内的敌人，持续 5 秒。进楼前先扫一遍。</td>
+    <td valign="top"><kbd>Q</kbd> <strong>修复脉冲</strong><br>为自己和 22 米内的队友各恢复最多 45 点护盾。</td>
+  </tr>
+  <tr>
+    <td valign="top"><kbd>Z</kbd> <strong>极速领域</strong><br>全队提速 12 秒，期间突进冷却缩短至 2 秒。</td>
+    <td valign="top"><kbd>Z</kbd> <strong>天眼追踪</strong><br>追踪全图敌人 16 秒，便于判断下一次转移的方向。</td>
+    <td valign="top"><kbd>Z</kbd> <strong>生命链接</strong><br>立即扶起倒地队友，全队持续恢复生命和护盾 10 秒。</td>
+  </tr>
+</table>
+
+## 操作速查
+
+| 用途 | 按键 |
 | --- | --- |
-| **PBR 材质系统** | 启动时由 GPU 着色器实时生成 9 套无缝 Albedo / Normal / ORM 贴图，结合物体空间三平面映射（Triplanar）消除接缝 |
-| **HDR 后处理管线** | 半浮点 HDR 渲染、半分辨率 12 采样 SSAO + 深度双边模糊、双滤波 Bloom、水平变形镜头眩光（Anamorphic Streak）、太阳眩光、ACES/AgX 混合色调映射、FXAA + 锐化 + 胶片颗粒 |
-| **动态大气与自然** | 程序化 HDR 天空穹顶 + PMREM 环境反射、深度反推世界坐标的**动态流动云影**、相机跟随循环体积**逆光风沙微粒**、高度雾与太阳散射 |
-| **角色与武器** | 代码构建倒角几何体并合批为 `SkinnedMesh` 骨骼角色（60 人共享几何体），第一人称战术护臂与武器独立场景渲染 |
-| **程序化音频** | Web Audio 多总线混音、峡谷回声卷积混响、音速延迟远距枪声、离线预渲染多层枪声/换弹/碎甲/击杀提示音与环境风声 |
+| 移动 | `W A S D` 移动或滑翔转向，`Shift` 疾跑，`3` 收起武器后移速提高 16% |
+| 身法 | `C` 切换蹲伏，按住左 `Ctrl` 蹲伏，疾跑中蹲下触发滑铲。按 `Space` 跳跃，空中再按一次二段跳。向前跳起时按住 `Space` 攀越矮墙 |
+| 射击 | 左键开火，右键或 `F` 切换开镜。设置里可改为按住右键瞄准 |
+| 武器 | `1` 步枪，`2` 霰弹枪，滚轮切枪，`B` 切换步枪单发或全自动，`R` 换弹，`N` 检视 |
+| 进攻 | `V` 挥拳，`G` 取出或收回手雷，左键投掷 |
+| 技能 | `Q` 战术技能，`Z` 绝招 |
+| 救援 | 轻按 `4` 自动选药，长按从小电、大电、小血、大血和凤凰治疗包中选择。靠近倒地队友后长按 `E` 救援 |
+| 指令 | 中键标点，双击报敌，长按选择前往、集火、跟随或固守 |
+| 界面 | `E` 跳伞或开箱，`M` 战术地图，`Tab` 背包，`Esc` 暂停 |
 
----
+## 单文件是怎么做的
 
-## 操作说明
-
-| 按键 | 功能 |
+| 模块 | 实现 |
 | --- | --- |
-| `W A S D` | 移动 / 跳伞滑翔转向 |
-| `Shift` | 疾跑 |
-| `Space` | 跳跃 / 空中二段跳 |
-| `C` / `Left Ctrl` | 蹲伏 / 疾跑中触发滑铲 |
-| `鼠标左键` | 开火 / 投掷手雷 |
-| `鼠标右键` / `F` | 开镜瞄准（默认单击切换，避免 Edge 右键手势冲突；可在设置切为按住开镜） |
-| `1` / `2` / `滚轮` | 切换主副武器（`3` 收起武器 +16% 移速，`B` 切换 AR 单发/全自动） |
-| `R` / `G` / `V` / `N` | 装填 / 破片手雷 / 近战挥拳 / 检视武器 |
-| `4`（长按轮盘） | 智能治疗（自动选择小电 / 大电 / 小血 / 大血 / 凤凰） |
-| `Q` / `Z` | 战术技能 / 绝招 |
-| `E` | 跳伞 / 提前开箱（靠近自动拾取）/ 长按救援倒地队友 |
-| `鼠标中键`（双击 / 长按） | 标记地点 / 报敌 / 呼出四向战术指令轮盘 |
-| `M` / `Tab` / `Esc` | 战术大地图 / 背包 / 暂停菜单 |
+| [地图](./src/world/) | 用代码生成岩壁、工业区、货柜和地面磨损。碰撞体、补给点和 AI 寻路共用地图布局。 |
+| [画面](./src/render/) | GPU 生成 PBR 贴图，通过三平面映射铺到几何体上。HDR 管线合成环境光遮蔽、泛光和色调映射，云影与技能波纹依照场景深度投射。 |
+| [动作](./src/game/) | 角色共享骨骼网格，根据距离切换模型。近处用逆向运动学处理握枪与落脚。手雷预瞄会计算移动惯性、碰撞和反弹。 |
+| [声音](./src/audio/) | Web Audio 混合程序化合成声与内嵌的 Opus 音效。枪声根据墙距、遮挡和室内外空间产生不同的反射与尾音。 |
 
----
+## 本地开发
 
-## 本地开发与打包
-
-项目已预编译为根目录的 [index.html](./index.html)，直接双击即可游玩。如需修改 `src/` 源码并重新打包为单文件 HTML：
+只想玩可以直接打开 [在线版](https://x66ccff.github.io/Bpex/)。修改源码时，在项目根目录用 Node.js 和 npm 构建。
 
 ```bash
-npm install
-npm run build      # 生成单文件 index.html（< 1 MB）
-npm run watch      # 监听 src/ 变更自动重建
+npm ci
+npm run build
 ```
 
----
+开发时可运行 `npm run watch`，保存 `src/` 下的文件后会自动重建。
 
-## 致谢（Acknowledgements）
+[构建脚本](./build.mjs) 用 esbuild 打包脚本，再以 gzip 压缩并编码成 Base64，连同样式嵌入根目录的 [`index.html`](./index.html)。生产构建达到 **1,000,000 字节** 就会报错。[README 截图](./docs/images/) 仅用于展示，不参与游戏打包。
 
-本项目的程序化渲染架构、单文件离线构建理念与多项核心图形技术深受以下优秀开源项目的启发，特此致谢：
+## 致谢
 
-- **[Megasu/jimao-3a-game](https://github.com/Megasu/jimao-3a-game)**（原作 **Saltline** by Felix Rieseberg）：启发了本项目单 HTML 离线封装、GPU 程序化 PBR 纹理生成、HDR Bloom / SSAO / Anamorphic Streak / ACES-AgX 后处理管线以及 Web Audio 分层程序化枪声与混响架构。
-- **[andrewtdiz/anime-meadow](https://github.com/andrewtdiz/anime-meadow)**：启发了本项目纯代码构建自然地貌的思路，以及基于深度缓冲反推世界坐标投射**动态流动云影**和 GPU 相机包裹式**风沙微粒**等轻量级大气表现技术。
-- **[Three.js](https://threejs.org/)**（MIT License）：提供底层 WebGL 2 渲染能力。
+- [Megasu/jimao-3a-game](https://github.com/Megasu/jimao-3a-game) 和 Felix Rieseberg 的原作 *Saltline* 为单文件封装、程序化材质、HDR 后处理和分层枪声提供了参考。
+- [andrewtdiz/anime-meadow](https://github.com/andrewtdiz/anime-meadow) 启发了程序化地貌、动态云影和风沙微粒的实现。
+- [Three.js](https://threejs.org/) 提供 WebGL 渲染与动画支持，采用 MIT 许可。
