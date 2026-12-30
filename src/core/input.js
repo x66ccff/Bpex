@@ -10,6 +10,7 @@ const PREVENT = new Set(['Space', 'Tab', 'ShiftLeft', 'ControlLeft', 'KeyM', 'Al
 addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
   if (PREVENT.has(e.code)) e.preventDefault();
+  if (e.repeat) return;
   if (!input.held.has(e.code)) input.pressed.add(e.code);
   input.held.add(e.code);
   input.onKey?.(e.code, true, e);

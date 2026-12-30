@@ -1,9 +1,11 @@
 // Bpex 2D HUD rendered on a canvas overlay.
 import * as THREE from 'three';
+import {insignia} from './insignia.js';
+import {clamp} from '../core/math.js';
 import { G } from '../game/state.js';
 import { LEGENDS, WEAPONS, MEDS, TIERS, tierOf, PING_KINDS, SQUAD_COLORS, RING } from '../game/defs.js';
 import { squadsLeft, unitColor } from '../game/combat.js';
-import { smartMed } from '../game/player.js';
+import { smartMed, displayedRounds } from '../game/player.js';
 import { input } from '../core/input.js';
 import { lineOfSight } from '../world/collision.js';
 
@@ -106,24 +108,29 @@ export class HUD {
     const g = this.g, P = G.player, cx = this.w / 2, cy = this.h / 2;
     if (P.down) return;
     const W = WEAPONS[P.gun];
-    const hide = P.ads > 0.8 || P.holster || P.heal >= 0;
+    const hide = P.swap>.285 || P.ads > 0.8 || P.holster || P.heal >= 0;
     if (!hide) {
       const a = 1 - P.ads;
       g.globalAlpha = a * 0.92;
       if (P.grenade) {
-        g.strokeStyle = WHITE; g.lineWidth = 1.6; g.beginPath(); g.arc(cx, cy, 10 * s, 0, TAU); g.stroke();
+        if(!P.arc.length){this.rect(cx-1.3,cy-1.3,2.6,2.6,WHITE);}
       } else if (P.gun === 1) {
         const r = (30 + P.kick * 10 + P.speed * 0.6) * s;
         g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 1.8 * s;
         for (let i = 0; i < 4; i++) { const a0 = i * Math.PI / 2 + Math.PI / 4; g.beginPath(); g.arc(cx, cy, r, a0 - 0.32, a0 + 0.32); g.stroke(); }
         this.rect(cx - 1.5, cy - 1.5, 3, 3, WHITE);
       } else {
-        const gap = (7 + P.kick * 9 + P.speed * 0.55 + (P.ground ? 0 : 6)) * s, L = 8 * s;
-        g.fillStyle = 'rgba(0,0,0,0.45)';
-        for (const [dx, dy, w, h] of [[-gap - L, -1, L, 2], [gap, -1, L, 2], [-1, gap, 2, L], [-1, -gap - L, 2, L]]) g.fillRect(cx + dx - 0.5, cy + dy - 0.5, w + 1, h + 1);
-        g.fillStyle = WHITE;
-        for (const [dx, dy, w, h] of [[-gap - L, -1, L, 2], [gap, -1, L, 2], [-1, gap, 2, L], [-1, -gap - L, 2, L]]) g.fillRect(cx + dx, cy + dy, w, h);
-        g.fillRect(cx - 1, cy - 1, 2, 2);
+        const gap=(8.2+P.kick*8.7+P.speed*.53+(P.ground?0:6))*s,L=6.35*s;
+        const h=Math.max(.612,.805*s);
+        g.beginPath();
+        for(let t=-1;t<=1;t+=2){
+          g.moveTo(cx+t*gap,cy);g.lineTo(cx+t*(gap+L),cy);
+          g.moveTo(cx,cy+t*gap);g.lineTo(cx,cy+t*(gap+L));
+        }
+        g.strokeStyle='rgba(0,0,0,.47)';g.lineWidth=2*h+1.18;g.stroke();
+        g.strokeStyle=WHITE;g.lineWidth=2*h;g.stroke();
+        const dot=Math.max(.8,s);
+        this.rect(cx-dot,cy-dot,dot*2,dot*2,WHITE);
       }
       g.globalAlpha = 1;
     } else if (P.gun === 1 && P.ads > 0.45 && !P.grenade && !P.holster && P.heal < 0) {
@@ -143,12 +150,19 @@ export class HUD {
       if (H.kill) { g.beginPath(); g.arc(cx, cy, 22 * s * (1.3 - k * 0.3), 0, TAU); g.lineWidth = 1.5; g.stroke(); }
       g.globalAlpha = 1;
     }
-    // reload / heal progress ring
-    const prog = P.reload >= 0 ? 1 - P.reload / P.reloadTotal : P.heal >= 0 ? 1 - P.heal / P.healTotal : -1;
-    if (prog >= 0) {
-      g.lineWidth = 3 * s; g.strokeStyle = 'rgba(0,0,0,0.4)'; g.beginPath(); g.arc(cx, cy, 26 * s, 0, TAU); g.stroke();
-      g.strokeStyle = P.heal >= 0 ? MEDS[P.healType].color : WHITE; g.beginPath(); g.arc(cx, cy, 26 * s, -Math.PI / 2, -Math.PI / 2 + TAU * prog); g.stroke();
-      this.text(P.heal >= 0 ? `${MEDS[P.healType].name}  ${P.heal.toFixed(1)}` : '装填中', cx, cy + 46 * s, 13 * s, WHITE, 'center');
+    // Keep healing feedback off the bright core of the held item.
+    if (P.heal >= 0) {
+      const m=MEDS[P.healType], x=cx-110*s, y=cy-182*s;
+      this.slant(x,y,220*s,40*s,'rgba(8,15,24,.85)',5*s);
+      this.text(m.name,x+15*s,y+15*s,15*s,m.color);
+      this.text(P.heal.toFixed(1)+' s',x+205*s,y+15*s,14*s,WHITE,'right');
+      this.rect(x+12*s,y+29*s,192*s,4*s,'#344453');
+      this.rect(x+12*s,y+29*s,192*s*(1-P.heal/P.healTotal),4*s,m.color);
+    } else if (P.reload >= 0) {
+      const prog = 1 - P.reload/P.reloadTotal;
+      g.lineWidth = 3*s; g.strokeStyle='rgba(0,0,0,.4)'; g.beginPath(); g.arc(cx,cy,26*s,0,TAU); g.stroke();
+      g.strokeStyle = WHITE; g.beginPath(); g.arc(cx,cy,26*s,-Math.PI/2,-Math.PI/2+TAU*prog); g.stroke();
+      this.text('装填中',cx,cy+46*s,13*s,WHITE,'center');
     } else if (!P.grenade && !P.holster && P.ammo[P.gun] <= Math.ceil(WEAPONS[P.gun].cap * 0.15)) {
       this.text(P.ammo[P.gun] === 0 ? '[R] 装填' : '弹药不足  [R]', cx, cy + 46 * s, 13 * s, P.ammo[P.gun] === 0 ? RED : '#ffc04a', 'center');
     }
@@ -174,7 +188,7 @@ export class HUD {
       const k = age / 0.9;
       this.g.globalAlpha = Math.min(1, (1 - k) * 2);
       const pop = age < 0.08 ? 1.35 - age * 4 : 1;
-      this.text(String(d.v), p.x + d.ox * s + k * 26 * s, p.y - k * 55 * s, (d.head ? 26 : 21) * s * pop, d.color, 'center', 700);
+      this.text(String(d.v), p.x + d.ox * s + k * 26 * s, p.y - (33 + k * 55) * s, (d.head ? 26 : 21) * s * pop, d.color, 'center', 700);
       this.g.globalAlpha = 1;
     }
   }
@@ -203,6 +217,7 @@ export class HUD {
       }
     });
     // enemies: overhead bars when recently hit, revealed markers
+    const tags = [];
     const scanning = G.reveal.scanUntil > G.t, ult = G.reveal.ultUntil > G.t;
     for (const u of G.units) {
       if (!u.alive || u.team === 0 || u.air) continue;
@@ -211,17 +226,30 @@ export class HUD {
       const recent = G.t - u.lastHit < 2.5 && u.hitBy === P;
       if (!revealed && !recent) continue;
       if (!revealed && d > 80) continue;
-      const p = this.project(u.x, u.y + (u.down ? 1.1 : 2.15), u.z);
-      if (p.behind) continue;
-      if (revealed) {
-        const pp = this.project(u.x, u.y + 1.0, u.z);
-        g.strokeStyle = 'rgba(255,60,40,0.95)'; g.lineWidth = 2 * s;
-        const hh = Math.max(14, 900 / Math.max(d, 4)) * s;
-        g.strokeRect(pp.x - hh * 0.32, pp.y - hh * 0.62, hh * 0.64, hh * 1.24);
-        this.text(`${Math.round(d)}m`, pp.x, pp.y - hh * 0.62 - 9 * s, 11 * s, '#ff5a3c', 'center');
+      const height = u.down ? .93 : 1.93 - .39*(u.char?.s.crouch || 0);
+      const p = this.project(u.x,u.y+height,u.z);
+      if (p.behind || p.x < -50 || p.x > this.w+50) continue;
+      const feet = this.project(u.x,u.y,u.z);
+      const top = p.y-3*s, bottom = feet.y+2*s;
+      const hh = Math.max(12*s,bottom-top), half = Math.max(5*s,hh*(u.down ? .55 : .26));
+      if (revealed && !feet.behind) {
+        // Short corners leave the silhouette and sight line visible.
+        const l=Math.min(half*.6,11*s);
+        g.beginPath();
+        for(const sign of [-1,1]) for(const side of [-1,1]){
+          const x=p.x+sign*half,y=side<0?top:bottom;
+          g.moveTo(x-l*sign,y);g.lineTo(x,y);g.lineTo(x,y-l*side);
+        }
+        g.strokeStyle='rgba(58,9,1,.55)';g.lineWidth=3.5*s;g.stroke();
+        g.strokeStyle='#ff5936';g.lineWidth=1.9*s;g.stroke();
+        if (!recent && !tags.some(t=> Math.abs(t.x-p.x)<48*s && Math.abs(t.y-p.y)<22*s)){
+          tags.push(p);
+          this.slant(p.x-19*s,top-18*s,38*s,15*s,'#992615dc',3*s);
+          this.text(Math.round(d)+'m',p.x,top-10*s,11*s,WHITE,'center');
+        }
       }
-      if (recent || (revealed && d < 60)) {
-        const w = 52 * s, x = p.x - w / 2, y = p.y;
+      if (recent) {
+        const w = 52 * s, x = p.x - w / 2, y = top-12*s;
         this.rect(x - 1, y - 1, w + 2, 9 * s + 2, 'rgba(0,0,0,0.55)');
         if (u.down) { this.rect(x, y, w * (u.hp / 100), 7 * s, RED); continue; }
         const shc = TIERS[tierOf(u.shieldMax)].color;
@@ -256,12 +284,6 @@ export class HUD {
       this.text('◆', p.x, p.y, 12 * s, '#ff8a5c', 'center');
       this.g.globalAlpha = 1;
     }
-    // scan pulse ring
-    if (G.scanPulse && G.t - G.scanPulse.t < 1.2) {
-      const k = (G.t - G.scanPulse.t) / 1.2;
-      g.strokeStyle = `rgba(85,222,242,${(1 - k) * 0.6})`; g.lineWidth = 3;
-      g.beginPath(); g.arc(this.w / 2, this.h / 2, k * this.w * 0.6, 0, TAU); g.stroke();
-    }
   }
   drawPrompts(s) {
     const P = G.player, cx = this.w / 2, y = this.h * 0.64;
@@ -290,10 +312,16 @@ export class HUD {
     const x0 = 34 * s, yb = this.h - 34 * s;
     // self panel
     const pw = 320 * s, ph = 70 * s, py = yb - ph;
-    // portrait
-    this.slant(x0, py, 66 * s, ph, PANEL2, 8 * s);
-    this.rect(x0 + 6 * s, py + ph - 4 * s, 54 * s, 4 * s, L.color);
-    this.text(L.name[0], x0 + 35 * s, py + ph / 2 - 2 * s, 30 * s, L.color, 'center', 800);
+    const face=(id,x,y,w,h,color)=>{
+      g.save();
+      this.slant(x,y,w,h,PANEL2,w*.11);
+      g.clip();
+      if (this.faces?.[id]) g.drawImage(this.faces[id],x,y,w,h);
+      this.rect(x,y+h-3*s,w,3*s,color);
+      g.restore();
+    };
+    this.slant(x0+45*s,py,323*s,ph,'rgba(6,15,26,.79)',10*s);
+    face(G.legend,x0,py,72*s,ph,L.color);
     // name
     this.text(L.name, x0 + 80 * s, py + 12 * s, 15 * s, WHITE, 'left', 700);
     this.text(L.roleEn, x0 + 80 * s + this.measure(L.name, 15 * s) + 8 * s, py + 13 * s, 10 * s, GREY, 'left', 600);
@@ -320,13 +348,13 @@ export class HUD {
       if (u === P) return;
       const h = 38 * s; ty -= h + 6 * s;
       const col = SQUAD_COLORS[i];
-      this.slant(x0, ty, 250 * s, h, PANEL, 7 * s);
-      this.rect(x0 + 4 * s, ty + 4 * s, 4 * s, h - 8 * s, col);
-      this.text(u.name, x0 + 16 * s, ty + 11 * s, 13 * s, u.alive ? WHITE : GREY, 'left', 700);
+      this.slant(x0,ty,270*s,h,PANEL,7*s);
+      face(u.legend,x0,ty,41*s,h,col);
+      this.text(u.name,x0+50*s,ty+11*s,13*s,u.alive?WHITE:GREY,'left',700);
       const status = !u.alive ? '已淘汰' : u.down ? (u.recover > 0 ? '救援中' : `倒地 ${Math.ceil(u.downUntil - G.t)}s`) : u.air ? '跳伞中' : u.ai?.reviving ? '救援队友' : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '打电中' : '打药中') : u.ai?.target ? '交战中' : G.ping && G.ping.until > G.t ? PING_KINDS[G.ping.kind] : '跟随';
-      this.text(status, x0 + 240 * s, ty + 11 * s, 11 * s, !u.alive ? GREY : u.down ? RED : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '#38c8ff' : '#5eff8a') : u.ai?.target ? '#ffc04a' : GREY, 'right');
+      this.text(status, x0 + 257 * s, ty + 11 * s, 11 * s, !u.alive ? GREY : u.down ? RED : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '#38c8ff' : '#5eff8a') : u.ai?.target ? '#ffc04a' : GREY, 'right');
       if (u.alive) {
-        const w = 220 * s, bx2 = x0 + 16 * s;
+        const w = 202 * s, bx2 = x0 + 50 * s;
         this.rect(bx2, ty + 22 * s, w, 4 * s, 'rgba(0,0,0,0.5)');
         if (!u.down) this.rect(bx2, ty + 22 * s, w * u.shield / u.shieldMax, 4 * s, TIERS[tierOf(u.shieldMax)].color);
         this.rect(bx2, ty + 28 * s, w, 5 * s, 'rgba(0,0,0,0.5)');
@@ -354,7 +382,7 @@ export class HUD {
         else g.arc(x, y, r - 2, 0, TAU);
         g.stroke();
         if (isUlt) { g.globalAlpha = 0.25 + 0.2 * Math.sin(G.rt * 4); g.fillStyle = L.color; g.fill(); g.globalAlpha = 1; }
-        this.text(isUlt ? '★' : '◈', x, y, (isUlt ? 20 : 18) * s, L.color, 'center', 700);
+        insignia(g,G.legend,isUlt,x,y,r*(isUlt?.631:.668),L.color);
       }
       this.slant(x - 12 * s, y + r + 3 * s, 24 * s, 16 * s, 'rgba(230,230,225,0.92)', 3 * s);
       this.text(key, x, y + r + 11 * s, 11 * s, '#16191c', 'center', 800, false);
@@ -367,72 +395,78 @@ export class HUD {
     if (G.buffs.speedUntil > G.t) buffs.push(['极速领域', G.buffs.speedUntil - G.t]);
     if (G.reveal.ultUntil > G.t) buffs.push(['天眼追踪', G.reveal.ultUntil - G.t]);
     if (G.buffs.healUntil > G.t) buffs.push(['生命链接', G.buffs.healUntil - G.t]);
-    buffs.forEach(([n, t], i) => this.text(`${n}  ${t.toFixed(1)}s`, cx, this.h - 150 * s - i * 18 * s, 13 * s, L.color, 'center', 700));
+    if(!buffs.length&&G.legend===1&&G.reveal.scanUntil>G.t)buffs.push(['声呐探测',G.reveal.scanUntil-G.t]);
+    buffs.forEach(([n,t],i)=>{
+      const v=clamp(t/({'极速领域':12,'天眼追踪':16,'生命链接':10,'声呐探测':5}[n]||1),0,1);
+      const x=cx-73*s,yy=y-(86+i*31)*s;
+      this.slant(x,yy,122*s,23*s,PANEL2,4*s);
+      this.rect(x+3*s,yy+21*s,v*116*s,2*s,L.color);
+      this.text(n,x+11*s,yy+11*s,12*s,WHITE,'left',700);
+      this.text(t.toFixed(1)+'s',x+112*s,yy+11*s,13*s,L.color,'right',700);
+    });
   }
   // ---------- bottom right: weapons ----------
   drawWeapon(s) {
     const g = this.g, P = G.player;
     const x1 = this.w - 34 * s, yb = this.h - 34 * s;
-    const W = WEAPONS[P.gun], O = WEAPONS[1 - P.gun];
+    const selected=P.swap>0&&G.VM?.cur>=0?G.VM.cur:P.gun;
+    const W = WEAPONS[selected], O = WEAPONS[1 - selected];
     // main weapon card
     const cw = 300 * s, ch = 78 * s, cx = x1 - cw, cy = yb - ch;
-    this.slant(cx, cy, cw, ch, PANEL, 10 * s);
+    this.slant(cx,cy,cw,ch,'rgba(6,15,26,.85)',10*s);
+    this.slant(cx+8*s,cy,cw-8*s,2*s,W.color,1);
     this.rect(cx + cw - 6 * s, cy + 8 * s, 3 * s, ch - 16 * s, W.color);
-    const ammo = P.ammo[P.gun], low = ammo <= Math.ceil(W.cap * 0.2);
+    const ammo = selected===P.gun?displayedRounds(P):P.ammo[selected], low = ammo <= Math.ceil(W.cap * 0.2);
     if (P.grenade) {
       this.text(String(P.frags), x1 - 18 * s, cy + 38 * s, 44 * s, WHITE, 'right', 700);
       this.text('破片手雷', cx + 22 * s, cy + 22 * s, 15 * s, WHITE, 'left', 700);
-      this.text('左键投掷  ·  G 收起', cx + 22 * s, cy + 46 * s, 11 * s, GREY);
+      this.text(P.frags>1?'左键投掷  ·  按住 G 备好下一枚':'左键投掷  ·  G 收起', cx + 22 * s, cy + 49 * s, 13 * s, '#cce0e9','left',600);
     } else {
       this.text(String(ammo).padStart(2, '0'), x1 - 64 * s, cy + 38 * s, 46 * s, low ? '#ff5a3c' : WHITE, 'right', 700);
       this.text(`/ ${W.cap}`, x1 - 18 * s, cy + 46 * s, 15 * s, GREY, 'right', 600);
       this.text(W.name, cx + 22 * s, cy + 22 * s, 17 * s, WHITE, 'left', 700);
       this.text(`${W.id}  ·  ${W.type}`, cx + 22 * s, cy + 43 * s, 11 * s, GREY);
-      const mode = P.gun === 0 ? (P.semi ? '单发' : '全自动') : '泵动';
+      const mode = selected === 0 ? (P.semi ? '单发' : '全自动') : '泵动';
       this.slant(cx + 22 * s, cy + 54 * s, 52 * s, 15 * s, W.color, 3 * s);
       this.text(mode, cx + 48 * s, cy + 61.5 * s, 10 * s, '#121416', 'center', 800, false);
+      const bars=(cw-144*s)/W.cap;
+      for(let i=0;i<W.cap;i++)this.rect(x1-165*s+i*bars,cy+64*s,bars-1*s,5*s,i<ammo?(low?'#ff653a':W.color):'#414955');
       if (P.holster) this.text('已收枪', cx + 90 * s, cy + 61 * s, 11 * s, GREY);
     }
     // secondary weapon slot
     const sw = 200 * s, sy = cy - 34 * s;
     this.slant(x1 - sw, sy, sw, 28 * s, 'rgba(16,18,21,0.45)', 6 * s);
-    this.text(`[${2 - P.gun}]`, x1 - sw + 14 * s, sy + 14 * s, 11 * s, GREY);
+    this.text(`[${2 - selected}]`, x1 - sw + 14 * s, sy + 14 * s, 11 * s, GREY);
     this.text(`${O.name}  ${O.id}`, x1 - sw + 44 * s, sy + 14 * s, 12 * s, '#d6d8da');
-    this.text(`${P.ammo[1 - P.gun]}`, x1 - 14 * s, sy + 14 * s, 12 * s, GREY, 'right');
-    // items row: unified [4] smart heal badge + all 5 heal counts (小电/大电/小血/大血/凤凰) + [G] frag
-    const iy = sy - 32 * s;
-    const it = P.items || { cells: 0, batteries: 0, syringes: 0, medkits: 0, phoenix: 0 };
-    const rec = smartMed(P);
-    const pills = [
-      ...MEDS.map((m, i) => ({ label: m.name, n: it[m.key] || 0, c: m.color, active: i === rec })),
-      { label: 'G雷', n: P.frags, c: '#ffb25c', active: P.grenade },
-    ];
-    const pw2 = 54 * s, gap = 3 * s, totalW = pills.length * pw2 + (pills.length - 1) * gap;
-    pills.forEach((sl, idx) => {
-      const bx = x1 - totalW + idx * (pw2 + gap);
-      this.slant(bx, iy, pw2, 26 * s, sl.active ? 'rgba(34,46,56,0.95)' : 'rgba(16,18,21,0.58)', 4 * s);
-      this.rect(bx + 2 * s, iy + 23 * s, pw2 - 6 * s, sl.active ? 3 * s : 2 * s, sl.n > 0 ? sl.c : 'rgba(255,255,255,0.12)');
-      this.text(sl.label, bx + 5 * s, iy + 12 * s, 10 * s, sl.n > 0 ? sl.c : GREY, 'left', 700);
-      this.text(`${sl.n}`, bx + pw2 - 5 * s, iy + 12 * s, 11.5 * s, sl.n > 0 ? WHITE : GREY, 'right', 700);
-    });
-    const rm = MEDS[rec];
-    this.text(`[4] 智能治疗: ${rm.name}`, x1 - totalW, iy - 11 * s, 10.5 * s, rm.color, 'left', 700);
+    this.text(`${P.ammo[1 - selected]}`, x1 - 14 * s, sy + 14 * s, 12 * s, GREY, 'right');
+    // Current smart heal and grenade. Full stock remains in the wheel / inventory.
+    const med=MEDS[P.heal>=0?P.healType:smartMed(P)];
+    const bx=cx-104*s;
+    for(const [i,key,label,n,col] of [[0,'4',med.name,P.items[med.key],med.color],[1,'G','手雷',P.frags,'#ffa766']]){
+      const y=cy+41*i*s;
+      this.slant(bx,y,100*s,37*s,PANEL2,5*s);
+      this.slant(bx+6*s,y+8*s,22*s,21*s,col,3*s);
+      this.text(key,bx+17*s,y+19*s,13*s,'#0b1621','center',800,false);
+      this.text(label,bx+34*s,y+19*s,13*s,WHITE);
+      this.text(n,bx+90*s,y+19*s,18*s,col,'right',800);
+    }
   }
   // ---------- minimap ----------
   drawMinimap(s) {
     const g = this.g, P = G.player, R = G.ring;
     const size = 190 * s, x = 30 * s, y = 30 * s, cx = x + size / 2, cy = y + size / 2;
-    const span = G.drop?.phase ? 320 : 110; // meters across
+    const ship=G.drop?.phase==='ship';
+    const span = ship ? 360 : P.air ? 230 : 110; // meters across
     const k = size / span;
     g.save();
     this.rect(x - 3, y - 3, size + 6, size + 6, 'rgba(10,12,14,0.6)');
     g.beginPath(); g.rect(x, y, size, size); g.clip();
     g.translate(cx, cy);
     g.rotate(P.air && G.drop?.phase === 'ship' ? 0 : P.yaw);
-    const px = P.x, pz = P.z;
+    const px = ship?0:P.x, pz = ship?0:P.z;
     if (this.mapImg) {
       const S = this.mapS, iw = this.mapImg.width;
-      g.globalAlpha = 0.95;
+      g.globalAlpha = .87;
       g.drawImage(this.mapImg, (-S / 2 - px) * k, (-S / 2 - pz) * k, S * k, S * k);
       g.globalAlpha = 1;
     }
@@ -447,6 +481,7 @@ export class HUD {
     // ping
     if (G.ping && G.ping.until > G.t) { const pg = G.ping; g.strokeStyle = pg.kind === 1 ? '#ff4a2e' : '#ffc24a'; g.lineWidth = 2; g.beginPath(); g.arc((pg.x - px) * k, (pg.z - pz) * k, 5, 0, TAU); g.stroke(); }
     // enemies revealed or firing nearby
+    const tags = [];
     const scanning = G.reveal.scanUntil > G.t, ult = G.reveal.ultUntil > G.t;
     for (const u of G.units) {
       if (!u.alive || u.team === 0 || u.air) continue;
@@ -456,14 +491,14 @@ export class HUD {
     }
     // teammates
     G.my.forEach((u, i) => {
-      if (u === P || !u.alive) return;
+      if (ship || u === P || !u.alive) return;
       g.save(); g.translate((u.x - px) * k, (u.z - pz) * k); g.rotate(-u.yaw);
       g.fillStyle = u.down ? RED : SQUAD_COLORS[i]; g.beginPath(); g.moveTo(0, -5); g.lineTo(4, 4); g.lineTo(-4, 4); g.closePath(); g.fill();
       g.restore();
     });
     g.restore();
-    // player arrow + view cone (always up)
-    g.save(); g.translate(cx, cy);
+    g.save();
+    g.translate(cx,cy+(ship?P.z*k:0));
     if (G.drop?.phase === 'ship') g.rotate(-P.yaw);
     const cone = g.createRadialGradient(0, 0, 0, 0, 0, 60 * s);
     cone.addColorStop(0, 'rgba(255,255,255,0.22)'); cone.addColorStop(1, 'rgba(255,255,255,0)');
@@ -500,18 +535,22 @@ export class HUD {
   // ---------- compass ----------
   drawCompass(s) {
     const g = this.g, P = G.player;
-    const cx = this.w / 2, y = 26 * s, W = Math.min(520 * s, this.w * 0.4);
+    const cx = this.w / 2, y = 9 * s, W = Math.min(520 * s, this.w * 0.4);
     const heading = ((-P.yaw * 180 / Math.PI) % 360 + 360) % 360;
     const pxPerDeg = W / 120;
+    const shade=g.createLinearGradient(cx-W/2,0,cx+W/2,0);
+    for(const [i,a] of [[0,0],[.24,.34],[.5,.52],[.76,.34],[1,0]])shade.addColorStop(i,'rgba(7,14,22,'+a+')');
+    this.rect(cx-W/2,y-3*s,W,35*s,shade);
+    this.rect(cx-s,y-3*s,2*s,11*s,'#ffd472');
     g.save(); g.beginPath(); g.rect(cx - W / 2, y - 6, W, 40 * s); g.clip();
     for (let d = Math.floor(heading - 70); d <= heading + 70; d++) {
       if (d % 5) continue;
       const x = cx + (d - heading) * pxPerDeg;
       const a = 1 - Math.abs(x - cx) / (W / 2);
-      g.globalAlpha = Math.max(0, a);
+      g.globalAlpha = Math.min(1,Math.max(0, a*1.9));
       const dd = ((d % 360) + 360) % 360;
       if (dd % 45 === 0) this.text(['北', '东北', '东', '东南', '南', '西南', '西', '西北'][dd / 45], x, y + 20 * s, 14 * s, dd === 0 ? '#ffc24a' : WHITE, 'center', 700);
-      else if (dd % 15 === 0) { this.rect(x - 0.5, y + 2, 1.5, 7 * s, WHITE); this.text(String(dd), x, y + 20 * s, 10 * s, GREY, 'center'); }
+      else if (dd % 15 === 0) { this.rect(x - 0.5, y + 2, 1.5, 7 * s, WHITE); this.text(String(dd), x, y + 20 * s, 12 * s, WHITE, 'center'); }
       else this.rect(x - 0.5, y + 4, 1, 4 * s, 'rgba(255,255,255,0.6)');
     }
     g.globalAlpha = 1;
@@ -523,7 +562,7 @@ export class HUD {
       this.text('◆', Math.max(cx - W / 2 + 6, Math.min(cx + W / 2 - 6, x)), y + 4 * s, 11 * s, G.ping.kind === 1 ? '#ff4a2e' : '#ffc24a', 'center');
     }
     g.restore();
-    this.slant(cx - 24 * s, y + 30 * s, 48 * s, 18 * s, PANEL2, 4 * s);
+    this.slant(cx-22*s,y+29*s,44*s,17*s,'rgba(7,13,23,.54)',4*s);
     this.text(String(Math.round(heading) % 360).padStart(3, '0'), cx, y + 39 * s, 12 * s, WHITE, 'center', 700);
   }
   // ---------- top right (Bpex competitive stats: Squads / Alive / Kills / Damage) ----------
@@ -580,10 +619,11 @@ export class HUD {
     if (B && B.until > G.t) {
       const age = G.t - B.start, a = Math.min(1, (B.until - G.t) / 0.5, age * 5);
       this.g.globalAlpha = a;
-      const y = this.h * 0.22, w = 520 * s * Math.min(1, age * 4);
-      this.slant(cx - w / 2, y - 26 * s, w, 52 * s, B.color, 14 * s);
+      const y = this.h * (G.drop?.phase==='ship'?.135:.22), w = 400 * s * Math.min(1, age * 4);
+      this.slant(cx-w/2,y-26*s,w,74*s,'rgba(8,17,27,.78)',16*s);
+      this.slant(cx-w/2+14*s,y-26*s,w-16*s,3*s,B.color,1*s);
       this.text(B.title, cx, y - 2 * s, 24 * s, WHITE, 'center', 800);
-      if (B.sub) this.text(B.sub, cx, y + 40 * s, 13 * s, '#f0d8d0', 'center', 600);
+      if (B.sub) this.text(B.sub, cx, y + 27 * s, 13 * s, '#f0d8d0', 'center', 600);
       this.g.globalAlpha = 1;
     }
     const R = G.radio;
@@ -613,20 +653,48 @@ export class HUD {
       const x = cx + sx * this.w * 0.24;
       this.rect(x - 1, cy - 110 * s, 2, 220 * s, 'rgba(255,255,255,0.5)');
       for (let i = 0; i <= 20; i++) this.rect(x, cy - 110 * s + i * 11 * s, sx * (i % 5 ? 6 : 14) * s, 1, 'rgba(255,255,255,0.6)');
-      const my = cy + 110 * s - Math.min(1, alt / 112) * 220 * s;
+      const speed=Math.round((P.diveSpeed||0)*3.6);
+      const my=cy+110*s-Math.min(1,sx===1?alt/112:speed/140)*220*s;
       this.slant(x + (sx > 0 ? 6 : -60) * s, my - 9 * s, 54 * s, 18 * s, '#38c8ff', 4 * s);
-      this.text(`${Math.round(alt)}m`, x + (sx > 0 ? 33 : -33) * s, my, 11 * s, '#0b1418', 'center', 800, false);
+      this.text(sx===1?`${Math.round(alt)}m`:`${speed} km/h`, x + (sx > 0 ? 33 : -33) * s, my, 11 * s, '#0b1418', 'center', 800, false);
     }
     this.text(`${Math.round((P.diveSpeed || 0) * 3.6)} km/h`, cx, this.h - 120 * s, 16 * s, WHITE, 'center', 700);
     this.text('视角向下加速俯冲', cx, this.h - 98 * s, 12 * s, GREY, 'center');
   }
   drawArc() {
-    const g = this.g;
-    for (const p of G.player.arc) {
-      const q = this.project(p.x, p.y, p.z);
-      if (q.behind) continue;
-      g.fillStyle = 'rgba(255,190,110,0.85)'; g.beginPath(); g.arc(q.x, q.y, 2.4, 0, TAU); g.fill();
+    const g=this.g,arc=G.player.arc,s=this.s, tip=arc[arc.length-1];
+    const hit=this.project(tip.x,tip.y,tip.z);
+    const hx=hit.x,hy=hit.y,show=!hit.behind&&hit.z>=-1;
+    let bounced=false,lastX=-1000,lastY=-1000;
+    g.save();
+    g.shadowColor='#241409';g.shadowBlur=2;
+    for (let i=0;i<arc.length-1;i++){
+      const p=arc[i],q=this.project(p.x,p.y,p.z);
+      bounced||=p.bounce;
+      if(q.behind||q.z< -1||show&&Math.hypot(q.x-hx,q.y-hy)<16*s) continue;
+      if(!p.bounce&&Math.hypot(q.x-lastX,q.y-lastY)<5*s)continue;
+      lastX=q.x;lastY=q.y;
+      g.strokeStyle=g.fillStyle=bounced?'#ffbd59':'#ffefc7';
+      if(p.bounce) {
+        g.lineWidth=1.6*s;
+        g.beginPath();g.arc(q.x,q.y,5*s,0,TAU);g.stroke();
+      } else {
+        const rad=(1.55+.64*Math.sin(i*.67-G.t*6))*s;
+        g.beginPath();g.arc(q.x,q.y,Math.max(1,rad),0,TAU);g.fill();
+      }
     }
+    if(show){
+      g.lineWidth=2.2*s;
+      g.fillStyle='#ff743d';g.strokeStyle='#ff633a';
+      for(let i=0;i<3;i++){
+        const a=TAU*i/3+.26;
+        g.beginPath();g.arc(hx,hy,10.4*s,a,a+1.57);g.stroke();
+      }
+      g.beginPath();g.arc(hx,hy,3*s,0,TAU);g.fill();
+      const c=G.E.camera.position, metres=Math.round(Math.hypot(tip.x-c.x,tip.y-c.y,tip.z-c.z));
+      this.text(metres+' m',hx+18*s,hy,13*s,'#fff2d1','left',700);
+    }
+    g.restore();
   }
   // ---------- wheels ----------
   drawPingWheel(s) {

@@ -1,3 +1,4 @@
+import {coreCargo,registry,portColor} from './freight.js';
 // Bpex architecture kit: enterable buildings, containers, crates, towers, relay,
 // turbines, billboards, masts, pads, poles. Everything merges into the static world builder.
 import * as THREE from 'three';
@@ -43,27 +44,31 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   const interiorPts = [];
   for (const [key, [ang, L, off]] of Object.entries(sides)) {
     B.push(0, 0, 0, ang);
-    const doors = doorSides.includes(key) ? [{ x: (o.doorOffset?.[key] ?? 0), w: 1.9, h: 2.55 }] : [];
+    const doors = doorSides.includes(key) ? [{ x: (o.doorOffset?.[key] ?? 0), w: 2.34, h: 2.65 }] : [];
     // wall segments (collision + core)
     const cuts = [-L / 2, ...doors.flatMap((dd) => [dd.x - dd.w / 2, dd.x + dd.w / 2]), L / 2];
     for (let i = 0; i < cuts.length; i += 2) {
       const a = cuts[i], b = cuts[i + 1], sw = b - a;
       if (sw <= 0.01) continue;
       B.box(sw, h, T, (a + b) / 2, h / 2, off - T / 2, PAL.interior, 'concrete');
-      solid(W, (a + b) / 2, 0, off - T / 2, sw, h + 0.5, T, { kind: 'wall' });
+      const wall=solid(W,(a+b)/2,0,off-T/2,sw,h,T,{kind:'wall'});
+      if(doors.length) {
+        const jamb=local2world(W,i===0?b:a,0,off-T/2);
+        wall.jambX=jamb.x;wall.jambZ=jamb.z;
+      }
     }
     for (const dd of doors) {
       // lintel
       B.box(dd.w, h - dd.h, T, dd.x, dd.h + (h - dd.h) / 2, off - T / 2, PAL.interior, 'concrete');
-      solid(W, dd.x, dd.h, off - T / 2, dd.w, h - dd.h + 0.5, T, { kind: 'wall' });
+      solid(W, dd.x, dd.h, off - T / 2, dd.w, h - dd.h, T, { kind: 'wall' });
       // frame
       B.box(0.16, dd.h + 0.16, T + 0.14, dd.x - dd.w / 2 - 0.08, (dd.h + 0.16) / 2, off - T / 2, PAL.darkSteel, 'metal', { bevel: 0.02 });
       B.box(0.16, dd.h + 0.16, T + 0.14, dd.x + dd.w / 2 + 0.08, (dd.h + 0.16) / 2, off - T / 2, PAL.darkSteel, 'metal', { bevel: 0.02 });
       B.box(dd.w + 0.32, 0.16, T + 0.14, dd.x, dd.h + 0.08, off - T / 2, PAL.darkSteel, 'metal', { bevel: 0.02 });
-      // half-open sliding door panel
-      B.box(dd.w * 0.55, dd.h - 0.05, 0.07, dd.x - dd.w * 0.62, dd.h / 2, off + 0.06, PAL.slate, 'paint');
-      B.box(dd.w * 0.5, 0.05, 0.02, dd.x - dd.w * 0.62, 1.1, off + 0.1, PAL.yellow, 'paint');
-      D.quad(B.top, dd.x - dd.w * 0.62, 0.22, off + 0.1, 0, dd.w * 0.52, 0.18, D.hazard());
+      // retracted sliding door panel
+      B.box(dd.w * 0.55, dd.h - 0.05, 0.07, dd.x - dd.w * 0.783, dd.h / 2, off + 0.06, PAL.slate, 'paint');
+      B.box(dd.w * 0.5, 0.05, 0.02, dd.x - dd.w * 0.783, 1.1, off + 0.1, PAL.yellow, 'paint');
+      D.quad(B.top, dd.x - dd.w * 0.783, 0.22, off + 0.1, 0, dd.w * 0.52, 0.18, D.hazard());
       // awning + light
       B.box(dd.w + 1.2, 0.14, 1.1, dd.x, dd.h + 0.55, off + 0.55, accent, 'paint', { bevel: 0.03 });
       B.box(dd.w + 1.2, 0.05, 0.08, dd.x, dd.h + 0.47, off + 1.08, PAL.darkSteel, 'metal');
@@ -73,6 +78,23 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       D.quad(B.top, dd.x + dd.w / 2 + 0.75, 2.05, off + 0.07, 0, 0.9, 0.45, D.text('0' + num, { bg: '#22282d', fg: '#f3efe6', w: 256, h: 128, stripe: '#e0482a' }));
       // floor threshold
       B.box(dd.w, 0.06, T + 0.3, dd.x, 0.15, off - T / 2, PAL.steel, 'plate');
+    }
+    // Mark industrial bays with a deep projecting service hood and external conduits.
+    if(!doors.length && (num%3!==0 || h>6)){
+      const level = h-.45;
+      const hood = Math.min(1.62, L*.13);
+      B.box(L*.82,.31,hood,0,level,off+hood/2,accent,'paint');
+      B.box(L*.82,.065,.065,0,level-.15,off+hood,PAL.black,'metal');
+      for (const s of [-1,1]) {
+        const px=s*L*.34;
+        B.rod(new THREE.Vector3(px,level-1.18,off),new THREE.Vector3(px,level-.12,off+hood*.96),.093,PAL.darkSteel);
+        B.box(1.05,.04,.08,px*.6,level-.166,off+.55,0,'glow:b6e8ff:4');
+      }
+      if(num%2===0)for(const n of [0,1]){
+        const x=.5*L-1.19-n*.26;
+        B.cyl(.095,.095,h-.45,x,(h-.45)/2,off+.16,n?accent:PAL.darkSteel,'paint',{seg:8});
+        for(let j=0;j<3;j++) B.cyl(.126,.126,.11,x,.82+j*1.43,off+.16,PAL.steel,'metal',{seg:8});
+      }
     }
     // facade: base band
     for (let i = 0; i < cuts.length; i += 2) {
@@ -109,8 +131,20 @@ export function building(W, x, z, y, w, d, h, o = {}) {
     if (floors === 2) B.box(L + 0.08, 0.22, 0.12, 0, H1 + 0.05, off + 0.06, accent, 'paint');
     // parapet band + industrial corner steel buttresses & cantilevered sun-louvers
     B.box(L + 0.14, 0.62, 0.16, 0, h - 0.25, off + 0.06, accent, 'paint', { bevel: 0.02 });
+    for(const sg of [-1,1]){
+      const x=sg*(L*.5-.63);
+      B.box(.56,h-1.56,.19,x,(h-.61)*.5+.42,off+.13,accent,'paint');
+      for(let j=0;j<5;j++)B.box(.54,.16,.054,x,1.55+j*.33,off+.26,0x303841,'paint',{rz:sg*.44});
+      B.box(.13,1.4,.08,x,h-1.52,off+.25,0,'glow:ffd695:4');
+    }
+    B.box(L-.6,.16,.33,0,h-.72,off+.1,PAL.darkSteel,'metal');
     B.box(L + 0.2, 0.07, 0.3, 0, h + 0.09, off, PAL.darkSteel, 'metal');
-    B.box(L - 0.1, 0.55, 0.16, 0, h + 0.3, off - 0.08, wall, 'paint');
+    const link=o.linkSide===key;
+    for(const sg of [-1,1]){
+      const w=link?L*.5-1.75:L*.5, x=sg*(L-w)*.5;
+      B.box(w,.55,.16,x,h+.3,off-.08,wall,'paint');
+      solid(W,x,h,off-.12,w,.605,.24,{kind:'parapet',noAO:true});
+    }
     // angled steel corner buttress columns (breaks rectangular box silhouette)
     for (const sx of [-1, 1]) {
       B.box(0.38, h * 0.88, 0.38, sx * (L / 2 - 0.15), h * 0.44, off + 0.12, PAL.darkSteel, 'metal', { bevel: 0.04 });
@@ -121,7 +155,6 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       B.box(L * 0.72, 0.08, 0.9, 0, h - 0.42, off + 0.52, PAL.darkSteel, 'metal', { rx: 0.22 });
       for (const sx of [-L * 0.3, 0, L * 0.3]) B.rod(new THREE.Vector3(sx, h - 0.48, off + 0.88), new THREE.Vector3(sx, h - 1.15, off + 0.08), 0.035, PAL.darkSteel);
     }
-    solid(W, 0, h, off - 0.15, L, 0.62, 0.3, { kind: 'parapet' });
     // downpipe
     if (key === 'E' || key === 'W') {
       const px = L / 2 - 0.35;
@@ -131,7 +164,7 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       B.box(0.6, 0.8, 0.22, -L / 2 + 1.2, 1.7, off + 0.14, PAL.slate, 'paint', { bevel: 0.03 });
       B.box(0.5, 0.06, 0.05, -L / 2 + 1.2, 1.95, off + 0.26, PAL.yellow, 'paint');
       B.cyl(0.04, 0.04, h - 2.1, -L / 2 + 1.05, 2.1 + (h - 2.1) / 2, off + 0.12, PAL.darkSteel, 'metal', { seg: 6 });
-      D.quad(B.top, 0, h * 0.58, off + 0.065, 0, Math.min(L * 0.5, 4), Math.min(L * 0.5, 4) * 0.31, D.text('SEC ' + String(num).padStart(2, '0'), { bg: null, fg: '#2a2f33', w: 512, h: 160, font: '900 140px Bahnschrift, Impact, sans-serif' }));
+      if(!doors.length && h>5.2)D.quad(B.top, 0, floors===2?H1+.75:h-1.62, off + 0.081, 0, Math.min(L*.32,3.24),.69, D.text('SEC ' + String(num).padStart(2, '0'), { bg: null, fg: '#2a2f33', w: 512, h: 160, font: '900 140px Bahnschrift, Impact, sans-serif' }));
     }
     if (key === 'N' && o.logo !== false) D.quad(B.top, L * 0.28, h * 0.62, off + 0.065, 0, 1.6, 1.6, D.logo());
     B.pop();
@@ -143,6 +176,10 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   B.box(w, 0.36, d, 0, h - 0.18, 0, PAL.interior, 'concrete');
   B.box(w - 0.3, 0.06, d - 0.3, 0, h + 0.03, 0, 0x6f6c66, 'asphalt');
   solid(W, 0, h - 0.36, 0, w, 0.36, d, { kind: 'roof' });
+  for (let i=0;i<floors;i++) {
+    const floor = i*H1, ceiling = i===floors-1 ? h : H1;
+    W.rooms.push({x,z, w:w/2, d:d/2, y0:y+floor, y1:y+ceiling, lightY:y+ceiling-.64, tint:i?0xb0e3ff:0xffdeb5});
+  }
   // ceiling lights
   for (let i = -1; i <= 1; i += 2) B.box(Math.min(w * 0.5, 3), 0.05, 0.18, 0, h - 0.39, i * d * 0.2, 0, 'glow:fff1d6:5');
   // 2nd floor
@@ -174,35 +211,88 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   const R = rng;
   const ix = w / 2 - T - 0.6, iz = d / 2 - T - 0.6;
   // shelving along +X wall
-  if (w > 7) {
+  if (w > 7 && !doorSides.includes('E')) {
     const sh = Math.min(2.2, H1 - 0.6), len = Math.min(d - 2.5, 4);
     B.push(ix - 0.05, 0.15, 0);
-    for (const yy of [0.15, 0.85, 1.55]) if (yy < sh) B.box(0.6, 0.05, len, 0, yy + 0.3, 0, PAL.steel, 'metal');
-    for (const zz of [-len / 2, len / 2]) for (const xx of [-0.28, 0.28]) B.box(0.05, sh, 0.05, xx, sh / 2, zz, PAL.darkSteel, 'metal');
-    for (let k = 0; k < 4; k++) B.box(0.4, 0.3, 0.45, R.range(-0.1, 0.1), 0.3 + 0.15 + (k % 3) * 0.7 + 0.18, -len / 2 + 0.5 + k * len / 4, [PAL.ochre, PAL.teal, 0x6b6258][k % 3], 'paint', { bevel: 0.02 });
+    const shot={kind:'metal',ghost:true,shot:true,noAO:true};
+    for(const yy of [.45,1.15,1.85]) if(yy<sh){
+      B.box(.6,.05,len,0,yy,0,PAL.steel,'metal');
+      solid(W,0,yy-.025,0,.6,.05,len,shot);
+      B.box(.012,.043,len-.056,-.303,yy,0,accent,'paint');
+    }
+    for(const zz of [-len/2,len/2])for(const xx of [-.28,.28]){
+      B.box(.05,sh,.05,xx,sh/2,zz,PAL.darkSteel,'metal');
+      solid(W,xx,0,zz,.05,sh,.05,shot);
+    }
+    for(let k=0;k<5;k++){
+      const px=R.range(-.08,.08),py=.475+(k%3)*.7,pz=-len/2+.43+k*len/5;
+      const hh=k%2?.32:.235;
+      B.box(.409,hh,.46,px,py+hh*.5,pz,[PAL.ochre,PAL.teal,0x6b6258][k%3],'paint',{bevel:.02});
+      B.box(.42,.04,.47,px,py+hh-.036,pz,PAL.darkSteel,'metal');
+      B.box(.022,.067,.19,px-.201,py+hh*.5,pz,0xc7bba0,'paint');
+      solid(W,px,py,pz,.409,hh,.46,shot);
+    }
     B.pop();
-    solid(W, ix - 0.05, 0.15, 0, 0.65, sh, len, { kind: 'prop' });
+    solid(W, ix - 0.05,.15,0,.65,sh,len,{kind:'prop',noShot:true});
   }
-  // table + crate
-  B.box(1.6, 0.06, 0.8, -w * 0.12, 0.95, iz - 0.4, PAL.slate, 'paint');
-  for (const sx of [-0.72, 0.72]) for (const sz of [-0.32, 0.32]) B.box(0.05, 0.8, 0.05, -w * 0.12 + sx, 0.55, iz - 0.4 + sz, PAL.darkSteel, 'metal');
-  B.box(0.45, 0.3, 0.32, -w * 0.12 + 0.3, 1.13, iz - 0.4, 0x2a3035, 'metal', { bevel: 0.02 });
-  B.box(0.38, 0.22, 0.01, -w * 0.12 + 0.3, 1.15, iz - 0.4 + 0.165, 0, 'glow:5fe8ff:2.5');
+  // Keep a two-way lane clear between opposite doors.
+  const deskX = doorSides.includes('S') ? w * .215 : -.17*w;
+  B.push(deskX,0,iz-.36);
+  B.box(1.6,.08,.8,0,.95,0,PAL.slate,'paint');
+  for (const sx of [-.72,.72]) for (const sz of [-.32,.32])
+    B.box(.05,.8,.05,sx,.55,sz,PAL.darkSteel,'metal');
+  B.box(.45,.3,.32,.3,1.14,0,0x2a3035,'metal',{bevel:.02});
+  B.box(.38,.22,.01,.3,1.15,-.165,0,'glow:5fe8ff:2.5');
+  B.box(.54,.45,.74,-.35,.38,0,accent,'paint');
+  solid(W,0,.15,0,1.6,.84,.8,{kind:'prop',noShot:true});
+  const metal={kind:'metal',ghost:true,shot:true,noAO:true};
+  solid(W,0,.91,0,1.6,.08,.8,metal);
+  solid(W,.3,.99,0,.45,.3,.32,metal);
+  solid(W,-.35,.155,0,.54,.45,.74,metal);
+  B.pop();
+  // Shadowed lower wall panels and recessed overhead cable runs.
+  for(const [key,[ang,L,off]] of Object.entries(sides)){
+    B.push(0,0,0,ang);
+    const gap=doorSides.includes(key)?1.15:.05;
+    for(const side of [-1,1]){
+      const width=L*.5-gap-.32, mid=side*(gap+width*.5);
+      B.box(width,.78,.044,mid,.56,off-T-.018,0x293542,'paint');
+      B.box(width,.09,.047,mid,.93,off-T-.023,accent,'paint');
+    }
+    for(let f=0;f<floors;f++){
+      const ceil=f===floors-1?h-.4:H1-.28;
+      B.box(L-.6,.16,.16,0,ceil-.11,off-T-.12,0x242c35,'metal');
+      B.box(L-.7,.041,.04,0,ceil-.13,off-T-.215,accent,'paint');
+      if(!doorSides.includes(key)){
+        for(const px of [-.24*L,.24*L]) {
+          B.box(1.4,.14,.15,px,ceil-.26,off-T-.1,PAL.darkSteel,'metal');
+          B.box(1.22,.064,.024,px,ceil-.26,off-T-.19,0,f?'glow:9aeaff:4':'glow:ffdd94:4');
+        }
+      }
+    }
+    B.pop();
+  }
+  for(const side of [-1,1]){
+    const east=doorSides.includes('E');
+    B.box(east?w-1:.07,.009,east ? .07 : d-1,east?0:side*1.18,.175,east?side*1.18:0,0xd99233,'paint');
+  }
   interiorPts.push(local2world(W, -w * 0.15, 0.15, -d * 0.15), local2world(W, w * 0.12, 0.15, d * 0.1));
   // roof details
   const acN = Math.max(1, Math.floor(w * d / 45));
   for (let i = 0; i < acN; i++) {
     const ax = R.range(-w / 2 + 1.5, w / 2 - 1.5), az = R.range(-d / 2 + 1.5, d / 2 - 1.5);
+    if(o.linkSide && Math.abs(az)<2.2)continue;
     acUnit(W, ax, h + 0.06, az, R() < 0.5 ? 0 : PI / 2);
   }
   // vents
   for (let i = 0; i < 3; i++) {
     const vx = R.range(-w / 2 + 0.8, w / 2 - 0.8), vz = R.range(-d / 2 + 0.8, d / 2 - 0.8);
+    if(o.linkSide && Math.abs(vz)<1.83)continue;
     B.cyl(0.18, 0.2, 0.7, vx, h + 0.4, vz, PAL.steel, 'metal', { seg: 10 });
     B.cyl(0.28, 0.28, 0.06, vx, h + 0.78, vz, PAL.darkSteel, 'metal', { seg: 10 });
   }
   // rooftop solar array + communications radome for Frontier silhouette
-  if (w >= 10) {
+  if (w >= 10 && num%3===0) {
     const sx = w * 0.22, sz = -d * 0.16;
     B.box(3.4, 0.08, 2.1, sx, h + 0.95, sz, 0x162434, 'glass', { rx: 0.32 });
     B.box(3.52, 0.1, 2.22, sx, h + 0.91, sz, PAL.darkSteel, 'metal', { rx: 0.32 });
@@ -255,6 +345,7 @@ const CONT_COLORS = [0xa8432a, 0x2f6f8a, 0xc58f2e, 0x4f6b4a, 0x8a2f2f, 0x5a7a7c,
 export function container(W, x, z, y, alongX = true, color = null, o = {}) {
   const { B, D } = W;
   const L = 7.2, Wd = 2.8, H = 2.9;
+  if(W.district!=null)color=portColor(W.district);
   color = color ?? CONT_COLORS[(Math.abs(Math.round(x * 7 + z * 13))) % CONT_COLORS.length];
   B.push(x, y, z, alongX ? 0 : PI / 2);
   // body (corrugated)
@@ -276,12 +367,15 @@ export function container(W, x, z, y, alongX = true, color = null, o = {}) {
   }
   for (const zz of [-1, 1]) for (const yy of [0.5, 1.45, 2.4]) B.box(0.08, 0.16, 0.08, L / 2 - 0.02, yy, zz * (Wd / 2 - 0.2), 0x2c2e30, 'metal');
   // markings
+  if(W.district!=null)registry(W,x,z,L,H,Wd);
+  else {
   const id = 'BPXU ' + String(100000 + Math.abs(Math.round(x * 997 + z * 131)) % 899999) + ' ' + (Math.abs(Math.round(x + z)) % 9);
   for (const sz of [-1, 1]) {
     D.quad(B.top, -L * 0.18, H * 0.62, sz * (Wd / 2 + 0.005), sz > 0 ? 0 : PI, 3.6, 0.8, D.text('BPEX', { bg: null, fg: '#ece6da', w: 512, h: 120, font: '900 italic 104px Bahnschrift, Impact, sans-serif', sub: 'LOGISTICS // 07' }));
     D.quad(B.top, L * 0.32, H * 0.82, sz * (Wd / 2 + 0.005), sz > 0 ? 0 : PI, 1.5, 0.25, D.text(id, { bg: null, fg: '#e8e2d6', w: 512, h: 80, font: '700 60px Bahnschrift, Arial, sans-serif' }));
   }
   D.quad(B.top, L / 2 + 0.04, H * 0.78, -0.55, PI / 2, 0.9, 0.22, D.text(id.slice(0, 11), { bg: null, fg: '#e8e2d6', w: 384, h: 80, font: '700 56px Bahnschrift, Arial, sans-serif' }));
+  }
   B.pop();
   if (!o.noSolid) solid(W, x, y, z, alongX ? L : Wd, H, alongX ? Wd : L, { kind: 'container' });
   return H;
@@ -292,6 +386,11 @@ export function container(W, x, z, y, alongX = true, color = null, o = {}) {
 // ---------------------------------------------------------------------------------------------
 export function crate(W, x, z, y, h = 1.4, s = 2.0, ry = 0) {
   const { B } = W;
+  if(W.district!=null) {
+    coreCargo(W,x,z,y,h,s,ry);
+    solid(W,x,y,z,s,h,s,{kind:'crate'});
+    return;
+  }
   const col = [0x5b6a5a, 0x4c5b66, 0x6e6455, 0x5f5248][Math.abs(Math.round(x * 3 + z)) % 4];
   B.push(x, y, z, ry);
   B.box(s - 0.12, h - 0.12, s - 0.12, 0, h / 2, 0, col, 'paint', { vary: 0.1 });
@@ -307,6 +406,15 @@ export function crate(W, x, z, y, h = 1.4, s = 2.0, ry = 0) {
     B.box(s - 0.3, 0.06, 0.05, 0, h / 2, s / 2 - 0.04, fc, 'metal');
     const dlen = Math.hypot(s - 0.3, h - 0.3);
     B.box(dlen, 0.07, 0.04, 0, h / 2, s / 2 - 0.035, new THREE.Color(col).multiplyScalar(0.75).getHex(), 'paint', { rz: Math.atan2(h - 0.3, s - 0.3) });
+    for(const sg of [-1,1]){
+      const x=sg*(s*.5-.23);
+      B.box(.18,h-.24,.09,x,h*.5,s*.5-.007,0x555963,'metal');
+      for(const yy of [.29,h-.29]){
+        B.box(.22,.24,.1,x,yy,s*.5+.025,0xba651b,'paint');
+        B.box(.12,.065,.1,x,yy,s*.5+.036,0x161f29,'metal');
+      }
+    }
+    B.box(.57,.15,.04,0,h-.25,s*.5-.04,0x131b22,'metal');
     B.box(0.3, 0.06, 0.03, 0, h - 0.25, s / 2 - 0.02, 0, 'glow:58f0ff:3');
     B.pop();
   }
@@ -319,12 +427,13 @@ export function barrels(W, x, z, y, n = 3) {
   const cols = [0x2b5d8c, 0xb03a26, 0xc7962c, 0x4d6a4b];
   for (let i = 0; i < n; i++) {
     const a = (i / n) * PI * 2 + x, r = n > 1 ? 0.42 : 0;
-    const bx = x + Math.cos(a) * r, bz = z + Math.sin(a) * r, c = cols[(i + Math.round(x)) % cols.length];
+    const bx = x + Math.cos(a) * r, bz = z + Math.sin(a) * r, c = cols[Math.abs(i + Math.round(x)) % cols.length];
     B.cyl(0.3, 0.3, 0.92, bx, y + 0.46, bz, c, 'paint', { seg: 18, vary: 0.1 });
     for (const yy of [0.18, 0.46, 0.74]) B.torus(0.3, 0.018, bx, y + yy, bz, new THREE.Color(c).multiplyScalar(0.7).getHex(), 'paint', { rx: PI / 2 });
+    solid(W,bx,y,bz,.52,.93,.52,{kind:'barrel',ghost:true,shot:true,noAO:true});
     B.cyl(0.27, 0.27, 0.02, bx, y + 0.925, bz, 0x2a2a2a, 'metal', { seg: 18 });
   }
-  solid(W, x, y, z, 1.4, 0.95, 1.4, { kind: 'prop' });
+  solid(W,x,y,z,1.4,.95,1.4,{kind:'prop',noShot:true});
 }
 const JERSEY = [[-0.3, 0], [0.3, 0], [0.3, 0.08], [0.12, 0.3], [0.09, 0.82], [-0.09, 0.82], [-0.12, 0.3], [-0.3, 0.08]];
 export function barrier(W, x, z, y, ry = 0, L = 3) {
@@ -345,7 +454,7 @@ export function tower(W, x, z, y, h, o = {}) {
   const { B, D } = W;
   const accent = o.accent ?? PAL.rust;
   B.push(x, y, z);
-  B.box(4.2, 1.6, 4.2, 0, 0.2, 0, PAL.concreteDark, 'concrete', { bevel: 0.08, grad: 0.3 });
+  B.box(4.2, 3.6, 4.2, 0, -.8, 0, PAL.concreteDark, 'concrete', { bevel: 0.08, grad: 0.3 });
   B.cyl(1.55, 1.75, h - 1.8, 0, 1 + (h - 1.8) / 2, 0, PAL.offwhite, 'paint', { seg: 28 });
   for (let yy = 3; yy < h - 2; yy += 3.2) B.cyl(1.6, 1.6, 0.25, 0, yy, 0, accent, 'paint', { seg: 28 });
   B.cyl(1.82, 1.82, 0.5, 0, h - 0.6, 0, PAL.darkSteel, 'metal', { seg: 28 });
@@ -371,7 +480,8 @@ export function tower(W, x, z, y, h, o = {}) {
   // decal
   D.quad(B.top, 0, h * 0.45, 1.79, 0, 1.6, 0.55, D.text(o.label || 'RELAY', { bg: '#1f252a', fg: '#f2ede4', w: 384, h: 128, stripe: '#e0482a' }));
   B.pop();
-  solid(W, x, y - 0.6, z, 3.8, h + 0.6, 3.8, { kind: 'tower' });
+  solid(W,x,y-2.6,z,4.2,3.6,4.2,{kind:'base'});
+  solid(W,x,y+.99,z,3.42,h-.99,3.42,{kind:'tower'});
   // platform is walkable (reachable via jump pads): thin collision ring approximated by a slab
   solid(W, x, y + h - 0.34, z, 4.8, 0.2, 4.8, { kind: 'platform', noAO: true });
 }
@@ -391,6 +501,21 @@ export function relay(W, y) {
     // core
     B.cyl(1.4, 1.7, H, 0, H / 2 + 1, 0, PAL.offwhite, 'paint', { seg: 24 });
     for (let yy = 4; yy < H; yy += 4) B.cyl(1.55, 1.55, 0.4, 0, yy, 0, PAL.rust, 'paint', { seg: 24 });
+    for(let side=0;side<4;side++){
+      B.push(0,0,0,side*PI/2);
+      B.box(2.98,11.6,.22,0,10.2,1.81,0x282e36,'metal');
+      B.box(2.76,11.44,.08,0,10.2,1.98,sx>0?0xc33118:0x096179,'paint');
+      for(let j=0;j<3;j++)for(const dir of [-1,1]){
+        B.box(1.49,.37,.05,dir*.58,7.3+j*.83,2.06,0xf9efe0,'paint',{rz:dir*.59});
+      }
+      for(const dir of [-1,1]){
+        B.box(.076,9.8,.09,dir*1.43,10.18,2.06,0,'glow:ffa651:4');
+        B.box(.33,4.6,.42,dir*1.21,3.09,1.82,0x444c53,'paint');
+        for(let j=0;j<6;j++)B.box(.31,.13,.12,dir*1.21,2.7+j*.31,2.06,0xf6a327,'paint',{rz:dir*.33});
+      }
+      D.quad(B.top,0,12.4,2.07,0,2.45,2.79,D.text(sx>0?'02':'01',{fg:'#fff1d9',w:512,h:512,font:'900 410px Bahnschrift, sans-serif'}));
+      B.pop();
+    }
     // lattice legs
     const legs = [[-2.2, -2.2], [2.2, -2.2], [2.2, 2.2], [-2.2, 2.2]];
     for (const [lx, lz] of legs) B.rod(new THREE.Vector3(lx, 1.2, lz), new THREE.Vector3(lx * 0.45, H + 1, lz * 0.45), 0.12, PAL.darkSteel, 'metal', 8);
@@ -473,26 +598,31 @@ export function turbine(W, x, z, y, h, M, GeoBuilderCls) {
 // ---------------------------------------------------------------------------------------------
 // Billboard scaffold with big '07' chevron banner
 // ---------------------------------------------------------------------------------------------
-export function billboard(W, x, z, y, ry) {
+export function billboard(W, x, z, y, ry, index=0) {
   const { B, D } = W;
   B.push(x, y, z, ry);
   const Hb = 15;
+  for (const sx of [-3.6,3.6]) for(const sz of [-.8,.8]){
+    B.box(.51,.67,.51,sx,.24,sz,0x484c4d,'concrete');
+    solid(W,sx,-.1,sz,.51,.67,.51,{kind:'base'});
+    solid(W,sx,.56,sz,.18,Hb-.56,.18,{kind:'metal'});
+  }
+  solid(W,0,Hb-1.6,0,9.4,5.6,.25,{kind:'metal',noAO:true});
   for (const sx of [-3.6, 3.6]) for (const sz of [-0.8, 0.8]) B.box(0.18, Hb, 0.18, sx, Hb / 2, sz, PAL.darkSteel, 'metal');
-  for (let yy = 1.5; yy < Hb; yy += 2.2) {
+  for (let yy = 3.5; yy < Hb; yy += 2.2) {
     for (const sz of [-0.8, 0.8]) B.box(7.4, 0.1, 0.1, 0, yy, sz, PAL.steel, 'metal');
     for (const sx of [-3.6, 3.6]) B.box(0.1, 0.1, 1.7, sx, yy, 0, PAL.steel, 'metal');
   }
   B.box(9.4, 5.6, 0.25, 0, Hb + 1.2, 0, 0x1e2328, 'paint');
   B.box(9.6, 0.2, 0.4, 0, Hb + 4.1, 0, PAL.darkSteel, 'metal');
   for (const s of [1, -1]) {
-    D.quad(B.top, -2.4, Hb + 1.2, s * 0.14, s > 0 ? 0 : PI, 4.2, 4.2, D.chevron('#e0482a'));
-    D.quad(B.top, 2.2, Hb + 1.9, s * 0.14, s > 0 ? 0 : PI, 4.6, 2.4, D.text('07', { bg: null, fg: '#f2ede4', w: 384, h: 200, font: '900 italic 200px Bahnschrift, Impact, sans-serif' }));
-    D.quad(B.top, 2.2, Hb - 0.4, s * 0.14, s > 0 ? 0 : PI, 4.6, 0.7, D.text('FRONTIER LEAGUE', { bg: null, fg: '#e0482a', w: 768, h: 110, font: '800 84px Bahnschrift, Arial, sans-serif' }));
+    D.quad(B.top, -2.4, Hb + 1.2, s * 0.14, s > 0 ? 0 : PI, 4.2, 4.2, D.chevron(['#e0a026','#3ba7b8','#e0482a','#47b77b'][index]));
+    D.quad(B.top, 2.2, Hb + 1.9, s * 0.14, s > 0 ? 0 : PI, 4.6, 2.4, D.text(['04','12','08','36'][index], { bg: null, fg: '#f2ede4', w: 384, h: 200, font: '900 italic 200px Bahnschrift, Impact, sans-serif' }));
+    D.quad(B.top, 2.2, Hb - 0.4, s * 0.14, s > 0 ? 0 : PI, 4.6, 0.7, D.text(['CARGO DISTRICT','OBSERVATORY','REFINERY','CRYO STATION'][index], { bg: null, fg: '#f9e6c4', w: 768, h: 110, font: '800 84px Bahnschrift, Arial, sans-serif' }));
   }
   for (const sx of [-4, 0, 4]) { B.box(0.4, 0.25, 0.5, sx, Hb + 4.4, 0.5, PAL.darkSteel, 'metal'); B.box(0.3, 0.05, 0.3, sx, Hb + 4.28, 0.6, 0, 'glow:fff0d0:6'); }
   B.pop();
-  const along = Math.abs(Math.sin(ry)) < 0.5;
-  solid(W, x, y, z, along ? 7.6 : 2, Hb - 1, along ? 2 : 7.6, { kind: 'scaffold', noAO: false, ghost: false });
+
 }
 
 // floodlight mast
@@ -512,7 +642,9 @@ export function mast(W, x, z, y, h = 42) {
   B.box(3.6, 1.8, 0.4, 0, h + 0.6, 0, PAL.darkSteel, 'metal');
   for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) B.box(0.9, 0.6, 0.08, -1.2 + i * 1.2, h + 0.25 + j * 0.75, 0.22, 0, 'glow:fff3dc:7');
   B.pop();
-  solid(W, x, y - 0.5, z, 2.4, h, 2.4, { kind: 'pole' });
+  solid(W,x,y-.5,z,2.4,1,2.4,{kind:'base'});
+  solid(W,x,y+.5,z,2.05,h-.5,2.05,{kind:'pole',noShot:true,noAO:true});
+  solid(W,x,y+h-.3,z,3.6,1.8,.4,{kind:'metal',noAO:true});
 }
 
 // launch pad (jump pad)
@@ -538,4 +670,192 @@ export function pole(W, x, z, y, ry) {
   for (const s of [-0.9, 0, 0.9]) B.cyl(0.05, 0.05, 0.22, s, 8.6, 0, 0xd8d2c4, 'paint', { seg: 6 });
   B.pop();
   return [-0.9, 0, 0.9].map((s) => new THREE.Vector3(x + Math.cos(ry) * s, y + 8.62, z - Math.sin(ry) * s));
+}
+
+// Roof silhouettes double as navigation cues for the four industrial districts.
+export function facility(W,x,y,z,kind,accent){
+  const {B}=W, steel=0x263440, white=0xe1e4db, amber=0xff9f10;
+  B.push(x,y,z);
+  const deck=(w,d,h,px,pz,col)=>{
+    B.box(w,h,d,px,h/2,pz,col,'paint',{bevel:.085,seg:1});
+    solid(W,px,0,pz,w,h,d,{kind:'platform'});
+  };
+  if(kind===0){ // distillery
+    for(const i of [-1,0,1]){
+      const h=7+3*Math.cos(i*2)+i*1.4;
+      W.vents.push({x:x+i*2.8, y:y+h, z:z-1});
+      B.push(i*2.8,0,-1);
+      B.cyl(.68,1.07,h,0,h/2,0,white,'paint');
+      solid(W,0,0,0,1.57,h,1.57,{kind:'tower'});
+      for(const j of [.36,.66,.91]){
+        const r=1.1-.39*j;
+        B.cyl(r,r,.63,0,h*j,0,accent,'paint');
+        B.cyl(r+.04,r+.04,.12,0,h*j-.36,0,steel,'metal');
+      }
+      B.cyl(.75,.75,.22,0,h,0,steel,'metal');
+      B.cyl(.69,.69,.065,0,h-.22,0,0,'glow:ff9732:4');
+      B.pop();
+    }
+  } else if(kind===1){ // gantry crane
+    const yellow=0xf29b16;
+    deck(2.4,2.4,5,-2,0,steel);
+    B.push(-2,0,0,.22);
+    for(const i of [-1,1]){
+      B.box(1.16,5.6,.28,0,2.83,i*1.19,yellow,'paint');
+      for(let j=0;j<9;j++) B.box(1.08,.24,.15,0,.52+j*.54,i*1.36,steel,'paint',{rz:.41});
+      for(const h of [5.38,6.78]) B.box(15,.28,.23,2.7,h,i*.6,yellow,'paint');
+      for(let j=0;j<13;j++) B.box(.15,1.78,.14,-4.16+j*1.13,6.08,i*.61,steel,'metal',{rz:j%2?.67:-.67});
+      B.rod(new THREE.Vector3(0,9.4,i*.44),new THREE.Vector3(9,6.77,i*.5),.044,steel);
+      B.rod(new THREE.Vector3(0,9.4,i*.44),new THREE.Vector3(-4.3,6.77,i*.5),.044,steel);
+      B.box(.19,3,.17,0,8,i*.43,yellow,'paint');
+    }
+    B.box(2.7,2.3,2.26,-3.52,5.79,0,steel,'paint',{bevel:.12});
+    B.box(1.64,1.26,1.7,1.48,5.25,0,steel,'glass');
+    B.box(1.85,.3,1.94,1.48,4.52,0,yellow,'paint');
+    B.cyl(.047,.047,3,8,3.96,0,steel);
+    B.box(.81,.67,.56,8,2.4,0,yellow,'paint',{bevel:.12});
+    B.sphere(.13,0,9.67,0,0,'glow:ff2a14:10');
+    B.pop();
+  } else if(kind===2){ // observatory
+    deck(5,5,2.1,0,0,steel);
+    B.cyl(3,3,.54,0,2.16,0,accent,'paint',{seg:32});
+    const dome=new THREE.IcosahedronGeometry(2.94,3);
+    const pos=dome.attributes.position,colors=[];
+    for(let i=0;i<pos.count;i+=3){
+      const color=new THREE.Color(i%21?white:0x9aaab1);
+      for(let j=0;j<3;j++)colors.push(color.r,color.g,color.b);
+    }
+    dome.computeVertexNormals();
+    dome.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+    B.geo(dome,0,2.43,0,0xffffff,'paint',{keepColor:true});
+    solid(W,0,2,0,4.37,3.35,4.37,{kind:'tower'});
+    B.torus(2.99,.045,0,2.47,0,0,'glow:5fe8ff:5',{rx:PI/2});
+  } else { // cryogenics
+    for(const side of [-1,1]){
+      B.push(side*2.14,0,0);
+      B.cyl(1.63,1.63,4.3,0,2.15,0,accent,'paint',{seg:24});
+      B.sphere(1.62,0,4.22,0,white,'paint',{sy:.57,seg:24});
+      for(const y of [.4,1.9,3.78,4.2]) B.cyl(1.73,1.73,.2,0,y,0,steel,'metal',{seg:24});
+      for(let i=0;i<8;i++){B.push(0,0,0,i*PI/4);B.box(.13,3.9,.2,0,2,1.64,white,'paint');B.pop();}
+      solid(W,0,0,0,2.95,5,2.95,{kind:'tower'});
+      B.pop();
+    }
+  }
+  B.pop();
+}
+
+// North rim solar collector. All supports and vanes stay outside the walkable circle.
+export function collector({B}) {
+  const steel=0x1c3440, orange=0xe75521, ivory=0xe9e6d5;
+  B.push(79,0,-171,-.43);
+  for (const side of [-1,1]) {
+    const x=side*22;
+    B.box(11,60,11,x,22,0,steel,'metal',{bevel:.7,seg:1});
+    B.box(7,48,12,x,22,0,ivory,'paint',{bevel:.4,seg:1});
+    B.box(4,27,.5,x,24,6,orange,'paint');
+    for(let j=0;j<9;j++) B.box(9,1,12.6,x,4+4*j,0,steel,'metal');
+    B.cyl(5,5,13,x,52,0,orange,'paint',{rx:PI/2});
+    B.cyl(3.78,3.78,13.4,x,52,0,steel,'metal',{rx:PI/2});
+    B.cyl(2.61,2.61,14,x,52,0,ivory,'paint',{rx:PI/2});
+    B.torus(1.97,.21,x,52,7.06,0,'glow:58dcff:4');
+    B.cyl(1.53,1.53,14.22,x,52,0,steel,'metal',{rx:PI/2});
+    B.box(16,23,14,x,1,0,0x575863,'concrete',{bevel:.7,seg:1});
+    for(const k of [-1,1]){
+      B.rod(new THREE.Vector3(x+side*14,0,k*4),new THREE.Vector3(x,47,k*4),1.44,steel);
+      B.rod(new THREE.Vector3(x+side*21,0,k*4),new THREE.Vector3(x,46,k*4),.28,steel);
+    }
+    B.rod(new THREE.Vector3(0,54,0),new THREE.Vector3(side*20,54,0),.7,steel);
+  }
+  B.push(0,54,0,0,-.24);
+  for(const z of [-2,2]) B.torus(27,1.3,0,0,z,steel);
+  B.torus(23,.43,0,0,2,0,'glow:59eaff:4');
+  for(let i=0;i<36;i++){
+    B.push(0,0,0,0,0,i*PI/18);
+    const col=i%9<3?orange:ivory;
+    B.box(4.54,4.3,5.8,0,26.4,0,col,'paint',{bevel:.22,seg:1});
+    B.box(3.7,1.2,.62,0,26.9,2.96,steel,'metal');
+    if(i%3===0){
+      B.box(1.7,7,6.8,0,26.7,0,steel,'metal');
+      B.box(1.1,3,.31,0,27.5,3.43,0,'glow:ffad53:5');
+      B.rod(new THREE.Vector3(0,24,1),new THREE.Vector3(0,3,1),.14,steel);
+    }
+    if(i%9>0) B.box(3.26,6,.52,0,20.7,0,0x276e88,'glass',{ry:.39});
+    B.pop();
+  }
+  for (const [r,d,c] of [[5,3,steel],[3.6,4,orange],[2.6,5,ivory]]) B.cyl(r,r,d,0,0,0,c,'paint',{rx:PI/2});
+  B.cyl(1.75,1.75,5.4,0,0,0,0,'glow:65efff:8',{rx:PI/2});
+  B.pop(); B.pop();
+}
+
+// Cross the north road on a service deck. Both approaches clear the traffic lane.
+export function northSpan(W){
+  const {B,D}=W, h=5.34;
+  const steel=0x28333b, trim=0xb6c5bd, paint=0xb8451a, yellow=0xe1a12c;
+  const beam=(a,b,r=.055,c=steel)=>B.rod(new THREE.Vector3(...a),new THREE.Vector3(...b),r,c,'metal',8);
+  B.push(0,0,-48);
+  B.box(13.44,.26,3.84,0,h-.13,0,0x717a78,'plate');
+  solid(W,0,h-.26,0,13.44,.26,3.84,{kind:'bridge',noAO:true});
+  for(const side of [-1,1]){
+    const x=side*5.21;
+    for(const dz of [-1.53,1.53]){
+      B.box(.49,h+.37,.49,x,h*.5-.15,dz,steel,'metal',{bevel:.029});
+      B.box(.84,1.36,.82,x,.41,dz,0x878178,'concrete',{grad:.5});
+      B.box(.88,.18,.86,x,1.1,dz,yellow,'paint');
+      B.box(.8,.1,.8,x,h-.62,dz,trim,'metal');
+      solid(W,x,-.38,dz,.84,1.55,.82,{kind:'base'});
+      solid(W,x,1,dz,.49,h-1,.49,{kind:'metal'});
+      beam([x,h-2,dz],[x*.61,h-.38,dz],.185);
+    }
+    const z=side*1.85;
+    B.box(13.42,.47,.24,0,h-.29,z,steel,'metal');
+    B.box(13.52,.105,.264,0,h-.425,z,paint,'paint');
+    B.box(13.46,.095,.264,0,h-.087,z,yellow,'paint');
+    B.box(7.84,.78,.135,0,h+.345,z,0x3b464b,'paint',{bevel:.037});
+    B.box(7.55,.05,.025,0,h+.69,z+side*.079,0,'glow:9aeaff:4');
+    solid(W,0,h-.5,z,7.84,1.23,.16,{kind:'metal',noAO:true});
+    for(let i=-3;i<=3;i++){
+      B.box(.088,1.03,.088,i*1.25,h+.52,z,steel,'metal');
+      B.box(.29,.085,.16,i*1.25,h-.213,z,trim,'metal');
+    }
+    B.box(7.7,.067,.09,0,h+1.02,z,yellow,'paint');
+    D.quad(B.top,0,h+.32,z+side*.082,side>0?0:PI,4.84,.58,D.text('R-02    NORTH LINK',{w:640,h:80,font:'900 64px Bahnschrift,Arial',bg:'#21313e',stripe:'#e58429'}));
+    for(const dx of [-3.25,3.25])D.quad(B.top,dx,h+.325,z+side*.082,side>0?0:PI,.88,.53,D.hazard(192,96));
+    for(const dx of [-2.42,0,2.42]){
+      B.box(1.8,.14,.41,dx,h-.314,z*.59,steel,'metal');
+      B.box(1.71,.067,.32,dx,h-.37,z*.59,0,'glow:fff1d6:5');
+    }
+    // The stairs climb in opposite directions. A solid steel stringer supports each tread.
+    const n=22, run=.385, dz=-side, approach=1.92+n*run;
+    const floor=-.027;
+    for(let i=0;i<n;i++){
+      const z=dz*(approach-(i+.5)*run), top=floor+(i+1)*(h-floor)/n;
+      B.box(2.03,.14,run+.022,x,top-.07,z,0x707879,'plate');
+      B.box(2.02,.048,.059,x,top-.023,z+dz*(run-.052)*.5,i%4?trim:yellow,'paint');
+      B.box(1.94,.196,.043,x,top-.176,z+dz*(run-.045)*.5,steel,'metal');
+      solid(W,x,top-.239,z,2.03,.239,run,{kind:'tread',noAO:true});
+      for(const hor of [-1,1])if(i%4===0||i===n-1){
+        B.box(.064,1.17,.064,x+hor*.972,top+.388,z,steel,'metal');
+        B.box(.088,.15,.081,x+hor*.972,top+.7,z,paint,'paint');
+      }
+      if(i===10){
+        B.box(.23,top+.25,1.07,x,top*.5-.17,z,steel,'metal');
+        solid(W,x,-.28,z,.23,top+.19,1.07,{kind:'metal'});
+      }
+    }
+    for(const hor of [-1,1]){
+      const xx=x+hor*.972;
+      for(const hh of [-.25,.94])beam([xx,floor+hh+.15,dz*approach],[xx,h+hh+.11,dz*1.92],hh<0?.124:.045,hh<0?steel:yellow);
+    }
+    // Bridge landings step through the opening cut into each parapet.
+    const curb=side<0?5.29:5.91;
+    const stepX=side<0?-7.035:6.175, top=side<0?4.97:5.63;
+    B.box(.69,.32,3.0,stepX,top-.16,0,0x717371,'plate');
+    B.box(.054,.036,2.94,stepX-.315,top,0,yellow,'paint');
+    solid(W,stepX,top-.32,0,.69,.32,3.0,{kind:'stair',noAO:true});
+    for(const dz of [-1.6,1.6]){
+      B.box(.25,1.15,.24,side*6.44,curb+.49,dz,steel,'paint');
+      B.box(.268,.16,.246,side*6.44,curb+1,dz,0,'glow:ff9e2a:6');
+    }
+  }
+  B.pop();
 }

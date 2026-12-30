@@ -21,7 +21,7 @@ float hexGrid(vec2 uv){
   return 1. - smoothstep(.02, .07, d);
 }
 void main(){
-  float ang = atan(vW.z, vW.x);
+  float ang = vUv.x * 6.2831853;
   vec2 p = vec2(ang * uR * .14, vW.y * .14);
   float hex = hexGrid(p + vec2(0., -uTime * .28));
   float scan = .5 + .5 * sin(vW.y * .35 - uTime * 3.5);
@@ -33,7 +33,7 @@ void main(){
   vec3 c1 = vec3(1.0, .24, .05), c2 = vec3(1.0, .62, .22);
   vec3 col = mix(c1, c2, groundBurn * .5 + hex * .4);
   float energy = groundBurn + (.10 + hex * (.28 + .18 * scan)) * hFade;
-  float a = clamp(energy, 0., .92) * uOpacity * (.32 + near * .68);
+  float a = clamp(energy, 0., .92) * uOpacity * (.12 + near * .88);
   gl_FragColor = vec4(col * 2.4 * a, a);
 }`;
 

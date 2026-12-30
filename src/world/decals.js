@@ -1,5 +1,5 @@
 // Signage/decal atlas: draws text & graphics into one canvas atlas and emits textured quads,
-// so all decals in the world are a single draw call.
+// shelves are packed by height and spill over to another texture when full.
 import * as THREE from 'three';
 
 export class Decals {
@@ -8,24 +8,34 @@ export class Decals {
     this.canvas = document.createElement('canvas');
     this.canvas.width = this.canvas.height = size;
     this.ctx = this.canvas.getContext('2d');
-    this.x = 0; this.y = 0; this.rowH = 0;
+    this.shelves=[]; this.bottom=0; this.next=null;
     this.cache = new Map();
     this.pos = []; this.nrm = []; this.uv = []; this.col = [];
   }
   alloc(w, h) {
-    if (this.x + w > this.size) { this.x = 0; this.y += this.rowH + 2; this.rowH = 0; }
-    const r = { x: this.x, y: this.y, w, h };
-    this.x += w + 2; this.rowH = Math.max(this.rowH, h);
+    let shelf=null;
+    for (const row of this.shelves) if(row.x+w+4<=this.size && row.h>=h && (!shelf||row.h<shelf.h))shelf=row;
+    if(!shelf && this.bottom+h+4<=this.size){
+      shelf={x:2,y:this.bottom+2,h};this.shelves.push(shelf);this.bottom+=h+4;
+    }
+    if(!shelf)return null;
+    const r={x:shelf.x,y:shelf.y,w,h};shelf.x+=w+4;
     return r;
   }
   region(key, w, h, draw) {
     if (this.cache.has(key)) return this.cache.get(key);
     const r = this.alloc(w, h), c = this.ctx;
+    if(!r){
+      const extra=this.next||(this.next=new Decals(this.size));
+      const region=extra.region(key,w,h,draw);
+      this.cache.set(key,region);
+      return region;
+    }
     c.save(); c.translate(r.x, r.y); c.beginPath(); c.rect(0, 0, w, h); c.clip();
     draw(c, w, h);
     c.restore();
     const S = this.size;
-    const reg = { u0: (r.x + 0.5) / S, v0: 1 - (r.y + h - 0.5) / S, u1: (r.x + w - 0.5) / S, v1: 1 - (r.y + 0.5) / S, aspect: w / h };
+    const reg = { owner:this,u0: (r.x + 0.5) / S, v0: 1 - (r.y + h - 0.5) / S, u1: (r.x + w - 0.5) / S, v1: 1 - (r.y + 0.5) / S, aspect: w / h };
     this.cache.set(key, reg);
     return reg;
   }
@@ -68,6 +78,7 @@ export class Decals {
   }
   // emit a quad using a builder transform matrix (local position, facing local +Z rotated by ry)
   quad(matrix, x, y, z, ry, w, h, reg, color = 0xffffff, rx = 0) {
+    if(reg.owner!==this)return reg.owner.quad(matrix,x,y,z,ry,w,h,reg,color,rx);
     const m = new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, 0, 'YXZ')), new THREE.Vector3(1, 1, 1));
     if (matrix) m.premultiply(matrix);
     const n = new THREE.Vector3(0, 0, 1).transformDirection(m);
@@ -90,6 +101,7 @@ export class Decals {
     const mesh = new THREE.Mesh(g, mat);
     mesh.receiveShadow = true;
     mesh.name = 'decals';
+    if(this.next)mesh.add(this.next.build());
     return mesh;
   }
 }

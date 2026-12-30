@@ -1,7 +1,7 @@
 // Static collision world: axis-aligned boxes in a uniform grid + terrain heightfield.
 // Used for unit movement, floors, line-of-sight and hitscan.
 import * as THREE from 'three';
-import { heightAt } from './terrain.js';
+import { heightAt, pavedAt, roadDist } from './terrain.js';
 
 export const STEP = 0.45; // max step-up height
 const CELL = 8, ORIGIN = -320, N = 80;
@@ -9,21 +9,8 @@ export const boxes = [];
 const grid = Array.from({ length: N * N }, () => []);
 let stamp = 1;
 
-// ---- terrain height cache (bilinear) ----
-const HS = 1, HN = 641, HO = -320;
-let hgrid = null;
-export function buildHeightCache() {
-  hgrid = new Float32Array(HN * HN);
-  for (let j = 0; j < HN; j++) for (let i = 0; i < HN; i++) hgrid[j * HN + i] = heightAt(HO + i * HS, HO + j * HS);
-}
-export function ground(x, z) {
-  if (!hgrid) return heightAt(x, z);
-  let fx = (x - HO) / HS, fz = (z - HO) / HS;
-  if (fx < 0 || fz < 0 || fx >= HN - 1 || fz >= HN - 1) return heightAt(x, z);
-  const i = fx | 0, j = fz | 0; fx -= i; fz -= j;
-  const a = hgrid[j * HN + i], b = hgrid[j * HN + i + 1], c = hgrid[(j + 1) * HN + i], d = hgrid[(j + 1) * HN + i + 1];
-  return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
-}
+// Shared triangular heightfield for movement, ballistics and rendering.
+export const ground=heightAt;
 
 export function addBox(minX, minZ, maxX, maxZ, y0, y1, o = {}) {
   const b = { minX, minZ, maxX, maxZ, y0, y1, id: boxes.length, ...o };
@@ -50,9 +37,35 @@ export function floorAt(x, z, y, r = 0.38) {
   let f = ground(x, z);
   query(x - r, z - r, x + r, z + r, _q);
   for (const b of _q) {
-    if (b.y1 <= y + STEP && b.y1 > f && x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ && !b.noFloor) f = b.y1;
+    if (!b.ghost && b.y1 <= y + STEP && b.y1 > f && x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ && !b.noFloor) f = b.y1;
   }
   return f;
+}
+// Match the sound to the actual supporting collider, including low floors.
+export function footSurface(u) {
+  query(u.x-.31,u.z-.31,u.x+.31,u.z+.31,_q);
+  for(const b of _q) {
+    if (b.ghost || b.noFloor || Math.abs(b.y1-u.y)>.1 ||
+        u.x+.31<b.minX || u.x-.31>b.maxX || u.z+.31<b.minZ || u.z-.31>b.maxZ) continue;
+    return ['floor','rock','base','stair','barrier'].includes(b.kind) ? 'concrete':'metal';
+  }
+  if(Math.hypot(u.x,u.z)<141 && roadDist(u.x,u.z)<3.68)return 'asphalt';
+  return pavedAt(u.x,u.z)?'concrete':'sand';
+}
+
+// A separate box probe keeps the current bullet impact (hitInfo) intact.
+const acousticDir = new THREE.Vector3();
+export function acousticWall(o, p) {
+  const d = acousticDir.set(p.x-o.x,(p.y??o.y)-o.y,p.z-o.z);
+  const len=d.length();
+  if (len<1) return false;
+  d.divideScalar(len);
+  query(Math.min(o.x,p.x),Math.min(o.z,p.z),Math.max(o.x,p.x),Math.max(o.z,p.z),_q);
+  for (const b of _q) {
+    if ((b.ghost&&!b.shot)||b.noShot||b.y1<Math.min(o.y,p.y)) continue;
+    if (rayBox(o,d,b,len-.18)>=0) return true;
+  }
+  return false;
 }
 // is a point free of solid boxes (for spawn spots)
 export function freeAt(x, z, margin = 0.6, y = null) {
@@ -72,9 +85,55 @@ export function topAt(x, z) {
 }
 
 // Move a unit {x,y,z,vx,vy,vz,ground,height} with radius r; gravity applied by caller.
+// Slide the capsule around the rounded lip of an open doorway. This only
+// applies within a small lateral tolerance and cannot push through cover.
+const clearance=[];
+function passJamb(u,b,axis,r,H,dt){
+  if(b.jambX==null)return false;
+  const crossX=b.maxX-b.minX<b.maxZ-b.minZ;
+  if(crossX!==(axis===0))return false;
+  const value=crossX?u.z:u.x,edge=crossX?b.jambZ:b.jambX;
+  const d=value-edge, overlap=r-Math.abs(d);
+  if(overlap<0||overlap>.192)return false;
+  const dir=Math.sign(d);
+  if(dir*(crossX?u.vz:u.vx)<-1.3)return false;
+  const adjust=dir*Math.min(overlap+.002,Math.hypot(u.vx,u.vz)*dt*.86+.002);
+  const x=crossX?u.x:u.x+adjust,z=crossX?u.z+adjust:u.z;
+  for(const q of query(x-r,z-r,x+r,z+r,clearance)){
+    if(q===b||q.ghost||q.y1<=u.y+STEP||q.y0>=u.y+H)continue;
+    if(x+r>q.minX&&x-r<q.maxX&&z+r>q.minZ&&z-r<q.maxZ)return false;
+  }
+  u.x=x;u.z=z;
+  return Math.abs(adjust)>=overlap;
+}
+// A square movement envelope catches the front corners of otherwise open
+// lanes. At an exposed corner use the actual cylinder and keep the tangent.
+function roundCorner(u,b,r,H){
+  if(b.jambX!=null||b.kind==='stair')return false;
+  const dx=u.x<b.minX?u.x-b.minX:u.x>b.maxX?u.x-b.maxX:0;
+  const dz=u.z<b.minZ?u.z-b.minZ:u.z>b.maxZ?u.z-b.maxZ:0;
+  if(!dx||!dz)return false;
+  const dd=dx*dx+dz*dz;
+  if(dd>=r*r)return true;
+  const d=Math.sqrt(dd),nx=dx/d,nz=dz/d;
+  const x=u.x+nx*(r+.0006-d),z=u.z+nz*(r+.0006-d);
+  for(const other of query(x-r,z-r,x+r,z+r,clearance)){
+    if(other===b||other.ghost||other.y1<=u.y+STEP||other.y0>=u.y+H)continue;
+    const rx=Math.max(other.minX-x,0,x-other.maxX),rz=Math.max(other.minZ-z,0,z-other.maxZ);
+    if(rx*rx+rz*rz<r*r-1e-6)return false;
+  }
+  u.x=x;u.z=z;
+  const into=u.vx*nx+u.vz*nz;
+  if(into<0){
+    u.vx-=nx*into;u.vz-=nz*into;
+    if(Math.abs(nx)>.978)u.blockedX=true;
+    if(Math.abs(nz)>.978)u.blockedZ=true;
+  }
+  return true;
+}
 export function moveUnit(u, dt, r = 0.4, boundR = 176) {
   const sp = Math.hypot(u.vx, u.vz);
-  const n = Math.min(8, Math.ceil(Math.max(1, (sp * dt) / 0.3)));
+  const n = Math.min(10,Math.ceil(Math.max(1,sp*dt/.178)));
   const sdt = dt / n, H = u.height || 1.8;
   for (let s = 0; s < n; s++) {
     for (const ax of [0, 1]) {
@@ -83,6 +142,7 @@ export function moveUnit(u, dt, r = 0.4, boundR = 176) {
       for (const b of _q) {
         if (b.ghost || b.y1 <= u.y + STEP || b.y0 >= u.y + H) continue;
         if (u.x + r > b.minX && u.x - r < b.maxX && u.z + r > b.minZ && u.z - r < b.maxZ) {
+          if(passJamb(u,b,ax,r,H,sdt)||roundCorner(u,b,r,H))continue;
           if (ax === 0) { u.x = u.vx > 0 ? b.minX - r - 0.001 : u.vx < 0 ? b.maxX + r + 0.001 : (u.x < (b.minX + b.maxX) / 2 ? b.minX - r : b.maxX + r); u.blockedX = true; }
           else { u.z = u.vz > 0 ? b.minZ - r - 0.001 : u.vz < 0 ? b.maxZ + r + 0.001 : (u.z < (b.minZ + b.maxZ) / 2 ? b.minZ - r : b.maxZ + r); u.blockedZ = true; }
         }
@@ -113,6 +173,45 @@ export function moveUnit(u, dt, r = 0.4, boundR = 176) {
 
 // ---- ray casting ----
 const _inv = new THREE.Vector3();
+const probe=new THREE.Ray(), ta=new THREE.Vector3(),tb=new THREE.Vector3(),tc=new THREE.Vector3(),thit=new THREE.Vector3();
+const crossNormal=new THREE.Vector3();
+// Merged scenery retains a small spatial index of only the irregular faces used as cover.
+// Movers keep their simpler stepped supports. Shots and sight lines use the visible silhouette.
+export function traceSurface(geo,kind='rock'){
+  const attr=geo.attributes.position, index=geo.index.array, chunks=[];
+  geo.computeBoundingBox();
+  const {min,max}=geo.boundingBox;
+  for(let begin=0;begin<index.length;begin+=120){
+    const bb=new THREE.Box3(),end=Math.min(begin+120,index.length);
+    for(let i=begin;i<end;i++)bb.expandByPoint(ta.fromBufferAttribute(attr,index[i]));
+    chunks.push({begin,end,bb});
+  }
+  return addBox(min.x,min.z,max.x,max.z,min.y,max.y,{
+    ghost:true,shot:true,noAO:true,kind,chunks,attr,index,contact:new THREE.Vector3()
+  });
+}
+function traceTriangles(o,d,b,limit){
+  probe.set(o,d);
+  const {attr,index}=b;
+  let closest=limit;
+  for(const chunk of b.chunks){
+    if(!probe.intersectsBox(chunk.bb))continue;
+    for(let i=chunk.begin;i<chunk.end;i+=3){
+      ta.fromBufferAttribute(attr,index[i]);
+      tb.fromBufferAttribute(attr,index[i+1]);
+      tc.fromBufferAttribute(attr,index[i+2]);
+      if(!probe.intersectTriangle(ta,tb,tc,false,thit))continue;
+      const dist=thit.sub(o).dot(d);
+      if(dist<0||dist>=closest)continue;
+      closest=dist;
+      THREE.Triangle.getNormal(ta,tb,tc,crossNormal);
+      if(crossNormal.dot(d)>0)crossNormal.negate();
+      b.contact.copy(crossNormal);
+    }
+  }
+  return closest<limit?closest:-1;
+}
+
 function rayBox(o, d, b, tmax) {
   let t0 = 0, t1 = tmax;
   for (const [oa, da, mn, mx] of [[o.x, d.x, b.minX, b.maxX], [o.y, d.y, b.y0, b.y1], [o.z, d.z, b.minZ, b.maxZ]]) {
@@ -122,7 +221,7 @@ function rayBox(o, d, b, tmax) {
     if (ta > t0) t0 = ta; if (tb < t1) t1 = tb;
     if (t0 > t1) return -1;
   }
-  return t0;
+  return b.chunks ? traceTriangles(o,d,b,tmax) : t0;
 }
 // returns distance to first hit (boxes + terrain) up to max; sets lastHit info
 export const hitInfo = { box: null, terrain: false, normal: new THREE.Vector3() };
@@ -140,7 +239,7 @@ export function raycast(o, d, max = 300, { terrain = true, skipGhost = true } = 
   for (let k = 0; k < 200 && t < best; k++) {
     if (i >= 0 && j >= 0 && i < N && j < N) {
       for (const b of grid[j * N + i]) {
-        if (b._s === stamp || (skipGhost && (b.ghost || b.noShot))) continue;
+        if (b._s === stamp || b.noShot || (skipGhost && b.ghost && !b.shot)) continue;
         b._s = stamp;
         const h = rayBox(o, d, b, best);
         if (h >= 0 && h < best) { best = h; hitInfo.box = b; }
@@ -167,11 +266,15 @@ export function raycast(o, d, max = 300, { terrain = true, skipGhost = true } = 
       }
     }
   }
-  if (hitInfo.box) {
+  if(hitInfo.box?.contact)hitInfo.normal.copy(hitInfo.box.contact);
+  else if (hitInfo.box) {
     const p = _inv.copy(d).multiplyScalar(best).add(o), b = hitInfo.box, e = 0.02;
     hitInfo.normal.set(Math.abs(p.x - b.minX) < e ? -1 : Math.abs(p.x - b.maxX) < e ? 1 : 0, Math.abs(p.y - b.y0) < e ? -1 : Math.abs(p.y - b.y1) < e ? 1 : 0, Math.abs(p.z - b.minZ) < e ? -1 : Math.abs(p.z - b.maxZ) < e ? 1 : 0);
     if (hitInfo.normal.lengthSq() === 0) hitInfo.normal.set(0, 1, 0); else hitInfo.normal.normalize();
-  } else if (hitInfo.terrain) hitInfo.normal.set(0, 1, 0);
+  } else if(hitInfo.terrain){
+    const x=o.x+d.x*best,z=o.z+d.z*best;
+    hitInfo.normal.set(ground(x-.19,z)-ground(x+.19,z),.38,ground(x,z-.19)-ground(x,z+.19)).normalize();
+  }
   return best;
 }
 const _o = new THREE.Vector3(), _d = new THREE.Vector3();

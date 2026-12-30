@@ -1,3 +1,4 @@
+import { Portrait } from './render/portrait.js';
 // Bpex — main bootstrap, lobby showcase, match lifecycle & frame loop.
 import * as THREE from 'three';
 import { Engine } from './render/engine.js';
@@ -5,15 +6,15 @@ import { SUN_DIR } from './render/config.js';
 import { Audio } from './audio/audio.js';
 import { buildMap } from './world/map.js';
 import { buildNav, initBot, updateBot, freeSpot } from './game/ai.js';
-import { ground, topAt, raycast } from './world/collision.js';
-import { GeoBuilder } from './world/geo.js';
+import { ground, topAt, raycast, hitInfo, acousticWall } from './world/collision.js';
+
 import { ViewModel } from './game/viewmodel.js';
 import { CharacterFactory } from './game/character.js';
 import { FX } from './game/fx.js';
 import { G, toast, banner } from './game/state.js';
 import { LEGENDS, WEAPONS, ENEMY_NAMES, DIFF } from './game/defs.js';
 import { makeUnit, squadsLeft, updateGrenades } from './game/combat.js';
-import { initPlayer, updatePlayer, placePing } from './game/player.js';
+import { initPlayer, updatePlayer, placePing, displayedRounds } from './game/player.js';
 import { initDrop, updateDrop } from './game/drop.js';
 import { initRing, updateRing } from './game/ring.js';
 import { buildLoot, resetLoot, openLoot, spawnDeathBox, updateLoot } from './game/loot.js';
@@ -26,16 +27,14 @@ const viewCanvas = document.getElementById('view');
 const hudCanvas = document.getElementById('hud');
 const uiRoot = document.getElementById('ui');
 
-let ui, lobbyChars = [], grenProto = null, botPool = [];
+let ui, portrait, grenProto = null, botPool = [];
 
 function makeGrenadeMesh() {
   if (!grenProto) {
-    const B = new GeoBuilder(G.E.M);
-    B.cyl(0.042, 0.042, 0.095, 0, 0, 0, 0x3a473a, 'metal', { seg: 12 });
-    B.cyl(0.046, 0.046, 0.025, 0, 0.01, 0, 0xd8a828, 'paint', { seg: 12 });
-    B.cyl(0.018, 0.022, 0.03, 0, 0.06, 0, 0x222629, 'metal', { seg: 8 });
-    B.sphere(0.012, 0.02, 0.06, 0, 0, 'glow:ff4020:6');
-    grenProto = B.build();
+    // The same geometry leaves the glove and is visible in flight.
+    grenProto=G.VM.gren.body.clone(true);
+    grenProto.visible=true;
+    grenProto.scale.setScalar(1.16);
   }
   return grenProto.clone();
 }
@@ -46,40 +45,21 @@ function setMode(m) {
   if (m === 'menu') {
     exitLock();
     G.E.drawVM = false;
-    if (G.E.lobbyLights) G.E.lobbyLights.visible = true;
+    G.E.inLobby = true;
     if (G.ringMesh) G.ringMesh.visible = false;
     if (G.drop?.ship) G.drop.ship.visible = false;
+    G.drop?.pilot?.setVisible(false);
     for (const u of G.units) if (u.char) u.char.setVisible(false);
-    showLobbyChars(true);
+    portrait.select(settings.hero | 0);
     G.A?.reset();
   } else if (m === 'play') {
-    if (G.E.lobbyLights) G.E.lobbyLights.visible = false;
-    showLobbyChars(false);
+    G.E.inLobby = false;
     G.ui.map = G.ui.inv = false;
     G.ui.wheel = G.ui.healWheel = null;
     if (!input.touch) requestLock(viewCanvas);
   } else if (m === 'paused' || m === 'end') {
     exitLock();
   }
-}
-
-function showLobbyChars(show) {
-  const hero = settings.hero | 0;
-  const order = [hero, (hero + 1) % 3, (hero + 2) % 3];
-  const slots = [
-    { x: 0.35, z: 12.6, yaw: Math.PI + 0.14, s: 1.0 },
-    { x: -1.45, z: 11.4, yaw: Math.PI + 0.32, s: 0.98 },
-    { x: 2.15, z: 11.2, yaw: Math.PI - 0.22, s: 0.98 },
-  ];
-  lobbyChars.forEach((c, idx) => {
-    c.setVisible(show);
-    if (!show) return;
-    const slotIdx = order.indexOf(idx);
-    const sl = slots[slotIdx >= 0 ? slotIdx : 0];
-    c.root.position.set(sl.x, topAt(sl.x, sl.z), sl.z);
-    c.root.rotation.y = sl.yaw;
-    c.root.scale.setScalar(sl.s);
-  });
 }
 
 function startMatch() {
@@ -89,6 +69,11 @@ function startMatch() {
   ui.setProgress(0.4, '正在集结 20 支小队 · 准备登机...');
   requestAnimationFrame(() => requestAnimationFrame(() => {
     setupMatch();
+    // Load the skinned character material under world lighting before the first drop.
+    const E = G.E;
+    E.renderer.setRenderTarget(E.post.scene);
+    E.renderer.compile(G.drop.pilot.root, E.camera, E.scene);
+    E.renderer.setRenderTarget(null);
     ui.setProgress(1, '进入赤砂峡谷');
     setMode('play');
     G.A.matchStart();
@@ -111,6 +96,8 @@ function setupMatch() {
   for (const g of G.grenades) g.mesh?.removeFromParent();
   G.grenades = [];
   resetLoot();
+  G.FX.reset();
+  G.A.indoors = false; G.A.reflectors = null; G.A.roomMix=0; G.A.front=G.A.headroom=12;
 
   G.VM.setLegend(G.legend);
 
@@ -136,7 +123,7 @@ function setupMatch() {
       botPool[poolIdx] = c;
     }
     poolIdx++;
-    c.dead = false;
+    c.dead = false; c.deadT = -1;
     return c;
   };
 
@@ -154,8 +141,8 @@ function setupMatch() {
   for (let s = 1; s < 20; s++) {
     let cx, cz;
     if (s <= 12) {
-      const a = ((s - 1) * Math.PI * 2) / 12;
-      cx = Math.sin(a) * 122; cz = Math.cos(a) * 122;
+      const landing=G.MAP.spawnSquads[s-1];
+      cx=landing.x;cz=landing.z;
     } else {
       const a = ((s - 13) * Math.PI * 2) / 7 + Math.random() * 0.45;
       const r = 32 + Math.random() * 38;
@@ -211,25 +198,61 @@ function handleVMEvents(events) {
 function updatePost(dt) {
   const P = G.player, pp = G.E.post.params;
   if (G.mode !== 'play' || !P) {
+    pp.tactical=pp.ultimate=null;pp.surge=0;
     pp.damage = pp.lowHealth = pp.ads = pp.flash = pp.outside = pp.boost = pp.scan = pp.down = 0;
     return;
   }
   pp.damage = Math.min(1, P.hurt || 0);
   pp.lowHealth = P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0;
   pp.ads = P.ads || 0;
-  pp.flash = P.fired ? 0.08 : Math.max(0, pp.flash - dt * 1.8);
+  pp.flash = P.fired ? (P.gun?.056:.035) : Math.max(0, pp.flash - dt * 1.16);
   pp.outside = P.outside ? 1 : 0;
   pp.boost = Math.min(1, (P.boost || 0) * 4.5);
   pp.scan = G.reveal.scanUntil > G.t || G.reveal.ultUntil > G.t ? 1 : 0;
   pp.down = P.down ? 1 : 0;
+  pp.matchTime=G.t;pp.legend=G.legend;
+  pp.surge=G.buffs.speedUntil>G.t?Math.min(1,Math.max(0,P.speed-7)*.17):0;
+  pp.tactical=P.tacticalWave;pp.ultimate=P.ultimateWave;
 }
 
+const up=new THREE.Vector3(0,1,0), right=new THREE.Vector3();
 function updateAudio(dt) {
   const A = G.A, P = G.player;
   if (!A) return;
   if (G.mode === 'play' && P) {
     A.setListener(P.x, P.y + P.eye, P.z, P.yaw);
-    A.setWind(P.air ? 0.2 : 0.45);
+    if (!P.air && G.t >= (P.probeAt || 0)) {
+      P.probeAt=G.t+.092;
+      const pos=G.E.camera.position;
+      A.headroom=raycast(pos,up,12,{terrain:false});
+      const ceiling=A.headroom<12;
+      right.set(-Math.sin(P.yaw),.016,-Math.cos(P.yaw)).normalize();
+      A.front=raycast(pos,right,12,{terrain:false});
+      let walls=0;
+      const lanes=A.reflectors||(A.reflectors=[{},{}]);
+      const reach=ceiling?15:48;
+      for(let i=0;i<2;i++) {
+        const lane=lanes[i],side=i?1:-1;
+        let closest=reach;
+        lane.hard=false;
+        for(const angle of [.28,1.07,1.72,2.31]) {
+          const phi=P.yaw-angle*side;
+          right.set(-Math.sin(phi),.022,-Math.cos(phi)).normalize();
+          const dist=raycast(pos,right,reach,{terrain:false});
+          if(dist<11)walls++;
+          if(dist<closest){
+            closest=dist;
+            lane.pan=side*Math.sin(angle)*.93;
+            lane.hard=['container','tower','crate','roof','wall'].includes(hitInfo.box?.kind);
+          }
+        }
+        lane.dist=closest;
+        lane.hit=closest<reach;
+      }
+      A.roomMix=ceiling?Math.min(.986,.394+.079*walls):.014*walls;
+      A.indoors=ceiling&&walls>=3;
+    }
+    A.setWind(P.air ? .2 : A.indoors ? .11 : .42);
     A.setLowHealth(P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0);
     const inCombat = G.t - (P.lastHit || -9) < 6 || G.t - (P.lastShotT || -9) < 6;
     A.setCombatMusic(inCombat ? 0.7 : 0.15);
@@ -241,22 +264,9 @@ function updateAudio(dt) {
   A.update(dt);
 }
 
-function updateLobby(dt) {
-  const t = G.rt;
-  const cam = G.E.camera;
-  const baseY = topAt(0, 12);
-  cam.position.set(0.55 + Math.sin(t * 0.22) * 0.45, baseY + 1.52 + Math.sin(t * 0.35) * 0.04, 16.9 + Math.cos(t * 0.18) * 0.25);
-  cam.lookAt(0.25, baseY + 1.25, 11.5);
-  cam.fov = 38;
-  cam.updateProjectionMatrix();
-  for (let i = 0; i < lobbyChars.length; i++) {
-    lobbyChars[i].update(dt, { speed: 0, moveAngle: 0, air: false, lod: 0 });
-  }
-}
-
 async function boot() {
   ui = new UI(uiRoot, {
-    onLegend: (i) => { showLobbyChars(G.mode === 'menu'); G.VM?.setLegend(i); },
+    onLegend: (i) => { if (G.mode === 'menu') portrait.select(i); G.VM?.setLegend(i); },
     onQuality: () => { G.E?.resize(); },
     onAudio: () => { G.A?.setVolume(settings.volume); G.A?.setEnabled(settings.sound); },
     onStart: () => startMatch(),
@@ -269,6 +279,7 @@ async function boot() {
 
   const E = (G.E = new Engine(viewCanvas, settings));
   G.A = new Audio();
+  G.A.blocked = acousticWall;
   G.A.setVolume(settings.volume);
   G.A.setEnabled(settings.sound);
   G.FX = new FX(E.scene);
@@ -301,12 +312,14 @@ async function boot() {
   ui.setProgress(0.84, '装配第一人称武器与传奇角色骨骼...');
   await new Promise((r) => setTimeout(r, 16));
   G.VM = new ViewModel(E);
-  G.CF = new CharacterFactory(E);
-  for (let i = 0; i < 3; i++) {
-    const c = G.CF.create({ legend: i, palette: i, ally: true });
-    E.scene.add(c.root);
-    lobbyChars.push(c);
-  }
+  // Prime weapon shaders in the same HDR target as the first frame after landing.
+  E.renderer.setRenderTarget(E.post.scene);
+  E.renderer.compile(E.vmScene,E.vmCamera);
+  E.renderer.render(E.vmScene,E.vmCamera);
+  E.renderer.setRenderTarget(null);
+  G.CF = new CharacterFactory(E,G.VM);
+  portrait = new Portrait(E, G.CF);
+  G.HUD.faces=portrait.thumbnails(E);
 
   // Input hooks
   input.onKey = (code, pressed) => {
@@ -342,6 +355,7 @@ async function boot() {
   window.__forceLand = () => {
     if (!G.drop || !G.player) return;
     const P = G.player;
+    G.drop.pilot?.setVisible(false);
     P.air = false; P.landed = true; P.ground = true;
     P.x = 0; P.z = 24; P.y = topAt(0, 24); P.yaw = 0; P.pitch = -0.02;
     G.drop.phase = ''; G.banner = null;
@@ -361,30 +375,33 @@ async function boot() {
     for (const m of G.MAP.windMats) m.userData.wind.uTime.value = G.rt;
 
     if (G.mode === 'menu') {
-      updateLobby(dt);
+      portrait.update(dt, G.rt);
     } else if (G.mode === 'play') {
       G.t += dt;
       const P = G.player;
+      G.A.setListener(P.x, P.y + P.eye, P.z, P.yaw);
       P.fired = false;
       updatePlayer(dt);
       updateDrop(dt);
+      E.updateInterior(G.MAP.rooms,dt);
       for (const b of G.bots) updateBot(b, dt);
       updateGrenades(dt);
       updateLoot(dt);
       updateRing(dt);
-      G.FX.update(dt);
+      G.FX.update(dt, G.bots, E.camera.position, G.MAP.vents);
 
       // ViewModel
-      const showVM = P.alive && !P.air && !P.down && !P.holster;
+      const showVM = P.alive && !P.air && !P.down;
       E.drawVM = showVM;
       G.VM.visible = showVM;
       if (showVM) {
         const W = WEAPONS[P.gun];
         const crouch = down('ControlLeft') || P.crouchT;
-        const sprint = (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
+        const sprint = P.slide<=0 && !P.fired && G.rt-P.lastFire>.25 && (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
         const ev = G.VM.update(dt, {
-          gun: P.gun, ads: P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
+          gun:P.gun, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
+          strafe:P.strafe, nearWall:P.nearWall, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
           lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick,
           mode: P.semi ? 'semi' : 'auto',
           reload: P.reload >= 0 ? 1 - P.reload / P.reloadTotal : -1,
@@ -392,8 +409,8 @@ async function boot() {
           heal: P.heal >= 0 ? 1 - P.heal / P.healTotal : -1,
           healType: P.healType ?? 0,
           inspect: P.inspect, punch: P.punch,
-          grenade: P.grenade, throwT: P.throwT,
-          ammo: P.ammo[P.gun], cap: W.cap, land: P.land, holster: P.holster, time: G.t, choke: P.choke || 0,
+          grenade: P.grenade, frags:P.frags, throwT: P.throwT,
+          ammo: displayedRounds(P), cap: W.cap, land: P.land, holster: P.holster, time: G.t, choke: P.choke || 0,
         });
         handleVMEvents(ev);
       }

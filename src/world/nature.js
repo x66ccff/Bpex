@@ -48,12 +48,22 @@ export function mesaGeometry(radius, height, seed = 1, o = {}) {
     const ledge = Math.floor(tt) + smooth(0.7, 0.95, fr);
     const terrK = 1 - (ledge / terr) * 0.26 - smooth(0.0, 0.08, fr) * (1 - smooth(0.08, 0.3, fr)) * 0.05;
     const talus = 1 + Math.pow(1 - smooth(0, 0.2, t), 2) * (0.28 + 0.2 * gully);
-    let k = (1 + lobes * 0.55 + gully * 0.09 + fine) * terrK * talus;
-    if (onTop) k = (1 + lobes * 0.45) * terrK;
+    let k = (1 + lobes * 0.59 + gully * 0.18 + fine) * terrK * talus;
+    if (onTop) k = (1 + lobes * .55 + gully*.12) * terrK;
+    if(o.broken){
+      const facet=Math.max(Math.abs(ca),Math.abs(sa));
+      k*=.966/Math.pow(facet,.54);
+      k*=1+.055*Math.floor(3*noise3(ca*4.6,seed,sa*4.9));
+    }
+    if (height>15) {
+      v.x+=Math.sin(seed)*t*height*(.086+.057*Math.cos(seed*7));
+      v.z+=Math.cos(seed)*t*height*.077;
+      v.y+=smooth(.15,1,t)*height*(.089*lobes+.048*gully+.079*Math.sin(a+seed));
+    }
     v.x *= k; v.z *= k;
     if (onTop) {
       const rim = r0 / (radius * topK);
-      v.y = height + lobes * height * 0.05 + noise3(v.x * 0.25, seed, v.z * 0.25) * 0.7 - Math.pow(rim, 6) * 0.8;
+      v.y += lobes * height * 0.02 + noise3(v.x * 0.25, seed, v.z * 0.25) * 0.7 - Math.pow(rim, 6) * 0.8;
     } else v.y += noise3(ca * 3, t * 4 + seed, sa * 3) * 0.4;
     if (t < 0.001) v.y = -4;
     pos.setXYZ(i, v.x, v.y, v.z);
@@ -64,8 +74,8 @@ export function mesaGeometry(radius, height, seed = 1, o = {}) {
 }
 
 // Boulder: displaced icosahedron
-export function boulderGeometry(r, seed) {
-  const geo = new THREE.IcosahedronGeometry(1, 3);
+export function boulderGeometry(r, seed,detail=3) {
+  const geo = new THREE.IcosahedronGeometry(1,detail);
   const pos = geo.attributes.position, v = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
     v.fromBufferAttribute(pos, i);
@@ -91,13 +101,13 @@ export function canyonGeometry(R0 = 214, seed = 7) {
   const pos = new Float32Array((A + 1) * V * 3);
   for (let i = 0; i <= A; i++) {
     const a = (i / A) * PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-    const hk = 0.75 + fbm3(ca * 2.1 + seed, 0, sa * 2.1, 4) * 0.9 + noise3(ca * 9, 3, sa * 9) * 0.12;
+    const hk = 0.64 + fbm3(ca * 2.1 + seed, 0, sa * 2.1, 4) * 0.9 + noise3(ca * 9, 3, sa * 9) * 0.12;
     const rk = fbm3(ca * 3.3, 7 + seed, sa * 3.3, 4) * 26;
     for (let j = 0; j < V; j++) {
       let [dr, h] = P[j];
       const nj = noise3(ca * 14 + j * 0.7, j * 1.3, sa * 14) * 4 * (j > 0 && j < V - 2 ? 1 : 0.2);
-      const hh = h * hk + (j >= V - 3 ? fbm3(ca * 6, 2, sa * 6, 3) * 14 : 0);
-      const r = R0 + rk + dr + nj;
+      const hh = h * (hk + .14*noise3(ca*38,seed,sa*38)) + (j >= V - 3 ? fbm3(ca * 6, 2, sa * 6, 3) * 14 : 0);
+      const r = R0 + rk + dr + nj + noise3(ca*43,seed+j*.22,sa*43)*6.;
       const k = (i * V + j) * 3;
       pos[k] = ca * r; pos[k + 1] = hh; pos[k + 2] = sa * r;
     }
@@ -117,17 +127,17 @@ export function canyonGeometry(R0 = 214, seed = 7) {
 }
 
 export function farMountains(seed = 3) {
-  const A = 256, V = 6, pos = [], col = [], idx = [];
+  const A = 640, V = 18, pos = [], col = [], idx = [];
   const c = new THREE.Color();
   for (let i = 0; i <= A; i++) {
     const a = (i / A) * PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-    const h = 70 + fbm3(ca * 3 + seed, 1, sa * 3, 5) * 160 + Math.max(0, noise3(ca * 7, 2, sa * 7)) * 60;
+    const h = 112 + fbm3(ca * 3 + seed, 1, sa * 3, 5) * 160 + Math.max(0, noise3(ca * 7, 2, sa * 7)) * 60;
     for (let j = 0; j < V; j++) {
       const t = j / (V - 1);
       const r = 420 + t * 260;
-      const y = j === 0 ? -10 : h * Math.sin(t * PI * 0.85 + 0.25) * (0.7 + 0.3 * noise3(ca * 12, j, sa * 12));
+      const y = j === 0 ? -10 : 28*fbm3(ca*44, t*6, sa*44)+h * Math.sin(t * PI * 0.85 + 0.25) * (0.7 + 0.3 * noise3(ca * 12, j, sa * 12));
       pos.push(ca * r, y, sa * r);
-      c.setRGB(0.55, 0.38, 0.28).multiplyScalar(0.7 + 0.3 * t);
+      c.setRGB(0.17, 0.19, 0.26).multiplyScalar(0.7 + 0.3 * t);
       col.push(c.r, c.g, c.b);
     }
   }
@@ -148,7 +158,7 @@ function grassTexture() {
     c.clearRect(0, 0, w, h);
     const R = makeRng(5);
     for (let i = 0; i < 70; i++) {
-      const x = 20 + R() * (w - 40), lean = (R() - 0.5) * 70, hh = h * (0.45 + R() * 0.55);
+      const x = 66 + R() * (w - 132), lean = (x-128)*.96+(R()-.5)*52, hh = h*(.29+R()*.69)*(1.-Math.abs(x-128)*.005);
       const g = c.createLinearGradient(0, h, 0, h - hh);
       const dry = R();
       g.addColorStop(0, `rgb(${70 + dry * 30},${62 + dry * 20},${34})`);
@@ -234,13 +244,29 @@ function treeGeometry(seed) {
     parts.push(g);
   };
   const top = new THREE.Vector3(lean, trunkH, lean * 0.5);
-  add(new THREE.Vector3(0, -0.3, 0), top, 0.26, 0.16);
+  const fork = top.clone().multiplyScalar(.54);
+  fork.x += R.range(-.32,.32);
+  add(new THREE.Vector3(0,-.35,0),fork,.33,.22);
+  add(fork.clone().add(new THREE.Vector3(0,-.12,0)),top,.23,.15);
+  for (let i=0;i<8;i++) {
+    const a=i*PI/4+R()*.3;
+    add(fork.clone().multiplyScalar(.38),new THREE.Vector3(Math.sin(a)*.75,-.11,Math.cos(a)*.75),.11,.053);
+  }
   const tips = [];
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * PI * 2 + R();
     const tip = new THREE.Vector3(top.x + Math.cos(a) * (1.6 + R() * 1.4), top.y + 1.0 + R() * 1.4, top.z + Math.sin(a) * (1.6 + R() * 1.4));
-    add(top, tip, 0.13, 0.05);
+    const elbow=top.clone().lerp(tip,.56);
+    elbow.y-=R.range(.05,.48);
+    const base=top.clone().lerp(fork,R()*.49);
+    add(base,elbow,.138,.093);
+    add(elbow,tip,.098,.042);
     tips.push(tip);
+    for(let j=0;j<2;j++){
+      const sprig=elbow.clone().add(new THREE.Vector3(R.range(-1.3,1.3),R.range(.42,1.4),R.range(-1.3,1.3)));
+      add(elbow,sprig,.058,.018);
+      tips.push(sprig);
+    }
   }
   return { parts, tips };
 }
@@ -251,14 +277,14 @@ export function buildVegetation(E, spots) {
   // grass
   const gtex = grassTexture();
   const gmat = windPatch(new THREE.MeshStandardMaterial({ map: gtex, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.9, metalness: 0, color: 0xd9cfae }), 0.18, 'grass');
-  const ggeo = cardGeometry(1.1, 0.75, 3);
+  const ggeo = cardGeometry(1.42, .68, 3);
   const grass = new THREE.InstancedMesh(ggeo, gmat, spots.grass.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
   spots.grass.forEach((g, i) => {
-    q.setFromEuler(new THREE.Euler(0, g.r, 0)); s.setScalar(g.s);
+    q.setFromEuler(new THREE.Euler(0, g.r, 0)); s.set(g.s,g.s*(.55+g.h*.72),g.s);
     m.compose(p.set(g.x, g.y - 0.05, g.z), q, s);
     grass.setMatrixAt(i, m);
-    grass.setColorAt(i, c.setHSL(0.11 + g.h * 0.05, 0.35 + g.h * 0.2, 0.55 + g.h * 0.15));
+    grass.setColorAt(i, c.setHSL(0.08 + g.h * .17, .28 + g.h * .23, .58 + g.h * .2));
   });
   grass.receiveShadow = true; grass.castShadow = false;
   group.add(grass);
@@ -279,7 +305,7 @@ export function buildVegetation(E, spots) {
   const variants = [11, 23, 37].map((sd) => treeGeometry(sd));
   const barkMat = M.rock;
   const canopyMat = windPatch(new THREE.MeshStandardMaterial({ map: ltex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85, color: 0xffffff }), 0.03, 'canopy');
-  const canopyCard = new THREE.PlaneGeometry(2.6, 2.6).rotateX(-PI / 2 + 0.15);
+  const canopyCard = new THREE.PlaneGeometry(2.32,2.1);
   variants.forEach((v, vi) => {
     const list = spots.trees.filter((t) => t.v === vi);
     if (!list.length) return;
@@ -292,7 +318,7 @@ export function buildVegetation(E, spots) {
     // canopy: several flat cards per tip
     const cg = [];
     for (const tip of v.tips) for (let k = 0; k < 3; k++) {
-      const g = canopyCard.clone(); g.rotateY(k * 1.1 + tip.x);
+      const g = canopyCard.clone(); g.rotateX(-.38-k*.58); g.rotateY(k * 1.1 + tip.x);
       g.scale(1 + k * 0.2, 1, 1 + k * 0.2);
       g.translate(tip.x + (k - 1) * 0.4, tip.y + 0.15 * k - 0.2, tip.z + (k - 1) * 0.3);
       cg.push(g);
@@ -304,7 +330,7 @@ export function buildVegetation(E, spots) {
       q.setFromEuler(new THREE.Euler(0, t.r, 0)); s.setScalar(t.s);
       m.compose(p.set(t.x, t.y, t.z), q, s);
       trunks.setMatrixAt(i, m); canopy.setMatrixAt(i, m);
-      canopy.setColorAt(i, c.setHSL(0.2 + t.h * 0.05, 0.3, 0.38 + t.h * 0.1));
+      canopy.setColorAt(i, c.setHSL(t.x<-70&&t.z<0&&t.h>.42?.041+t.h*.033:.15+t.h*.12,t.x<-70?.72:.43,.45+t.h*.17));
     });
     trunks.castShadow = trunks.receiveShadow = true;
     canopy.castShadow = true; canopy.receiveShadow = true;

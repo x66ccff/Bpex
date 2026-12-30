@@ -35,17 +35,19 @@ export class Engine {
     sun.castShadow = true;
     const S = settings.quality >= 1.3 ? 4096 : settings.quality >= 0.9 ? 3072 : 2048;
     sun.shadow.mapSize.set(S, S);
-    this.shadowExtent = 72;
+    this.shadowExtent = 56;
     Object.assign(sun.shadow.camera, { left: -this.shadowExtent, right: this.shadowExtent, top: this.shadowExtent, bottom: -this.shadowExtent, near: 1, far: 600 });
     sun.shadow.bias = -0.00025;
     sun.shadow.normalBias = 0.035;
-    sun.shadow.radius = 2;
-    this.scene.add(sun, sun.target);
+    sun.shadow.radius = 1.35;
+    this.roomLamp = new THREE.SpotLight(0xffdeb5,0,7.2,1.43,.76,2);
+    this.scene.add(this.roomLamp.target);
+    this.scene.add(sun, sun.target, this.roomLamp);
     this.hemi = new THREE.HemisphereLight(SKY.zenith.clone().lerp(new THREE.Color(1, 1, 1), 0.5), SKY.ground, 0.22);
     this.scene.add(this.hemi);
     const env = this.sky.makeEnvironment(r);
     this.scene.environment = env;
-    this.scene.environmentIntensity = 0.8;
+    this.scene.environmentIntensity = .94;
 
     // viewmodel lighting: crisp key + cool rim + bounce
     const vsun = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY * 1.05);
@@ -57,18 +59,10 @@ export class Engine {
     this.vmScene.environment = env;
     this.vmScene.environmentIntensity = 1.25;
 
-    // Lobby hero rig (warm golden 3/4 key + cool cyan rim + soft bounce, toggled in menu)
-    this.lobbyLights = new THREE.Group();
-    const lKey = new THREE.PointLight(0xffe0bc, 78, 18, 1.5);
-    lKey.position.set(2.4, 3.2, 15.6);
-    const lRim = new THREE.PointLight(0x6ad4ff, 44, 15, 1.5);
-    lRim.position.set(-2.6, 2.7, 9.8);
-    const lFill = new THREE.PointLight(0xffbe88, 28, 14, 1.5);
-    lFill.position.set(-2.2, 1.5, 15.6);
-    this.lobbyLights.add(lKey, lRim, lFill);
-    this.lobbyLights.visible = false;
-    this.scene.add(this.lobbyLights);
-
+    this.lobby = new THREE.Scene();
+    this.lobby.environment = env;
+    this.lobby.environmentIntensity = .82;
+    this.inLobby = false;
     this.post = new Post(r);
     this.time = 0;
     this.drawVM = true;
@@ -89,10 +83,34 @@ export class Engine {
     this.vmCamera.updateProjectionMatrix();
     this.post.setSize(w * pr, h * pr);
   }
+  updateInterior(rooms, dt) {
+    const p=this.camera.position, lamp=this.roomLamp;
+    let light=0;
+    for (const r of rooms) {
+      if (p.y<r.y0 || p.y>r.y1) continue;
+      const inward=Math.min(r.w-Math.abs(p.x-r.x), r.d-Math.abs(p.z-r.z));
+      if(inward<0) continue;
+      lamp.position.set(r.x,r.lightY,r.z);
+      lamp.target.position.set(r.x,r.y0,r.z);
+      lamp.color.setHex(r.tint);
+      lamp.distance=Math.max(6.3,r.y1-r.y0+3);
+      light=(12+3*(r.y1-r.y0))*THREE.MathUtils.smoothstep(inward,0,1.4);
+      break;
+    }
+    lamp.intensity=THREE.MathUtils.damp(lamp.intensity,light,17,dt);
+  }
   updateSun() {
     // shadow frustum follows the camera, snapped to texels to avoid shimmering
-    const c = this.camera.position, s = this.sun, ext = this.shadowExtent;
+    const c = this.camera.position, s = this.sun, ext = c.y > 38 ? 164 : this.shadowExtent;
+    const shadow = s.shadow.camera;
+    if (shadow.right !== ext) {
+      Object.assign(shadow, {left:-ext, right:ext, top:ext, bottom:-ext});
+      shadow.updateProjectionMatrix();
+    }
     const texel = (ext * 2) / s.shadow.mapSize.x;
+    // Scale the bias in world units. A fixed amount can lift shadows clear of shoes.
+    s.shadow.bias=-texel*1.03/(shadow.far-shadow.near);
+    s.shadow.normalBias=texel*.7;
     const fwd = this._v.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     fwd.y = 0; fwd.normalize().multiplyScalar(ext * 0.45);
     const cx = c.x + fwd.x, cz = c.z + fwd.z;
@@ -113,8 +131,11 @@ export class Engine {
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const facing = fwd.dot(SUN_DIR);
     P.sunUv.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5);
-    let vis = facing > 0 ? THREE.MathUtils.smoothstep(Math.max(Math.abs(v.x), Math.abs(v.y)), 1.25, 0.85) : 0;
-    if (vis > 0 && this.sunOccluded && this.sunOccluded(this.camera.position)) vis = 0;
+    let vis = facing > 0 ? 1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(v.x), Math.abs(v.y)), .84, 1.2) : 0;
+    if (this.sunOccluded && (vis > 0 || this.drawVM)) {
+      this.inShade = this.sunOccluded(this.camera.position);
+      if (this.inShade) vis = 0;
+    }
     P.sunVisT = vis;
     P.sunVis += ((P.sunVisT ?? 0) - P.sunVis) * 0.25;
     P.sunCol.copy(SUN_COLOR);
@@ -123,16 +144,30 @@ export class Engine {
     this.time += dt;
     const r = this.renderer;
     this.sky.uniforms.uTime.value = this.time;
-    this.updateSun();
-    this.sunScreen();
+    if (this.inLobby) this.post.params.sunVis = 0;
+    else {
+      this.camera.updateMatrixWorld();
+      this.updateSun();
+      this.sunScreen();
+    }
     r.info.reset();
     r.setRenderTarget(this.post.scene);
     r.setClearColor(0x000000, 1);
     r.clear(true, true, false);
-    r.render(this.scene, this.camera);
+    r.render(this.inLobby ? this.lobby : this.scene, this.camera);
     if (this.drawVM) {
-      r.clearDepth();
+      const blend = 1 - Math.exp(-dt * 12);
+      this.vmSun.position.copy(SUN_DIR).transformDirection(this.camera.matrixWorldInverse).multiplyScalar(10);
+      this.vmSun.intensity += (SUN_INTENSITY * (this.inShade ? .12 : 1.05) - this.vmSun.intensity) * blend;
+      this.vmScene.environmentIntensity += ((this.inShade ? .78 : 1.25) - this.vmScene.environmentIntensity) * blend;
+      // Reserve the front part of the depth buffer for the weapon.
+      // Keep the world's depth intact for SSAO and projected cloud shadows.
+      const proj = this.vmCamera.projectionMatrix.elements;
+      const z = proj[10], w = proj[14];
+      proj[10] = z * .65 + .35;
+      proj[14] = w * .65;
       r.render(this.vmScene, this.vmCamera);
+      proj[10] = z; proj[14] = w;
     }
     this.post.render(this.time, this.camera);
   }

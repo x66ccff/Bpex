@@ -60,7 +60,7 @@ svg{width:1.1em;height:1.1em;fill:none;stroke:currentColor;stroke-width:2;stroke
 .legend-title{position:absolute;left:3vw;top:110px}
 .legend-title .k{font-size:12px;letter-spacing:.4em;color:var(--mute)}
 .legend-title h1{font-size:clamp(46px,6vw,104px);font-weight:800;font-style:italic;letter-spacing:.02em;line-height:1;margin-top:6px;text-shadow:0 6px 40px rgba(0,0,0,.5)}
-.legend-title .en{font-size:clamp(14px,1.4vw,22px);letter-spacing:.5em;font-weight:700;margin-top:8px}
+.legend-title .en{font-size:clamp(14px,1.4vw,22px);letter-spacing:.26em;font-weight:700;margin-top:8px}
 .legend-title p{color:#c4c7ca;max-width:420px;font-size:14px;line-height:1.7;margin-top:14px}
 
 .legends{position:absolute;right:3vw;top:110px;width:min(380px,30vw)}
@@ -133,5 +133,40 @@ svg{width:1.1em;height:1.1em;fill:none;stroke:currentColor;stroke-width:2;stroke
 #stick i{position:absolute;inset:32%;border-radius:50%;background:rgba(255,255,255,.4)}
 #touch button:active{background:var(--red)}
 
-@media (max-width:900px){.legends{display:none}.legend-title p{display:none}.lobby-left{width:min(440px,80vw)}.stats-strip,.map-tag{display:none}.tabs{display:none}}
+@media (max-width:900px){.legend-title p{display:none}.stats-strip,.map-tag{display:none}.tabs{display:none}}
 @media (max-height:600px){.legend-title{top:76px}.legend-title h1{font-size:44px}.ready{height:64px;font-size:26px}}
+
+#menu{background:linear-gradient(90deg,#060b13ed,transparent 40% 62%,#060a13dd),linear-gradient(#070d16ad,transparent 19% 72%,#080c14df)}
+.lcard .glyph svg{width:75%;height:75%;stroke:none;fill:currentColor;fill-rule:evenodd}
+.lcard{background:linear-gradient(100deg,#141b27eb,#11182585);clip-path:polygon(0 0,100% 0,100% 80%,96% 100%,0 100%)}
+.lcard.on{background:linear-gradient(100deg,color-mix(in srgb,var(--c) 40%,#101723),#111926ed)}
+.lcard.on:before{content:"";position:absolute;right:22px;width:9px;height:15px;border:solid var(--c);border-width:0 3px 3px 0;transform:rotate(45deg)}
+.legend-title h1{margin:14px 0}
+.legend-title p{border-left:3px solid var(--hero);padding-left:12px}
+.ab kbd{border-radius:2px;box-shadow:0 2px #999}
+.abilities,.mode,.stats-strip div{background:linear-gradient(110deg,#141c27ed,#09101adc)}
+.topbar{background:#080e18a6}
+@media(max-height:775px){.map-tag{display:none}.legends,.legend-title{top:12vh}.lobby-left,.stats-strip{bottom:4vh}.lcard{padding:6px 12px}}
+@media(max-height:660px){.stats-strip,.sub-actions,.legend-title p{display:none}.topbar{height:48px}.ready{height:62px;font-size:24px}.legends,.legend-title{top:60px}.lcard .glyph{height:36px;width:36px}.abilities{padding:4px 10px}}
+
+@media(max-width:1020px),(max-height:580px){
+  .topbar{height:48px;gap:6px}.tabs,.stats-strip,.sub-actions,.map-tag,.legend-title p{display:none}
+  .legend-title,.legends{top:62px}.legend-title .en{font-size:12px;letter-spacing:.12em}
+  .legend-title h1{font-size:42px;margin:8px 0}
+  .legends{width:min(27vw,256px)}.legends .k,.legend-title .k{letter-spacing:.13em}
+  .lcard{gap:6px;padding:5px;margin-bottom:5px}.lcard b{font-size:15px}.lcard small{font-size:10px;letter-spacing:.1em}
+  .lcard .glyph{width:38px;height:38px}.lcard.on:before{right:13px;width:6px;height:10px}
+  .lobby-left{width:min(33vw,320px);bottom:4vh}.mode{padding:9px;margin-bottom:6px}
+  .mode .v{font-size:16px}.mode .row span{display:none}.diff{width:100%}.diff button{flex:1;padding:7px 2px}
+  .ready{height:56px;font-size:20px;padding:0 12px}.ready small{font-size:9px}.ready svg{width:26px}
+  .abilities{padding:2px 8px}.ab{gap:6px;padding:5px 0}.ab span{font-size:11px}
+}
+@media(max-height:540px){.ab span,.ab em{display:none}.ab{align-items:center}.ab kbd{height:24px;min-width:24px}}
+@media(max-width:680px),(max-height:375px){.mode .k,.legends .k,.legend-title .k,.abilities,.player-card{display:none}.legend-title .en{max-width:30vw}.lcard.on:before{display:none}}
+@media(max-aspect-ratio:4/5){
+  .legend-title{top:9vh}.legend-title .en{max-width:90vw}.lobby-left{width:94vw;bottom:3vh}
+  .legends{width:94vw;bottom:calc(3vh + 153px);top:auto}.legends .k,.abilities,.mode .k{display:none}
+  #lcards{display:flex;gap:4px}.lcard{justify-content:center;gap:2px}.lcard.on:before{display:none}.lcard small{font-size:8px}
+  .lcard .glyph{width:31px;height:31px}.mode .v{margin:0}.mode .row{margin-top:5px}
+}
+@media(max-height:440px){#stick{width:96px;height:96px;left:3vw;bottom:56px}}

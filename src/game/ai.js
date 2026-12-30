@@ -1,8 +1,8 @@
 // Bot AI: navigation grid + A*, target selection, movement, combat, revives, squad behaviour.
 import * as THREE from 'three';
 import { G, radio } from './state.js';
-import { DIFF, LEGENDS } from './defs.js';
-import { boxes, ground, moveUnit, lineOfSight, freeAt, STEP, raycast, hitInfo } from '../world/collision.js';
+import { DIFF, LEGENDS, WEAPONS } from './defs.js';
+import { boxes, ground, footSurface, moveUnit, lineOfSight, freeAt, STEP, raycast, hitInfo } from '../world/collision.js';
 import { damage, alive, enemies, revive, unitColor } from './combat.js';
 import { clamp, angDiff } from '../core/math.js';
 
@@ -103,7 +103,7 @@ export function freeSpot(x, z) {
 // ---------------- bot behaviour ----------------
 const _v = new THREE.Vector3(), _a = new THREE.Vector3(), _b = new THREE.Vector3();
 export function initBot(u) {
-  u.ai = { brain: Math.random() * 0.25, target: null, goal: null, route: null, routeT: 0, routeGoal: null, burst: 4, strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 0.5, slideT: 0, slideCd: 1.5, crouchT: 0, dodgeCd: 2, cover: null, coverUntil: 0, lastSeen: 0, padT: 0, stuckT: 0, px: 0, pz: 0, healT: 0, healKind: 0, healTotal: 1.5, abilCd: 6 + Math.random() * 6, reviving: null };
+  u.ai = { brain: Math.random() * 0.25, target: null, goal: null, route: null, routeT: 0, routeGoal: null, burst: 4, mag: WEAPONS[0].cap, reload: 0, strafe: Math.random() < 0.5 ? 1 : -1, strafeT: 0.5, slideT: 0, slideCd: 1.5, crouchT: 0, dodgeCd: 2, cover: null, coverUntil: 0, lastSeen: 0, padT: 0, stuckT: 0, px: 0, pz: 0, healT: 0, healKind: 0, healTotal: 1.5, abilCd: 6 + Math.random() * 6, reviving: null };
   u.fireTimer = 0.7 + Math.random();
 }
 function ringOf() { return G.ring; }
@@ -205,7 +205,11 @@ function brain(u) {
 
 export function updateBot(u, dt) {
   const ai = u.ai, P = G.player;
-  if (!u.alive) { if (u.char) u.char.update(dt, { dead: true, speed: 0, lod: 1 }); return; }
+  if (!u.alive) {
+    if (u.char && u.char.deadT<1.4) u.char.update(dt,{dead:true,speed:0,lod:u.char.far?1:0});
+    else u.char?.setVisible(false);
+    return;
+  }
   if (u.air) return; // drop system positions airborne bots
   const distP = Math.hypot(u.x - P.x, u.z - P.z);
   const far = distP > 80;
@@ -223,12 +227,13 @@ export function updateBot(u, dt) {
   if (ai.brain <= 0) { ai.brain = far ? 0.51 + Math.random() * 0.3 : 0.16 + Math.random() * 0.13; brain(u); }
   const tgt = ai.target && ai.target.alive && !ai.target.air ? ai.target : null;
   let goal = ai.goal || { x: u.x, z: u.z };
-  if (ai.cover && G.t < ai.coverUntil) goal = ai.cover;
+  const takingCover = !ai.reviving && ai.cover && G.t < ai.coverUntil && inRing(ai.cover.x,ai.cover.z);
+  if (takingCover) goal = ai.cover;
   const gd = Math.hypot(goal.x - u.x, goal.z - u.z);
   const outside = !inRing(u.x, u.z);
-  const mustMove = outside || ai.reviving || (u.team === 0 && gd > (G.ping && G.ping.until > G.t ? 4 : 9)) || (u.team !== 0 && G.squads[u.team][0] !== u && gd > 20);
+  const mustMove = outside || (takingCover && gd > 1.5) || ai.reviving || (u.team === 0 && gd > (G.ping && G.ping.until > G.t ? 4 : 9)) || (u.team !== 0 && G.squads[u.team][0] !== u && gd > 20);
   let dx = 0, dz = 0;
-  const stopDist = ai.reviving ? 1.7 : ai.hold ? 1.25 : 2.15;
+  const stopDist = takingCover ? 1.25 : ai.reviving ? 1.7 : ai.hold ? 1.25 : 2.15;
   if ((!tgt || mustMove || ai.hold) && gd > stopDist) {
     // follow route
     if (!ai.route || G.t > ai.routeT || !ai.routeGoal || Math.hypot(ai.routeGoal.x - goal.x, ai.routeGoal.z - goal.z) > 4) {
@@ -240,7 +245,7 @@ export function updateBot(u, dt) {
     while (wp && Math.hypot(wp.x - u.x, wp.z - u.z) < 1.03) { ai.route.pop(); wp = ai.route.at(-1); }
     wp = wp || goal;
     dx = wp.x - u.x; dz = wp.z - u.z;
-  } else if (tgt && !ai.hold) {
+  } else if (tgt && !ai.hold && !takingCover) {
     const d = Math.hypot(tgt.x - u.x, tgt.z - u.z);
     const radial = d > 19 ? 0.66 : d < 6 ? -0.7 : 0.06;
     dx = (tgt.x - u.x) * radial / Math.max(d, 1) * 5 + (tgt.z - u.z) / Math.max(d, 1) * ai.strafe * 3.9;
@@ -276,7 +281,7 @@ export function updateBot(u, dt) {
   const speed = l < 0.05 ? 0 : healing ? 2.6 : u.team === 0 ? (mustMove ? 9.5 : 5.8) * boost : outside ? 7.8 : tgt ? 4.8 : 5.4;
   if (ai.slideT > 0) {
     const dec = Math.exp(-0.9 * dt); u.vx *= dec; u.vz *= dec;
-    if (distP < 45 && Math.random() < 0.3) G.FX?.dust(_v.set(u.x, u.y, u.z), 1, [0.66, 0.5, 0.36], 0.9);
+    if (distP < 45 && Math.random() < dt * 18) G.FX?.dust(_v.set(u.x, u.y, u.z), 1, [0.66, 0.5, 0.36], 0.9);
   } else {
     const tvx = l > 0 ? (dx / l) * speed : 0, tvz = l > 0 ? (dz / l) * speed : 0;
     const kk = u.ground ? 11 : 2.6;
@@ -295,9 +300,13 @@ export function updateBot(u, dt) {
     if (ai.stuckT > 0.6) { ai.stuckT = 0; ai.route = null; if (u.team === 0 || Math.random() < 0.5) { u.vy = 9.5; } ai.strafe *= -1; }
   } else ai.stuckT = 0;
   u.speed = Math.hypot(u.vx, u.vz);
-  u.step += u.speed * dt * 1.64;
+  const prev=u.step;
+  if (u.ground) u.step += u.speed * dt * 1.64;
+  if (distP<35 && u.speed>1 && Math.floor(prev/Math.PI)!==Math.floor(u.step/Math.PI)) {
+    G.A?.footstep(footSurface(u),Math.min(1,u.speed/7),{x:u.x,y:u.y+.18,z:u.z,team:u.team});
+  }
   // jump pads
-  for (const pad of G.MAP.pads) if (u.ground && Math.hypot(u.x - pad.x, u.z - pad.z) < 1.9 && ai.padT < G.t && (u.team === 0 ? P.y - u.y > 3 : Math.random() < 0.02)) { u.vy = 19.8; ai.padT = G.t + 2; }
+  for (const pad of G.MAP.pads) if (u.ground && Math.hypot(u.x - pad.x, u.z - pad.z) < 1.9 && ai.padT < G.t && (u.team === 0 ? P.y - u.y > 3 : Math.random() < dt * 1.2)) { u.vy = 19.8; ai.padT = G.t + 2; }
   // facing
   const faceX = tgt ? tgt.x - u.x : u.vx, faceZ = tgt ? tgt.z - u.z : u.vz;
   if (Math.hypot(faceX, faceZ) > 0.05) { const want = Math.atan2(-faceX, -faceZ); u.yaw += angDiff(u.yaw, want) * Math.min(1, dt * 10); }
@@ -309,14 +318,14 @@ export function updateBot(u, dt) {
     // cancel heal only if actively taking fresh hits in the open
     if (G.t - u.lastHit < 0.25 && !inCover) { ai.healT = 0; }
     else {
-      ai.healT -= dt;
-      if (distP < 50 && Math.random() < 0.35) G.FX?.glow(_v.set(u.x + (Math.random() - 0.5) * 0.5, u.y + 1.15, u.z + (Math.random() - 0.5) * 0.5), ai.healKind === 1 ? [0.4, 2.2, 4.2] : [0.4, 3.8, 1.4], 0.2, 0.35, 0.8);
+      ai.healT = Math.max(0,ai.healT-dt);
+      if (distP < 50 && Math.random() < dt * 21) G.FX?.glow(_v.set(u.x + (Math.random() - 0.5) * 0.5, u.y + 1.15, u.z + (Math.random() - 0.5) * 0.5), ai.healKind === 1 ? [0.4, 2.2, 4.2] : [0.4, 3.8, 1.4], 0.2, 0.35, 0.8);
       if (ai.healT <= 0) {
         if (ai.healKind === 1) u.shield = Math.min(u.shieldMax, u.shield + (u.shieldMax - u.shield > 30 ? 100 : 50));
         else u.hp = Math.min(100, u.hp + (100 - u.hp > 35 ? 100 : 50));
       }
     }
-  } else if (safe && !ai.reviving && (needSh || needHp) && (u.team === 0 || Math.random() < 0.04)) {
+  } else if (safe && !ai.reviving && !ai.reload && (needSh || needHp) && (u.team === 0 || Math.random() < dt * 2.4)) {
     ai.healKind = needSh ? 1 : 2;
     ai.healTotal = ai.healKind === 1 ? (u.shieldMax - u.shield > 30 ? 2.2 : 1.4) : (100 - u.hp > 35 ? 2.4 : 1.6);
     ai.healT = ai.healTotal;
@@ -334,7 +343,18 @@ export function updateBot(u, dt) {
   // shooting (don't shoot while actively healing unless enemy is right on top)
   let fired = false;
   u.fireTimer -= dt;
-  if (tgt && ai.healT <= 0 && u.fireTimer <= 0 && G.t >= 9 && !(ai.reviving && Math.hypot(ai.reviving.x - u.x, ai.reviving.z - u.z) < 3.4)) {
+  // An empty magazine opens a real window to advance. Align foley with the left hand.
+  if (ai.reload > 0) {
+    const prev = ai.reload;
+    ai.reload = Math.max(0, prev-dt);
+    if (prev > .66 && ai.reload <= .66) G.A?.botReload(u,'in');
+    if (prev > .25 && ai.reload <= .25) G.A?.botReload(u,'bolt');
+    if (!ai.reload) ai.mag = WEAPONS[0].cap;
+  } else if (!ai.healT && !ai.reviving && (ai.mag<=0 || (safe && !tgt && ai.mag<12 && G.t-u.lastShot>1.4))) {
+    ai.reload = 1.7;
+    G.A?.botReload(u,'out');
+  }
+  if (tgt && ai.mag>0 && !ai.reload && ai.healT <= 0 && u.fireTimer <= 0 && G.t >= 9 && !(ai.reviving && Math.hypot(ai.reviving.x - u.x, ai.reviving.z - u.z) < 3.4)) {
     const ty = tgt.y + (tgt === P ? P.eye * 0.76 : tgt.down ? 0.4 : 1.2);
     if (lineOfSight(u.x, u.y + 1.42, u.z, tgt.x, ty, tgt.z)) { fired = true; shoot(u, tgt, ty, distP); }
   }
@@ -355,16 +375,21 @@ function shoot(u, tgt, ty, distP) {
   if (!hitRoll) aim.add(_v.set((Math.random() - 0.5) * 4, Math.random() * 2.6 - 1, (Math.random() - 0.5) * 4));
   const dir = _v.subVectors(aim, muzzle); const len = dir.length(); dir.divideScalar(len);
   const wd = raycast(muzzle, dir, len + 30);
-  const end = muzzle.clone().addScaledVector(dir, Math.min(wd, len + 30));
+  const end = muzzle.clone().addScaledVector(dir, Math.min(wd, hitRoll ? len : len + 30));
   if (distP < 80) {
     G.FX.tracer(muzzle, end, u.team === 0 ? 0x9ff0ff : 0xff7a3a, 0.03, 0.09, 6);
     G.FX.muzzle(muzzle, dir, u.team === 0 ? [0.6, 0.9, 1] : [1, 0.6, 0.3], 0.7);
     G.A?.gunshot('ar', { x: u.x, y: u.y + 1.4, z: u.z });
     if (!hitRoll && wd > len - 1) {
       // near miss whiz past the player
-      if (vsPlayer && Math.random() < 0.5) G.A?.bulletWhiz({ x: P.x, y: P.y + 1.6, z: P.z });
+      if (vsPlayer) {
+        const near=_b.set(P.x,P.y+P.eye,P.z).sub(muzzle);
+        const t=clamp(near.dot(dir),0,wd);
+        near.addScaledVector(dir,-t);
+        if(near.length()<1.72) G.A?.bulletWhiz(near.multiplyScalar(-4).add(P));
+      }
     }
-    if (!hitRoll && wd < len + 29) G.FX.impact(end, hitInfo.normal, hitInfo.terrain ? 'sand' : 'concrete');
+    if (!hitRoll && wd < len + 29) G.FX.impact(end,hitInfo.normal,hitInfo.terrain?'sand':['container','crate','metal','tower'].includes(hitInfo.box?.kind)?'metal':'concrete',false,wd,false,hitInfo.box);
   } else if (distP < 250) G.A?.gunshot('ar', { x: u.x, y: u.y + 1.4, z: u.z });
   u.lastShot = G.t;
   if (hitRoll && wd >= len - 0.05) {
@@ -372,6 +397,7 @@ function shoot(u, tgt, ty, distP) {
     if (!vsPlayer && distP < 80) { if (tgt.shield > 0 && !tgt.down) G.FX.shieldHit(end, '#3fa9ff'); else G.FX.fleshHit(end); }
     damage(tgt, dmg, u);
   }
+  ai.mag--;
   if (--ai.burst <= 0) { ai.burst = Math.floor(3 + Math.random() * 4); u.fireTimer = 0.68 + Math.random() * 0.63; }
   else u.fireTimer = 0.164;
   u.firedT = G.t;
@@ -388,7 +414,7 @@ function animate(u, dt, distP, fired, tgt) {
   const moveAng = u.speed > 0.3 ? angDiff(u.yaw, Math.atan2(-u.vx, -u.vz)) : 0;
   let aimPitch = 0;
   if (tgt) { const dy = (tgt.y + 1.2) - (u.y + 1.4), dd = Math.hypot(tgt.x - u.x, tgt.z - u.z); aimPitch = Math.atan2(dy, dd); }
-  c.update(dt, { speed: u.speed, moveAngle: moveAng, crouch: u.ai?.healT > 0 || u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: false, flinch: u.flinch || 0, dead: !u.alive, lod: distP < 35 ? 0 : distP < 80 ? 1 : 2 });
+  c.update(dt, { focus:!!tgt, speed: u.speed, moveAngle: moveAng, crouch: u.ai?.healT > 0 || u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
   u.flinch = Math.max(0, (u.flinch || 0) - dt * 4);
 }
 export { animate as animateBot };

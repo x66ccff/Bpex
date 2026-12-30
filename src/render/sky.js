@@ -29,7 +29,7 @@ export function skyFragment(forEnv) {
     col = mix(col, ${c3(SKY.ground)} * 1.4 + fogc * .5, smoothstep(0., -0.08, h));
     ${forEnv ? '' : `
     // sun disk
-    float disk = smoothstep(0.99955, 0.99975, mu);
+    float disk = smoothstep(0.99985, 0.99991, mu);
     col += ${c3(SUN_COLOR)} * disk * 40.;`}
     // clouds: cirrus streaks + soft cumulus patches, projected on a dome
     if (h > 0.0) {
@@ -38,15 +38,17 @@ export function skyFragment(forEnv) {
       float ci = fbm2(vec2(p.x * 1.4 + t, p.y * 5.5) * 1.1);
       ci = smoothstep(.52, .85, ci) * .55;
       float cu = fbm3(vec3(p * 1.25 + t * .6, t * .3));
-      float cuMask = smoothstep(.5, .74, cu);
+      cu+=.12*(fbm2(p*15.+t)-.5);
+      float cuMask = smoothstep(.495, .62, cu);
       float cuDense = smoothstep(.58, .9, cu);
       float fade = smoothstep(0.02, 0.22, h);
-      vec3 lit = vec3(1.0, .97, .93) * (1.05 + mie * .5);
+      vec3 lit = vec3(1., .97, .93) * (1.55 + mie * .5);
       vec3 shade = mix(hor, zen, .35) * .95;
-      vec3 cuc = mix(lit, shade, cuDense * .55);
+      float cap=fbm3(vec3(p*1.25+t*.6+SUN.xz*.12,t*.3+.18));
+      vec3 cuc=mix(lit,shade,clamp(cuDense*.77+smoothstep(.46,.69,cap)*.56,0.,1.));
       cuc += ${c3(SUN_COLOR)} * pow(max(mu, 0.), 8.) * (1. - cuDense) * 1.5;
       col = mix(col, lit * .95, ci * fade * .5);
-      col = mix(col, cuc, cuMask * fade * .75);
+      col = mix(col, cuc, cuMask * fade * .95);
     }
     return col;
   }

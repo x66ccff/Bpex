@@ -1,8 +1,10 @@
 // First-person viewmodel: AR-30 "疾隼", SG-08 "碎岩", frag grenade, heal cell and skinned gloved arms.
-// Everything is procedural (GeoBuilder + canvas textures). Hands are rigidly skinned to a 17-bone rig and
+// Everything is procedural (GeoBuilder + canvas textures). Hands are skinned to a 17-bone rig and
 // placed every frame by blending "sockets" (Object3Ds parented to weapon parts), forearms auto-aim at elbows.
 import * as THREE from 'three';
+import {Emitter} from './emitter.js';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { dressHands } from './gloves.js';
 import { GeoBuilder } from '../world/geo.js';
 import { TextureFactory } from '../render/textures.js';
 import { triplanar } from '../render/materials.js';
@@ -98,12 +100,16 @@ const COL = {
 // hand poses: [index×3, middle×3, ring×3, pinky×3, spread, thumb yaw, pitch, roll, curl1, curl2]
 const POSE = {
   grip: [0.42, 1.0, 0.5, 1.15, 1.4, 0.8, 1.2, 1.4, 0.8, 1.25, 1.35, 0.75, 0.04, 0.5, 0.55, 0.9, 0.35, 0.25],
-  guard: [0.75, 0.85, 0.5, 0.85, 0.9, 0.55, 0.9, 0.9, 0.55, 0.95, 0.85, 0.5, 0.08, 0.75, 0.3, 0.6, 0.2, 0.15],
+  signal:[.154,.173,.107,.22,.213,.183,1.08,1.31,.84,1.24,1.4,.97,.107,.78,.432,.798,.281,.29],
+  jog: [1.22,1.4,.82,1.28,1.44,.91,1.36,1.5,.98,1.41,1.38,.99,.024,.21,.87,1.22,.89,.51],
+  guard: [.557,.802,.546,.625,1.089,.415,.654,1.01,.455,.661,.659,.525,.057,1.225,.773,1.456,.145,.719],
   open: [0.12, 0.12, 0.08, 0.1, 0.12, 0.08, 0.12, 0.14, 0.1, 0.18, 0.16, 0.1, 0.12, 0.85, 0.15, 0.4, 0.1, 0.05],
   fist: [1.5, 1.65, 1.1, 1.55, 1.7, 1.1, 1.55, 1.7, 1.1, 1.5, 1.65, 1.0, 0.0, 0.35, 0.9, 1.3, 0.7, 0.45],
   mag: [0.65, 0.75, 0.45, 0.75, 0.8, 0.5, 0.8, 0.85, 0.5, 0.85, 0.85, 0.5, 0.05, 0.55, 0.45, 0.8, 0.25, 0.2],
   pinch: [0.7, 0.85, 0.45, 1.25, 1.4, 0.9, 1.35, 1.45, 0.9, 1.4, 1.4, 0.85, 0.02, 0.6, 0.6, 1.0, 0.35, 0.3],
+  frag: [.69,1.13,.87,.52,1.13,.87,.65,1.16,.98,.92,1.18,1.02,.065,.78,.88,1.4,.62,.57],
   hold: [0.8, 0.9, 0.6, 0.85, 0.95, 0.6, 0.9, 0.95, 0.6, 0.95, 0.9, 0.55, 0.1, 0.5, 0.6, 0.9, 0.3, 0.25],
+  catch: [.174,.2,.157,.334,.432,.246,.492,.618,.317,.725,.854,.5,.083,.86,.289,.72,.268,.196],
   relax: [0.35, 0.45, 0.3, 0.4, 0.5, 0.35, 0.45, 0.55, 0.35, 0.5, 0.55, 0.35, 0.08, 0.7, 0.25, 0.5, 0.15, 0.1],
 };
 for (const k in POSE) POSE[k] = Float32Array.from(POSE[k]);
@@ -151,15 +157,19 @@ class Decals {
 }
 const LEFT = [0, -HP, 0], RIGHT = [0, HP, 0];
 const RGRIP = { f: [-0.4, -0.18, -1], p: [-1, 0, -0.3] };
-const LGUARD = { f: [0.8, -0.3, -0.55], p: [0.55, 1, 0] };
+const LGUARD = { f:[.957,-.158,-.243], p:[.165,.986,.008] };
 
-// ================================================================= ViewModel
 export class ViewModel {
   constructor(E) {
     this.E = E;
     const M = E.M, std = (o) => new THREE.MeshStandardMaterial(o);
     this.mat = {
-      gun: triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0.55, vertexColors: true }), M.sets.gunmetal, { scale: 15, normalScale: 0.3 }),
+      gun: triplanar(std({ color: 0xffffff, roughness: .73, metalness: .74, vertexColors: true }), M.sets.gunmetal, { scale: 8, normalScale: .46, extra:`
+        float edge=1.-max(max(abs(tn.x),abs(tn.y)),abs(tn.z));
+        float polish=smoothstep(.018,.22,edge)*.32+smoothstep(.47,.91,triOrm.b)*.5;
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.32,.36,.39),polish);
+        triOrm.g*=1.-.42*polish;
+      ` }),
       paint: M.gunPaint, glove: M.glove, fabric: M.fabric, rubber: M.rubber,
       poly: triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), M.sets.gunmetal, { scale: 7, normalScale: 0.6, metalMix: 0, roughMul: 1.15 }),
       accent: triplanar(std({ color: 0xff762c, roughness: 1, metalness: 0.1, vertexColors: true }), M.sets.paint, { scale: 6, normalScale: 0.35 }),
@@ -178,23 +188,35 @@ export class ViewModel {
 
     this.reticleTex = TextureFactory.canvas(256, 256, (g, w) => {
       const c = w / 2;
-      g.strokeStyle = '#ff5a2a'; g.fillStyle = '#ff5a2a'; g.lineWidth = 9;
-      g.beginPath(); g.arc(c, c, 92, 0, TAU); g.stroke();
-      for (let i = 0; i < 4; i++) { const a = (i * HP); g.save(); g.translate(c, c); g.rotate(a); g.fillRect(-4, -118, 8, 20); g.restore(); }
-      g.beginPath(); g.arc(c, c, 9, 0, TAU); g.fill();
+      // A low-luminance backing keeps the glass readable against bright terrain.
+      for(const border of [true,false]){
+        g.strokeStyle=g.fillStyle=border?'rgba(15,10,13,.61)':'#ff551b';
+        const w=g.lineWidth=border?9.4:4.9;
+        for(let j=0;j<4;j++){
+          g.beginPath();g.arc(c,c,77,j*HP+.24,(j+1)*HP-.24);g.stroke();
+          g.save();g.translate(c,c);g.rotate(j*HP);g.fillRect(-w/2,-111,w,34);g.restore();
+        }
+        g.beginPath();g.arc(c,c,border?5.64:3.79,0,TAU);g.fill();
+      }
     });
-    this.reticleMat = new THREE.MeshBasicMaterial({ map: this.reticleTex, color: new THREE.Color(3.2, 3.2, 3.2), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, fog: false });
+    this.reticleMat = new THREE.MeshBasicMaterial({ map: this.reticleTex, color: new THREE.Color(2.52, 2.57, 2.44), transparent: true, blending: THREE.NormalBlending, depthWrite: false, toneMapped: false, fog: false });
 
     this.guns = [this.buildAR(), this.buildSG()];
     for (const g of this.guns) { g.root.visible = false; this.rig.add(g.root); }
     this.gren = this.buildGrenade(); this.root.add(this.gren.root);
     this.heal = this.buildHeal(); this.root.add(this.heal.root);
+    // Keep the point light count constant across gun, heal and grenade poses.
+    this.root.add(this.heal.light);
     this.hands = [this.buildHand(1), this.buildHand(-1)];
     for (const h of this.hands) this.root.add(h.grp);
     // free sockets in camera space
     this.fist = sock(this.root, [-0.05, -0.1, -0.42], [0, 0, 0], [0, 0, 0], POSE.fist);
+    this.projector=new Emitter(this.root);
+    this.castL=sock(this.root,[-.161,-.12,-.38],[0,0,0],[0,0,0],POSE.relax);
     this.lowL = sock(this.root, [-0.22, -0.55, -0.25], { f: [0.2, 0.3, -1], p: [0.5, -0.8, 0] }, [0, 0, 0], POSE.relax);
     this.lowR = sock(this.root, [0.25, -0.55, -0.25], { f: [-0.2, 0.3, -1], p: [-0.5, -0.8, 0] }, [0, 0, 0], POSE.relax);
+    this.running=[1,-1].map(sd=>sock(this.root,[sd*.2,-.18,-.32],
+      {f:[-sd*.36,.55,-.81],p:[-sd,-.4,.15]},[0,0,0],POSE.jog));
     this.aimL = sock(this.root, [-0.12, -0.07, -0.42], { f: [0.15, 0.25, -1], p: [0.35, -0.9, -0.2] }, [0, 0, 0], POSE.open);
 
     this.buildFX();
@@ -234,10 +256,10 @@ export class ViewModel {
       L.shadow.bias = -0.0003; L.shadow.normalBias = 0.0012; L.shadow.radius = 2;
     }
     // soft camera-side fill so the faces turned towards the player read in back-lit situations
-    const fill = new THREE.DirectionalLight(0xc8d8ff, 0.55);
-    fill.position.set(-0.6, 0.5, 1); this.root.add(fill);
-    const rim = new THREE.DirectionalLight(0xffd2a0, 0.35);
-    rim.position.set(1, 0.2, -0.4); this.root.add(rim);
+    const fill = new THREE.DirectionalLight(0xffe7c5,1.17);this.fill=fill;
+    fill.position.set(-1.2,.45,.53); this.root.add(fill);
+    const rim = new THREE.DirectionalLight(0xc7efff,1.29);
+    rim.position.set(.2,.53,-.83); this.root.add(rim);
   }
 
   // -------------------------------------------------------------- AR-30 "疾隼"
@@ -325,15 +347,41 @@ export class ViewModel {
     bx(B, 0.028, 0.003, 0.034, 0, 0.131, 0.041, C.steelL, m.gun, 0.0012);
     for (const f of [0.028, 0.042]) cx(B, 0.0032, 0.004, -0.0228, 0.106, f, C.black, m.rubber, 10);
     bx(B, 0.03, 0.0035, 0.004, 0, 0.0955, -0.0352, C.black, m.poly); // counter visor
+    // Protective sight cage, knurled windage wheel and heat spreader.
+    for(const d of [-1,1]){
+      bx(B,.0048,.028,.04,d*.022,.111,.042,0xb7bdbd,m.paint,.0014);
+      bx(B,.006,.016,.039,d*.021,.121,.042,0xffffff,m.accent,.0015,{rz:d*.27});
+      bx(B,.005,.008,.032,d*.023,.1,.044,C.steel,m.gun,.001);
+      for(const y of [.103,.121]){
+        cz(B,.0017,.0017,.004,d*.021,y,.021,C.black,m.gun,8);
+        cz(B,.001,.001,.004,d*.021,y,.0206,C.steelL,m.gun,6);
+      }
+      bx(B,.006,.015,.044,d*.018,.086,-.013,C.steelL,m.gun,.0015);
+      bx(B,.004,.003,.004,d*.018,.087,-.036,0xffffff,m.accentGlow);
+    }
+    cx(B,.0076,.007,-.025,.113,.045,C.black,m.gun,16);
+    cx(B,.006,.008,-.025,.113,.045,0xceb084,m.paint,12);
+    cx(B,.004,.009,-.025,.113,.045,C.steelD,m.gun,12);
+    bx(B,.031,.002,.015,0,.132,.041,0xffffff,m.accent,.0008);
+    bx(B,.003,.014,.112,-.026,.044,-.035,0xe4ded3,m.paint,.001);
+    for(let j=0;j<6;j++) bx(B,.004,.013,.005,-.027,.044,-.079+j*.009,C.steelD,m.gun,.0008,{rx:.28});
+    bx(B,.002,.019,.049,-.028,.047,.057,0xffffff,m.accent,.0008);
+    for(let j=0;j<3;j++) bx(B,.002,.018,.004,-.029,.047,.046+j*.01,C.steelD,m.gun,0,{rx:.31});
+    for(const f of [.147,.197,.303,.35]){
+      bx(B,.008,.009,.019,-.028,.066,f,0xffffff,m.accent,.001);
+      cx(B,.0035,.006,-.03,.046,f,C.steelD,m.gun,8);
+    }
     G.root.add(B.build({ name: 'ar' }));
 
     // glass / reticle / ammo counter
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.0325, 0.0265), m.lens); glass.position.set(0, 0.112, -0.066); glass.renderOrder = 3;
     const ret = new THREE.Mesh(new THREE.PlaneGeometry(0.0175, 0.0175), this.reticleMat); ret.position.set(0, 0.112, -0.0645); ret.renderOrder = 4;
     G.root.add(glass, ret);
+    G.reticle=ret;
+    G.sightInverse=new THREE.Matrix4();
     const cc = document.createElement('canvas'); cc.width = 128; cc.height = 64;
     const ctex = new THREE.CanvasTexture(cc); ctex.colorSpace = THREE.SRGBColorSpace; ctex.anisotropy = 4;
-    const cmesh = new THREE.Mesh(new THREE.PlaneGeometry(0.0235, 0.0115), new THREE.MeshBasicMaterial({ map: ctex, color: new THREE.Color(2.2, 2.2, 2.2), toneMapped: false }));
+    const cmesh = new THREE.Mesh(new THREE.PlaneGeometry(0.0235, 0.0115), new THREE.MeshBasicMaterial({ map: ctex, color: new THREE.Color(1.18, 1.18, 1.18), toneMapped: false }));
     cmesh.position.set(0, 0.0875, 0.0356); G.root.add(cmesh);
     G.counter = { g: cc.getContext('2d'), tex: ctex, last: '' };
 
@@ -378,7 +426,7 @@ export class ViewModel {
     G.muzzle = new THREE.Object3D(); G.muzzle.position.set(0, 0.045, -0.558); G.root.add(G.muzzle);
     G.eject = new THREE.Object3D(); G.eject.position.set(0.03, 0.047, -0.03); G.root.add(G.eject);
     G.rGrip = sock(G.root, [0, -0.064, 0.036], RGRIP, [0, -0.026, -0.066], POSE.grip);
-    G.lGuard = sock(G.root, [0, 0.043, -0.255], LGUARD, [0, -0.034, -0.062], POSE.guard);
+    G.lGuard = sock(G.root, [0, 0.043, -0.217], LGUARD,[.0079,-.0453,-.0755], POSE.guard);
     G.lMag = sock(mg, [0, -0.075, -0.012], { f: [0, -0.25, -1], p: [1, 0, 0] }, [0, -0.022, -0.05], POSE.mag);
     G.lCharge = sock(G.root, [-0.034, 0.053, -0.097], { f: [0.05, 0.35, -1], p: [1, 0.15, 0] }, [0, -0.02, -0.074], POSE.pinch);
     G.lChargeRest = G.lCharge.position.clone();
@@ -458,6 +506,12 @@ export class ViewModel {
       { bevel: 0.005, holes: [[[-0.2, 0.036], [-0.335, 0.044], [-0.338, -0.048], [-0.292, -0.05], [-0.215, -0.01]]] });
     bx(B, 0.042, 0.152, 0.018, 0, -0.004, -0.381, C.black, m.rubber, 0.005);
     bx(B, 0.0405, 0.008, 0.13, 0, 0.061, -0.27, C.warm, m.paint, 0.002);
+    for(const side of [-1,1]){
+      bx(B,.006,.027,.16,side*.032,.036,-.014,0xe8ded0,m.paint,.002);
+      for(let j=0;j<4;j++) bx(B,.007,.031,.008,side*.033,.036,-.071+j*.017,C.steelD,m.gun,.001,{rx:.26});
+      bx(B,.008,.009,.17,side*.026,.075,-.012,C.orange,m.paint,.002);
+      for(let j=0;j<3;j++)bx(B,.008,.004,.024,side*.026,.08,-.06+j*.04,0,m.warmGlow,.001);
+    }
     G.root.add(B.build({ name: 'sg' }));
 
     const D = new Decals(1024, 256);
@@ -497,7 +551,7 @@ export class ViewModel {
     G.eject = new THREE.Object3D(); G.eject.position.set(0.034, 0.05, -0.02); G.root.add(G.eject);
     G.rGrip = sock(G.root, [0, -0.09, 0.083], RGRIP, [0, -0.028, -0.066], POSE.grip);
     G.rLever = new THREE.Object3D(); G.rLever.position.copy(G.rGrip.position).sub(lv.position); G.rLever.quaternion.copy(G.rGrip.quaternion); G.rLever.userData.pose = POSE.grip; lv.add(G.rLever);
-    G.lGuard = sock(G.root, [0, 0.036, -0.25], LGUARD, [0, -0.04, -0.062], POSE.guard);
+    G.lGuard = sock(G.root, [0, 0.036, -0.222], LGUARD,[.0079,-.052,-.0755], POSE.guard);
     G.lShell = sock(ls, [0, 0, 0], { f: [0.35, 0.15, -1], p: [0.6, 0.8, 0] }, [0, -0.016, -0.086], POSE.pinch);
     G.gate = V3(-0.032, -0.006, -0.07);
 
@@ -533,8 +587,14 @@ export class ViewModel {
     B.torus(0.0105, 0.0016, -0.019, 0.047, 0, C.steelL, m.gun);
     B.cyl(0.0012, 0.0012, 0.02, -0.006, 0.047, 0, C.steelL, m.gun, { rz: HP, seg: 6 });
     B.sphere(0.0024, 0, 0.0575, 0, C.white, m.redGlow, { seg: 8 });
+    for(let j=0;j<12;j++){
+      B.push(0,0,0,j*TAU/12);
+      B.box(.012,.01,.002,0,.009,.0315,0x646656,m.paint,{bevel:.0008});
+      B.box(.006,.002,.001,0,.021,.0296,0xffd657,m.paint);
+      B.pop();
+    }
     body.add(B.build({ name: 'frag' }));
-    const rHold = sock(root, [0, 0, 0], { f: [-0.25, 0.45, -1], p: [-0.7, 0.6, -0.2] }, [0, -0.038, -0.056], POSE.hold);
+    const rHold = sock(root, [0, 0, 0], { f: [-.8,-.24,-.58], p: [-.72,.12,.83] }, [0,-.036,-.079], POSE.frag);
     return { root, body, rHold };
   }
 
@@ -643,67 +703,7 @@ export class ViewModel {
     const skel = new THREE.Skeleton(bones);
     const B = new GeoBuilder(this.E.M, { skinned: true });
     const bi = (b) => bones.indexOf(b);
-    // palm
-    B.bone = 0;
-    B.box(0.074, 0.027, 0.078, 0, 0, -0.048, C.glove, m.glove, { bevel: 0.011 });
-    B.box(0.062, 0.026, 0.03, 0, -0.001, -0.012, C.glove, m.glove, { bevel: 0.01 });
-    B.sphere(0.021, -0.025 * sd, -0.007, -0.03, C.glove, m.glove, { sx: 1, sy: 0.72, sz: 1.35 });
-    B.sphere(0.016, 0.027 * sd, -0.006, -0.04, C.glove, m.glove, { sx: 0.8, sy: 0.7, sz: 1.5 });
-    B.box(0.06, 0.012, 0.07, 0, -0.012, -0.05, C.gloveD, m.rubber, { bevel: 0.005 }); // palm leather
-    B.box(0.058, 0.006, 0.05, 0.002 * sd, 0.0145, -0.052, C.plate, m.paint, { bevel: 0.0025 });
-    B.box(0.07, 0.011, 0.02, 0, 0.012, -0.083, COL.white, m.accent, { bevel: 0.004 });
-    for (let i = 0; i < 4; i++) B.box(0.014, 0.006, 0.011, KX[i] * sd, 0.0185, KZ[i] + 0.004, C.plate, m.paint, { bevel: 0.0024 });
-    B.box(0.072, 0.032, 0.024, 0, -0.001, 0.007, 0x2a2b2d, m.fabric, { bevel: 0.009 });
-    B.box(0.03, 0.006, 0.022, -0.006 * sd, 0.0165, 0.007, COL.white, m.accent, { bevel: 0.002 });
-    // fingers
-    for (let i = 0; i < 4; i++) {
-      let z = KZ[i];
-      for (let j = 0; j < 3; j++) {
-        B.bone = bi(fingers[i][j]);
-        const L = LEN[i][j], w = WID[i] * (1 - j * 0.07);
-        B.box(w, w * 0.92, L + 0.007, KX[i] * sd, KY[i], z - L / 2, j === 2 ? C.gloveD : C.glove, m.glove, { bevel: w * 0.42 });
-        if (j === 0) B.box(w * 0.78, 0.004, L * 0.6, KX[i] * sd, KY[i] + w * 0.47, z - L / 2, C.plate, m.paint, { bevel: 0.0015 });
-        if (j === 2) B.box(w * 0.8, w * 0.35, L * 0.55, KX[i] * sd, KY[i] - w * 0.32, z - L * 0.55, C.gloveD, m.rubber, { bevel: w * 0.15 });
-        z -= L;
-      }
-    }
-    // thumb
-    {
-      let z = -0.024; const tb = [t0, t1, t2], TW = [0.025, 0.0205, 0.0195];
-      for (let j = 0; j < 3; j++) {
-        B.bone = bi(tb[j]); const L = TL[j];
-        B.box(TW[j], TW[j] * 0.9, L + 0.007, -0.024 * sd, -0.009, z - L / 2, j === 2 ? C.gloveD : C.glove, m.glove, { bevel: TW[j] * 0.42 });
-        if (j === 1) B.box(TW[j] * 0.7, 0.004, L * 0.55, -0.024 * sd, -0.009 + TW[j] * 0.46, z - L / 2, C.plate, m.paint, { bevel: 0.0015 });
-        z -= L;
-      }
-    }
-    // forearm: tactical undersleeve + full-wrap armored gauntlet & bracer plates (visible from both top & palm-up angles)
-    B.bone = 1;
-    B.cyl(0.041, 0.031, 0.34, 0, -0.003, 0.17, 0x26292e, m.fabric, { rx: HP, sx: 1.08, sz: 0.88, seg: 20 });
-    // dorsal + ventral beveled carbon-titanium bracer shells
-    B.geo(exGeo(band(0.0435, 0.037, HP - 1.25, HP + 1.25), 0.092, 0.002), 0, -0.003, 0.09, C.plate, m.paint, { sx: 1.1, sy: 0.92 });
-    B.geo(exGeo(band(0.0435, 0.037, -HP - 1.1, -HP + 1.1), 0.088, 0.002), 0, -0.003, 0.092, 0x2d3239, m.paint, { sx: 1.08, sy: 0.92 });
-    B.geo(exGeo(band(0.045, 0.041, -HP - 0.85, -HP + 0.85), 0.012, 0.001), 0, -0.003, 0.052, COL.white, m.accent, { sx: 1.1, sy: 0.92 });
-    B.geo(exGeo(band(0.0425, 0.04, HP - 1.0, HP + 1.0), 0.01, 0.001), 0, -0.003, 0.05, COL.white, m.accent, { sx: 1.1, sy: 0.9 });
-    // upper forearm armored cuff (both sides)
-    B.geo(exGeo(band(0.0465, 0.0405, HP - 1.25, HP + 1.25), 0.098, 0.002), 0, -0.003, 0.195, C.plate, m.paint, { sx: 1.1, sy: 0.92 });
-    B.geo(exGeo(band(0.046, 0.0405, -HP - 1.15, -HP + 1.15), 0.094, 0.002), 0, -0.003, 0.195, 0x252a30, m.paint, { sx: 1.08, sy: 0.92 });
-    B.geo(exGeo(band(0.0475, 0.045, HP - 0.55, HP + 0.55), 0.055, 0.001), 0, -0.003, 0.195, COL.white, m.accent, { sx: 1.1, sy: 0.9 });
-    // subtle tactical seam & metallic wrist hardware (no loud neon blocks on arm)
-    B.box(0.0025, 0.002, 0.042, 0, 0.036, 0.09, C.steelL, m.gun);
-    // tactical strap buckles
-    for (const [z, r] of [[0.142, 0.042], [0.246, 0.045]]) {
-      B.torus(r, 0.003, 0, -0.003, z, 0x16181c, m.gun, { sx: 1.1, sy: 0.92 });
-      B.box(0.018, 0.007, 0.014, 0, -r * 0.92, z, 0x4b525c, m.gun, { bevel: 0.0015 });
-    }
-    if (sd < 0) {
-      B.box(0.026, 0.008, 0.034, 0, 0.0385, 0.118, C.plate, m.paint, { bevel: 0.003 });
-      B.box(0.019, 0.0014, 0.024, 0, 0.043, 0.118, 0x203844, m.gun);
-      // matte titanium wrist plate with small metallic bolts on inner side
-      B.box(0.028, 0.006, 0.056, 0, -0.039, 0.108, 0x23272e, m.gun, { bevel: 0.002 });
-      B.box(0.018, 0.0018, 0.004, 0, -0.0425, 0.088, COL.white, m.accent);
-      B.box(0.018, 0.0018, 0.004, 0, -0.0425, 0.128, C.steelL, m.gun);
-    }
+    dressHands(B,m,sd,fingers.map(row=>row.map(bi)),[bi(t0),bi(t1),bi(t2)],KX,KY,KZ,LEN,WID,TL);
     const grp = B.buildSkinned(skel, hand, { shadow: true });
     return { grp, hand, fore, fingers, thumb: [t0, t1, t2], sd };
   }
@@ -752,12 +752,22 @@ export class ViewModel {
 
     // brass + shell casings
     const BB = new GeoBuilder(this.E.M);
-    cz(BB, 0.0029, 0.0042, 0.004, 0, 0, 0.011, COL.white, this.mat.brass, 10);
-    cz(BB, 0.0042, 0.0042, 0.022, 0, 0, -0.002, COL.white, this.mat.brass, 10);
-    cz(BB, 0.0044, 0.0044, 0.002, 0, 0, -0.014, COL.white, this.mat.brass, 10);
+    // Drawn cup with a rebated rim, darkened mouth, neck and struck primer.
+    BB.lathe([[0,-.0135],[.0035,-.0135],[.0036,-.0133],[.0036,-.0126],[.0031,-.0123],
+      [.0031,-.0117],[.00355,-.0114],[.00337,.0067],[.0024,.009],[.00237,.0126],
+      [.00198,.0126],[.00198,.0091],[.0029,.006],[.0029,0],[0,0]],0,0,0,0xffdb94,this.mat.brass,{rx:-HP,seg:16});
+    cz(BB,.00195,.00195,.0004,0,0,.0119,0x271819,this.mat.brass,16);
+    cz(BB,.00137,.00137,.0005,0,0,-.0136,0xa05b36,this.mat.brass,14);
+    cz(BB,.0005,.0005,.0003,0,0,-.01392,0x482b21,this.mat.brass,10);
     const brassGeo = BB.build().children[0].geometry;
+    const alloy=this.mat.brass.clone();
+    alloy.vertexColors=true; alloy.roughness=.34; alloy.metalness=.79;
     this.brass = []; this.brass.i = 0;
-    for (let i = 0; i < 14; i++) { const mesh = new THREE.Mesh(brassGeo, this.mat.brass); mesh.visible = false; this.root.add(mesh); this.brass.push({ mesh, p: V3(), v: V3(), w: V3(), life: 9 }); }
+    for(let i=0;i<14;i++){
+      const mesh=new THREE.Mesh(brassGeo,alloy);
+      mesh.visible=false; this.root.add(mesh);
+      this.brass.push({mesh,p:V3(),v:V3(),w:V3(),life:9});
+    }
     this.shells = []; this.shells.i = 0;
     for (let i = 0; i < 4; i++) { const mesh = this.makeShell(); mesh.visible = false; this.root.add(mesh); this.shells.push({ mesh, p: V3(), v: V3(), w: V3(), life: 9 }); }
     // smoke
@@ -768,11 +778,9 @@ export class ViewModel {
       const mesh = new THREE.Mesh(pg, mat); mesh.visible = false; mesh.renderOrder = 5; this.root.add(mesh);
       this.smoke.push({ mesh, p: V3(), v: V3(), life: 9, rot: 0, s: 0 });
     }
-    // dropped mag / thrown grenade
+    // dropped magazine
     this.drop = { obj: this.guns[0].mag.clone(true), p: V3(), v: V3(), w: V3(), life: 9 };
     this.drop.obj.visible = false; this.root.add(this.drop.obj);
-    this.thrown = { obj: this.gren.body.clone(true), p: V3(), v: V3(), w: V3(), life: 9 };
-    this.thrown.obj.visible = false; this.root.add(this.thrown.obj);
   }
 
   setGun(i) {
@@ -802,12 +810,16 @@ export class ViewModel {
     dt = clamp(dt || 0, 0, 0.05);
     this.time += dt;
     const T = this.time, st = this.st, pv = this.prev;
-    if ((s.gun | 0) !== this.cur) { this.setGun(s.gun | 0); ev.push('draw'); }
+    this.fill.intensity=damp(this.fill.intensity,this.E.inShade?1.71:1.08,10,dt);
+    const lowering=this.cur>=0 && (s.gun|0)!==this.cur && s.swap>.69 && !s.fired && st.hol<.06;
+    if (!lowering && (s.gun | 0) !== this.cur) { this.setGun(s.gun | 0); ev.push('draw'); }
     const G = this.guns[this.cur], isAR = this.cur === 0;
     const ads = sat(s.ads || 0), k = 1 - ads;
     const speed = s.speed || 0, step = s.step || 0, grounded = s.grounded !== false;
     const reload = s.reload ?? -1, swap = s.swap || 0, heal = s.heal ?? -1, insp = s.inspect ?? -1, punch = s.punch ?? -1, throwT = s.throwT ?? -1;
-    const ammo = s.ammo ?? 0, cap = s.cap ?? (isAR ? 30 : 5);
+    const ammo = lowering ? (this.prevCount??0) : s.ammo??0;
+    const cap=lowering ? (isAR?30:8) : s.cap??(isAR?30:8);
+    this.prevCount=ammo;
 
     // ---- smoothed locomotion states
     st.spr = damp(st.spr, s.sprint && reload < 0 && heal < 0 && insp < 0 && ads < 0.4 ? 1 : 0, 9, dt);
@@ -816,7 +828,7 @@ export class ViewModel {
     st.move = damp(st.move, grounded ? clamp(speed / 6.5, 0, 1.4) : 0, 8, dt);
     st.air = damp(st.air, grounded ? 0 : 1, 5, dt);
     st.gm = approach(st.gm, s.grenade ? 1 : 0, dt / 0.34);
-    st.hol = approach(st.hol, s.holster ? 1 : 0, dt / 0.3);
+    st.hol = approach(st.hol, s.holster ? 1 : 0, dt / (s.holster?.223:.161));
     if (!!s.crouch !== st.prevCrouch) { this.bounce.v.x -= 0.22; this.bounce.v.y -= 0.5; st.prevCrouch = !!s.crouch; }
     if (!grounded && st.prevGround) { this.bounce.v.x -= 0.3; this.bounce.v.y += 0.6; }
     st.prevGround = grounded;
@@ -828,14 +840,14 @@ export class ViewModel {
     const ldx = s.lookDX || 0, ldy = s.lookDY || 0;
     st.lvx = damp(st.lvx, ldx / Math.max(dt, 1e-3), 16, dt);
     st.lvy = damp(st.lvy, ldy / Math.max(dt, 1e-3), 16, dt);
-    const sk = lerp(1, 0.25, ads), sw = this.sway;
+    const sk = lerp(1, 0.14, ads), sw = this.sway;
     sw.t.set(clamp(-st.lvy * 0.012, -0.1, 0.1) * sk, clamp(st.lvx * 0.014, -0.12, 0.12) * sk, clamp(-st.lvx * 0.02, -0.14, 0.14) * sk);
     sw.step(dt); this.bounce.step(dt);
 
     // ---- firing
+    this.flashT += dt; this.trigT += dt;
     if (s.fired) this.onFire(G, isAR, ads);
     this.recP.step(dt); this.recR.step(dt);
-    this.flashT += dt; this.trigT += dt;
     const lt0 = this.leverT; this.leverT += dt;
 
     // ================= compose rig pose
@@ -851,11 +863,11 @@ export class ViewModel {
     const s1 = Math.sin(step), c2 = 0.5 + 0.5 * Math.cos(2 * step);
     P.x += s1 * 0.011 * wa; P.y -= c2 * 0.01 * wa; R.z += s1 * 0.022 * wa; R.x += (c2 - 0.5) * 0.024 * wa; R.y += s1 * 0.012 * wa;
     // sprint pose + bounce
-    const sp = st.spr, sa = sp * (grounded ? clamp(speed / 7, 0.4, 1.25) : 0.2);
+    const sp = st.spr*k, sa = sp * (grounded ? clamp(speed / 7, 0.4, 1.25) : 0.2);
     P.x += -0.035 * sp + s1 * 0.02 * sa; P.y += -0.012 * sp - c2 * 0.024 * sa; P.z += 0.02 * sp;
     R.x += 0.06 * sp + (c2 - 0.5) * 0.08 * sa; R.y += 0.5 * sp + s1 * 0.05 * sa; R.z += 0.55 * sp + s1 * 0.07 * sa;
     // slide / crouch / air
-    P.y -= 0.022 * st.slide + 0.007 * st.crouch; P.x -= 0.012 * st.slide; R.z += 0.32 * st.slide - 0.03 * st.crouch;
+    P.y -= (0.022*st.slide + 0.007*st.crouch)*k; P.x -= 0.012*st.slide*k; R.z += (0.32*st.slide - 0.03*st.crouch)*k;
     P.y += 0.008 * st.air * k; R.x += 0.035 * st.air * k;
     // sway / bounce springs
     R.x += sw.x.x; R.y += sw.x.y; R.z += sw.x.z;
@@ -863,9 +875,17 @@ export class ViewModel {
     P.y += this.bounce.x.x * 0.06; R.x += this.bounce.x.y * 0.06; P.z += this.bounce.x.z * 0.06;
     // recoil
     const kick = s.kick || 0;
-    P.add(this.recP.x); R.add(this.recR.x);
+    P.addScaledVector(this.recP.x,1-ads*.19); R.addScaledVector(this.recR.x,1-ads*.32);
     P.z += 0.011 * kick * (1 - 0.4 * ads); R.x += 0.032 * kick * (1 - 0.75 * ads);
 
+    st.bank=damp(st.bank||0,s.strafe||0,11,dt);
+    R.z-=st.bank*.06*k;
+    P.x-=st.bank*.014*k;
+    const wall=(s.nearWall||0)*k*(reload<0&&insp<0&&punch<0?1:.18)*(1-.63*st.spr);
+    R.x-=.28*wall;R.y+=.29*wall;R.z-=.37*wall;
+    P.x+=.029*wall;P.y-=.017*wall;P.z+=.046*wall;
+    const vault=s.mantle||0;
+    R.x-=vault*.55; R.z+=vault*.28; P.y-=vault*.116;
     // SG lever cycle after a shot
     let lev = 0;
     if (!isAR) {
@@ -894,7 +914,7 @@ export class ViewModel {
         else if (p < 0.58) { const q = ss(0.4, 0.58, p); mu = lerp(-0.34, -0.05, q); mf = lerp(-0.06, 0.004, q); mrx = lerp(0.6, 0.16, q); }
         else { const q = ss(0.58, 0.655, p); mu = lerp(-0.05, 0, q); mf = lerp(0.004, 0, q); mrx = lerp(0.16, 0, q); }
         if (!rl.empty) mu += 0.004 * win(p, 0.68, 0.7, 0.71, 0.74); // seat-check push
-        G.mag.position.set(G.magRest.x, G.magRest.y + mu, G.magRest.z - mf); G.mag.rotation.x = mrx;
+        G.mag.position.set(G.magRest.x, G.magRest.y + mu, G.magRest.z - mf); G.mag.rotation.set(mrx,0,0);
         if (crossed(p0, p, 0.235)) { ev.push('magOut'); this.spawnDrop(G); }
         if (crossed(p0, p, 0.655)) { ev.push('magIn'); this.recR.v.x += 1.3; this.recP.v.y += 0.12; this.recP.v.z -= 0.1; }
         // charging handle (only on empty)
@@ -906,7 +926,18 @@ export class ViewModel {
         if (rl.empty) R.z -= 0.15 * win(p, 0.68, 0.74, 0.82, 0.9);
         lhand.push([G.lMag, wMag, POSE.mag], [G.lCharge, wCh, POSE.pinch]);
         wLeftDefault = Math.max(0, 1 - wMag - wCh);
-        if (p >= 0.235 && p < 0.655) counterVal = 0; else if (p >= 0.655) counterVal = cap;
+        // Palm pulls down the release, counter-rotates to the well, then seats the mag.
+        const tug=win(p,.165,.23,.245,.405), guide=win(p,.31,.49,.54,.645);
+        const seat=win(p,.57,.65,.662,.77), catchIt=win(p,.654,.69,.72,.83);
+        P.x+=.016*tug-.014*guide+.006*seat; P.z+=.029*guide-.019*seat;
+        P.y-=.024*tug+.009*guide-.018*seat+.006*catchIt;
+        R.x-=.084*tug-.042*guide-.067*seat+.026*catchIt;
+        R.y+=.071*guide-.043*seat; R.z+=.125*tug-.16*guide+.09*seat;
+        G.mag.position.x+=-.062*guide-.036*tug;
+        G.mag.rotation.z=-.17*guide+.055*seat;
+        G.mag.rotation.y=.21*guide;
+        if(crossed(p0,p,.22)){this.recR.v.z+=.82;this.recP.v.y-=.11;}
+        if(crossed(p0,p,.657)){this.recR.v.z+=1.28;this.recP.v.y+=.135;}
         // arc the hand under the gun while travelling
         this._arcL = 0.05 * (win(p, 0.1, 0.15, 0.15, 0.2) + win(p, 0.76, 0.81, 0.81, 0.86));
       } else {
@@ -939,7 +970,7 @@ export class ViewModel {
       }
     } else {
       this.rl = null; this._arcL = 0;
-      if (isAR) { G.mag.position.copy(G.magRest); G.mag.rotation.x = 0; G.ch.position.copy(G.chRest); G.lCharge.position.copy(G.lChargeRest); }
+      if (isAR) { G.mag.position.copy(G.magRest); G.mag.rotation.set(0,0,0); G.ch.position.copy(G.chRest); G.lCharge.position.copy(G.lChargeRest); }
       else G.lshell.visible = false;
     }
     if (isAR) G.mag.visible = magVis;
@@ -948,7 +979,7 @@ export class ViewModel {
     if (!isAR) {
       lev = Math.max(lev, levR);
       G.lever.rotation.x = 0.85 * lev;
-      R.x -= 0.09 * lev; P.y -= 0.01 * lev; R.z += 0.14 * lev; P.z += 0.01 * lev;
+      R.x-=.09*lev*(1-.73*ads); P.y-=.01*lev*(1-.73*ads); R.z+=.14*lev*(1-.58*ads); P.z+=.01*lev;
       if (this.chokeMat) {
         const ch = clamp(s.choke || 0, 0, 1);
         const k = 1.8 + ch * 5.2;
@@ -1003,9 +1034,9 @@ export class ViewModel {
         H.cellCap.rotation.y = -2.2 * twist;
         H.cellCap.position.y = 0.08 + 0.018 * surge;
         H.cellRings.rotation.y = T * (2 + surge * (isBig ? 12 : 8));
-        const glow = (1.3 + 4.2 * surge) * pulse;
+        const glow = (.94 + 2.15 * surge) * pulse;
         H.cellGlow.color.setRGB((isBig ? 0.14 : 0.22) * glow, (isBig ? 0.56 : 0.82) * glow, 1.0 * glow);
-        H.light.color.setHex(isBig ? 0x2288ff : 0x38c8ff); H.light.intensity = dv * (2.0 + 6.5 * surge) * pulse;
+        H.light.color.setHex(isBig ? 0x2288ff : 0x38c8ff); H.light.intensity = dv * (.048 + .132 * surge) * pulse;
       } else if (isHp) {
         R0.position.set(0.01, -0.068 - 0.30 * (1 - dv), -0.36 + 0.06 * (1 - dv));
         H.syr.scale.setScalar(isBig ? 1.2 : 1.0);
@@ -1017,28 +1048,32 @@ export class ViewModel {
         H.syrFluid.position.y = -0.047 * (1 - H.syrFluid.scale.y);
         const glow = (1.1 + 2.4 * (1 - inject * 0.3)) * pulse;
         H.syrGlow.color.setRGB((isBig ? 0.12 : 0.2) * glow, 1.0 * glow, (isBig ? 0.38 : 0.48) * glow);
-        H.light.color.setHex(isBig ? 0x22d86a : 0x5eff8a); H.light.intensity = dv * (1.4 + 3.2 * jab) * pulse;
+        H.light.color.setHex(isBig ? 0x22d86a : 0x5eff8a); H.light.intensity = dv * (.056 + .112 * jab) * pulse;
       } else {
         R0.position.set(0.0, -0.072 - 0.30 * (1 - dv), -0.38 + 0.06 * (1 - dv));
         const open = ss(0.22, 0.44, p), surge = ss(0.32, 0.86, p);
         R0.rotation.set(0.28 + Math.sin(T * 2.2) * 0.02, Math.sin(T * 1.4) * 0.04, 0);
         H.wings[0].rotation.z = open * 0.65; H.wings[1].rotation.z = -open * 0.65;
         H.phxCore.rotation.y = T * (3 + surge * 10); H.phxCore.rotation.x = T * 2.2;
-        const glow = (1.4 + 4.5 * surge) * pulse;
+        const glow = (1.12 + 2.6 * surge) * pulse;
         H.phxGlow.color.setRGB(0.82 * glow, 0.42 * glow, 1.0 * glow);
-        H.light.color.setHex(0xc47dff); H.light.intensity = dv * (2.2 + 7.0 * surge) * pulse;
+        H.light.color.setHex(0xc47dff); H.light.intensity = dv * (.065 + .154 * surge) * pulse;
       }
+      H.light.position.set(0,.04,.08).applyQuaternion(R0.quaternion).add(R0.position);
       if (crossed(pv.heal, p, 0.34)) ev.push('heal');
       if (crossed(pv.heal, p, 0.80)) ev.push('healDone');
     } else { this.heal.root.visible = false; this.heal.light.intensity = 0; }
-    // ---- swap draw from below
-    if (swap > 0) {
-      const e = swap * swap * (3 - 2 * swap);
-      P.y -= 0.3 * e; P.z += 0.05 * e; P.x += 0.03 * e; R.x -= 0.95 * e; R.z += 0.3 * e; R.y -= 0.15 * e;
+    // Lower the outgoing weapon before the model changes below frame.
+    // A short upward settle finishes just as the buffered trigger can fire.
+    if(swap>0 && st.hol<.025) {
+      const e=lowering ? ss(1,.69,swap):ss(.232,.69,swap);
+      const bounce=lowering?0:win(swap,.012,.146,.2,.378);
+      P.y+=-.266*e+.007*bounce; P.z+=.071*e; P.x+=(lowering?.077:-.023)*e;
+      R.x+=-.72*e+.024*bounce; R.z+=(lowering?-.49:.62)*e; R.y+=(lowering?-.15:.42)*e;
     }
     // ---- grenade / holster lowering
     const gm = st.gm;
-    gunDown = Math.max(gunDown, ss(0, 0.5, gm), st.hol);
+    gunDown = Math.max(gunDown, ss(0, 0.5, gm), ss(0,.56,st.hol));
     if (gunDown > 0) { P.y -= 0.34 * gunDown; P.z += 0.06 * gunDown; R.x -= 0.75 * gunDown; R.z -= 0.25 * gunDown; }
 
     this.rig.position.copy(P);
@@ -1049,7 +1084,7 @@ export class ViewModel {
     const Gr = this.gren.root, gUp = ss(0.5, 1, gm) * (1 - st.hol);
     let grenVis = gUp > 0.002, wAimL = 0, openR = 0;
     if (grenVis) {
-      const gp = Gr.position.set(0.135, -0.155, -0.31), gr = this._v2.set(0.15, 0.25, -0.1);
+      const gp = Gr.position.set(0.133, -0.102, -0.346), gr = this._v2.set(0.20, -0.37, -0.34);
       gp.y -= 0.32 * (1 - gUp); gr.x -= 0.6 * (1 - gUp);
       gp.x += s1 * 0.012 * (wa + sa) - 0.02 * sp; gp.y -= c2 * 0.012 * (wa + sa * 1.6) + 0.03 * sp; gr.z += s1 * 0.04 * (wa + sa) + 0.3 * sp;
       gp.y += Math.sin(T * 1.7) * 0.0016 + this.bounce.x.x * 0.06; gp.x -= sw.x.y * 0.09; gr.x += sw.x.x; gr.y += sw.x.y; gr.z += sw.x.z;
@@ -1059,24 +1094,42 @@ export class ViewModel {
         gp.x += 0.05 * wind - 0.07 * fwd - 0.1 * fol; gp.y += 0.13 * wind + 0.07 * fwd - 0.3 * fol; gp.z += 0.12 * wind - 0.25 * fwd - 0.05 * fol;
         gr.x += 0.8 * wind - 1.0 * fwd - 0.4 * fol; gr.z -= 0.3 * wind;
         const rise = ss(0.8, 1, t);
+        gr.y-=.56*wind-.32*fwd;
+        gp.z-=.015*wind;
         if (t >= 0.42 && t < 0.8) this.gren.body.visible = false;
         else { this.gren.body.visible = true; if (t >= 0.8) gp.y -= 0.3 * (1 - rise); }
         openR = ss(0.4, 0.46, t) * (1 - ss(0.8, 0.9, t));
         wAimL = win(t, 0.0, 0.2, 0.42, 0.62);
-        if (crossed(pv.throwT, t, 0.42)) { ev.push('throw'); this.spawnThrown(); }
+        if (crossed(pv.throwT, t, 0.42)) { ev.push('throw');  }
       } else this.gren.body.visible = true;
       Gr.rotation.set(gr.x, gr.y, gr.z);
     }
+    if (s.frags===0) this.gren.body.visible=false;
+    this.fingerRelease=4*openR*(1-openR);
     Gr.visible = grenVis;
 
     this.root.updateMatrixWorld(true);
 
+    // The collimator lies on the camera ray, even when the sight housing recoils.
+    if (isAR) {
+      const r=G.reticle, inv=G.sightInverse.copy(G.root.matrixWorld).invert();
+      const eye=this._v.setFromMatrixPosition(inv), dir=this._v2.set(0,0,-1).transformDirection(inv);
+      const t=(-.0645-eye.z)/Math.min(-.001,dir.z);
+      const x=eye.x+t*dir.x, y=eye.y+t*dir.y;
+      const edge=Math.max(Math.abs(x)/.016,Math.abs(y-.112)/.013);
+      r.visible=t>0 && edge<.94 && ads>.32;
+      if(r.visible){
+        r.position.set(x,y,-.0645);
+        r.scale.setScalar(clamp((1-edge)*1.66,.35,1));
+        r.material.opacity=ss(.32,.72,ads)*(1-ss(.72,.94,edge));
+      }
+    }
     // ================= hands
     const rList = [], lList = [];
     if (healOn) {
       rList.push([this.heal.rPress, 1, POSE.open]); lList.push([this.heal.lHold, 1, POSE.hold]);
     } else if (gm >= 0.5 && st.hol < 0.5) {
-      rList.push([this.gren.rHold, 1 - openR, POSE.hold], [this.gren.rHold, openR, POSE.open]);
+      rList.push([this.gren.rHold, 1 - openR, POSE.frag], [this.gren.rHold, openR, POSE.open]);
       lList.push([this.lowL, 1 - wAimL, POSE.relax], [this.aimL, wAimL, POSE.open]);
     } else {
       if (isAR) rList.push([G.rGrip, 1, POSE.grip]);
@@ -1086,11 +1139,71 @@ export class ViewModel {
       for (const [o, w, ps] of lhand) lList.push([o, w * (1 - wFist), ps]);
       lList.push([this.fist, wFist, POSE.fist]);
     }
+    // The support hand disengages, turns palm-first then meets the new grip.
+    this.handSwap=0;
+    if(swap>.153&&st.hol<.25&&!healOn&&gm<.4){
+      const release=win(swap,.162,.472,.713,.981),turn=ss(.86,.27,swap);
+      this.handSwap=swap;
+      const o=this.running[1];
+      o.position.set(-.121-.017*release-.016*turn,-.176-.042*release+.018*turn,-.331-.047*turn);
+      basisQ([.53-.174*turn,.085+.294*turn,-.904],[.91,.064+.526*turn,.28],o.quaternion);
+      o.updateMatrixWorld();
+      for(const item of lList)item[1]*=1-release;
+      lList.push([o,release,POSE.catch]);
+    }
+    if(st.hol>0){
+      const stride=sat(st.move*.85),reach=ss(.26,1,st.hol);
+      for(let j=0;j<2;j++){
+        const obj=this.running[j],sd=j?-1:1, list=j?lList:rList;
+        const pump=sd*stride*Math.cos(step-.14),lift=st.air*.025;
+        obj.position.set(sd*(.166-.024*pump-.019*stride+.009*Math.cos(step*2)),
+          -.232-.204*(1-reach)+.06*pump+.012*stride+.009*Math.sin(T*2.1+sd)+lift-.017*st.slide,
+          -.337-.059*pump-.014*stride+.01*Math.cos(step-.4)*stride);
+        basisQ([-sd*(.12+.15*pump),.62+.12*pump,-1],[-sd*.75,-.99-.22*pump,-.37],obj.quaternion);
+        obj.updateMatrixWorld();
+        const f=ss(.25,.7,st.hol);
+        for(const item of list)item[1]*=1-f;
+        const spread=sat(st.air*.78+st.slide*.85);
+        list.push([obj,f*(1-spread),POSE.jog],[obj,f*spread,POSE.relax]);
+      }
+    }
+    // Tactical commands are non-blocking. The weapon stays on the right
+    // hand, and aiming or firing immediately recalls the other hand.
+    const cast=s.cast;
+    let phase=0,wave=0;
+    if(cast&&s.time-cast.t<1.1){
+      const {id,ult}=cast,jet=id===0&&!ult;
+      phase=sat((s.time-cast.t)/(jet?.31:ult?.897:.624));
+      if(ads>.14||healOn||reload>=0||insp>=0||punch>=0||swap>.072||grenVis||s.fired||s.mantle>.22)st.recall=cast;
+      let amp=win(phase,0,.237,.614,1);
+      if(st.recall===cast)amp=0;
+      st.show=damp(st.show||0,amp,amp>.001?39:31,dt);
+      wave=st.show;
+      const o=this.castL;
+      const flex=win(phase,.086,.391,.533,.931);
+      const flick=ss(.133,.393,phase);
+      const retract=ss(.63,1,phase);
+      const touch=Math.sin(phase*Math.PI);
+      if(!id){
+        o.position.set(-.194+.043*touch,-.153+.054*flex,-.29-.086*flick+.027*retract);
+        basisQ([.28,.42-.243*flick,-1],[.58,-.91,-.22],o.quaternion);
+      }else if(id===1){
+        o.position.set(-.195+.031*flex-.032*retract,-.139+.048*touch,-.331-.054*flex);
+        basisQ([.412+.21*flick,.39-.23*flick,-.84],[.122,-.82,-.468],o.quaternion);
+      }else{
+        o.position.set(-.202+.043*flex,-.149+.031*touch,-.297-.121*flick+.036*retract);
+        basisQ([-.239+.327*flick,.83-.28*flick,-.92],[.22,-.64,-.91],o.quaternion);
+      }
+      o.updateMatrixWorld(true);
+      for(const item of lList)item[1]*=1-wave;
+      lList.push([o,wave*(1-flex),id?POSE.hold:POSE.relax],[o,wave*flex,id===0?POSE.jog:id===1?POSE.signal:POSE.open]);
+    }else st.show=0;
     const elbowR = this._v.set(lerp(0.3, 0.18, ads), lerp(-0.45, -0.4, ads), lerp(0.05, 0.12, ads));
     this.solveHand(this.hands[0], rList, elbowR, 0);
     const elbowL = this._v.set(lerp(-0.24, -0.15, ads), lerp(-0.52, -0.46, ads), lerp(-0.14, -0.04, ads));
     this.solveHand(this.hands[1], lList, elbowL, this._arcL || 0);
-    const handsVis = !(gunDown >= 0.985 && !grenVis && !healOn) && !(st.hol > 0.98);
+    this.projector.update(this.hands[1],cast,phase,cast&&(cast.ult||cast.id)?wave:0);
+    const handsVis = st.hol>.24 || !(gunDown >= .985 && !grenVis && !healOn);
     for (const h of this.hands) h.grp.visible = handsVis;
 
     // ================= effects
@@ -1126,10 +1239,19 @@ export class ViewModel {
     pos.y -= arc;
     h.hand.position.copy(pos); h.hand.quaternion.copy(q);
     const sd = h.sd;
+    const clench = sat((.16-this.trigT)*6.25);
+    const release = this.fingerRelease||0;
     for (let i = 0; i < 4; i++) {
       const [b0, b1, b2] = h.fingers[i];
-      b0.rotation.set(-pose[i * 3], -(i - 1.5) * pose[12] * sd, 0);
-      b1.rotation.set(-pose[i * 3 + 1], 0, 0);
+      if(sd<0 && this.handSwap>0){
+        const t=this.handSwap, j=i*3;
+        const spread=win(t,.16+.031*i,.393+.039*i,.69-.017*i,1-.032*i);
+        for(let k=j;k<j+3;k++)pose[k]=lerp(POSE.guard[k],POSE.catch[k],spread);
+      }
+      const press=(i===0?.11:.047)*clench;
+      const lag=i*.035*release*(sd>0?1:0);
+      b0.rotation.set(-pose[i*3]-press-lag, -(i - 1.5)*pose[12]*sd,.04*sd*(1.5-i));
+      b1.rotation.set(-pose[i*3+1]-press*.9-lag, 0, 0);
       b2.rotation.set(-pose[i * 3 + 2], 0, 0);
     }
     const [t0, t1, t2] = h.thumb;
@@ -1169,8 +1291,9 @@ export class ViewModel {
     const c = pool[pool.i = (pool.i + 1) % pool.length];
     this.root.updateMatrixWorld(true);
     G.eject.getWorldPosition(c.p); G.eject.getWorldQuaternion(this._q2);
-    c.v.set(rnd(1.1, 1.7), rnd(0.9, 1.5), rnd(0.0, 0.5)).multiplyScalar(shell ? 0.8 : 1).applyQuaternion(this._q2);
+    c.v.set(rnd(1.1, 1.7), rnd(0.9, 1.5), rnd(-.28,.045)).multiplyScalar(shell ? 0.8 : 1).applyQuaternion(this._q2);
     c.w.set(rnd(-25, 25), rnd(-8, 8), rnd(10, 30));
+    c.mesh.scale.setScalar(shell?.86:.87);
     c.mesh.quaternion.copy(this._q2); c.mesh.position.copy(c.p); c.life = 0; c.mesh.visible = true;
   }
   spawnDrop(G) {
@@ -1179,12 +1302,6 @@ export class ViewModel {
     G.mag.matrixWorld.decompose(d.obj.position, d.obj.quaternion, d.obj.scale);
     d.p.copy(d.obj.position); d.v.set(rnd(-0.1, 0.1), -0.4, 0.1); d.w.set(rnd(-2, 2), rnd(-1, 1), rnd(-3, 3)); d.life = 0; d.obj.visible = true;
   }
-  spawnThrown() {
-    const d = this.thrown;
-    this.gren.body.matrixWorld.decompose(d.obj.position, d.obj.quaternion, d.obj.scale);
-    d.p.copy(d.obj.position); d.v.set(-0.5, 1.8, -9); d.w.set(-12, 2, 3); d.life = 0; d.obj.visible = true;
-  }
-
   updateFX(dt, G, isAR, ldx, ldy) {
     // world-anchored particles counter-rotate with the camera look
     this._e.set(-ldy, ldx, 0, 'YXZ'); this._lookQ.setFromEuler(this._e);
@@ -1199,9 +1316,9 @@ export class ViewModel {
     };
     for (const c of this.brass) { if (!c.mesh.visible) continue; if (!phys(c, 1.1)) { c.mesh.visible = false; continue; } c.mesh.position.copy(c.p); c.mesh.rotateX(c.w.x * dt); c.mesh.rotateY(c.w.y * dt); c.mesh.rotateZ(c.w.z * dt); }
     for (const c of this.shells) { if (!c.mesh.visible) continue; if (!phys(c, 1.2)) { c.mesh.visible = false; continue; } c.mesh.position.copy(c.p); c.mesh.rotateX(c.w.x * dt * 0.5); c.mesh.rotateY(c.w.y * dt); c.mesh.rotateZ(c.w.z * dt * 0.4); }
-    for (const d of [this.drop, this.thrown]) {
+    for (const d of [this.drop]) {
       if (!d.obj.visible) continue;
-      if (!phys(d, d === this.drop ? 1.0 : 0.6)) { d.obj.visible = false; continue; }
+      if (!phys(d, 1.0)) { d.obj.visible = false; continue; }
       d.obj.position.copy(d.p); d.obj.rotateX(d.w.x * dt); d.obj.rotateY(d.w.y * dt); d.obj.rotateZ(d.w.z * dt);
     }
     for (const sm of this.smoke) {
@@ -1241,7 +1358,7 @@ export class ViewModel {
     g.fillStyle = '#020a0d'; g.fillRect(0, 0, w, h);
     g.font = 'bold 50px Consolas, "Courier New", monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
     g.fillStyle = low ? 'rgba(255,75,58,0.12)' : 'rgba(112,235,255,0.1)'; g.fillText('88', w / 2, h / 2 - 5);
-    g.fillStyle = col; g.shadowColor = col; g.shadowBlur = 10; g.fillText(String(Math.min(n, 99)).padStart(2, '0'), w / 2, h / 2 - 5); g.shadowBlur = 0;
+    g.fillStyle = col; g.shadowColor = col; g.shadowBlur = 3; g.fillText(String(Math.min(n, 99)).padStart(2, '0'), w / 2, h / 2 - 5); g.shadowBlur = 0;
     const f = cap ? Math.min(1, n / cap) : 0;
     g.globalAlpha = 0.2; g.fillStyle = col; g.fillRect(12, h - 9, w - 24, 4);
     g.globalAlpha = 0.9; g.fillRect(12, h - 9, (w - 24) * f, 4); g.globalAlpha = 1;

@@ -1,9 +1,16 @@
+import {armory} from './equip.js';
+import { contacts,footShade } from './contact.js';
+import { belt,pant,shin,boot } from './strides.js';
+import {torso,shoulder} from './outfit.js';
+import {kitMats,tailored} from './kit.js';
+import {headgear} from './headgear.js';
 // Third-person procedural soldier characters (bots / teammates / enemies).
 // Everything is built from code: rigid-skinned armour/fabric/glow parts merged into ONE SkinnedMesh per
 // material (3 draw calls per character), geometry shared per (legend, palette, ally) variant, each
 // instance owns its own bones. Procedural animation: gait with foot plant (2-bone IK), strafing/backpedal,
 // crouch, jump, skydive + jet flames, knocked-down kneel/crawl, recoil, aim pitch, flinch, death collapse.
 import * as THREE from 'three';
+import { distantBody } from './range.js';
 import { GeoBuilder } from '../world/geo.js';
 import { triplanar } from '../render/materials.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -18,9 +25,9 @@ const wrap = (a) => { a = (a + PI) % TAU; if (a < 0) a += TAU; return a - PI; };
 
 // ---------------------------------------------------------------- palettes (gritty Bpex military tones)
 export const LEGENDS = [
-  { name: '岚锋', role: 'assault', pal: { armor: 0x4b535c, armor2: 0x22262c, cloth: 0x32373e, cloth2: 0x1b1e22, accent: 0xc95524, boot: 0x212428, metal: 0x5c626a } },
-  { name: '夜枭', role: 'recon', pal: { armor: 0x434e54, armor2: 0x1f272c, cloth: 0x344247, cloth2: 0x171d20, accent: 0x3da8bc, boot: 0x1e2428, metal: 0x505a62 } },
-  { name: '白鹭', role: 'support', pal: { armor: 0x9aa096, armor2: 0x363e3c, cloth: 0x46524e, cloth2: 0x222826, accent: 0x49b884, boot: 0x282d2b, metal: 0x6b7370 } },
+  { name: '岚锋', role: 'assault', pal: { armor: 0x939ba7, armor2: 0x22262c, cloth: 0x32373e, cloth2: 0x1b1e22, accent: 0xff571b, boot: 0x212428, metal: 0x5c626a } },
+  { name: '夜枭', role: 'recon', pal: { armor: 0x597582, armor2: 0x1f272c, cloth: 0x344247, cloth2: 0x171d20, accent: 0x3da8bc, boot: 0x1e2428, metal: 0x505a62 } },
+  { name: '白鹭', role: 'support', pal: { armor: 0xe3e6dc, armor2: 0x363e3c, cloth: 0x46524e, cloth2: 0x222826, accent: 0x49b884, boot: 0x282d2b, metal: 0x6b7370 } },
 ];
 export const ENEMY_PALETTES = [
   { name: 'crimson', armor: 0x9a2226, armor2: 0x2b2a2d, cloth: 0x3d2e2d, cloth2: 0x1e1818, accent: 0xff4a32, boot: 0x231d1d, metal: 0x5b5555 },
@@ -41,7 +48,7 @@ const CLAV_L = 6, UARM_L = 7, LARM_L = 8, HAND_L = 9, CLAV_R = 10, UARM_R = 11, 
 const THIGH_L = 14, SHIN_L = 15, FOOT_L = 16, THIGH_R = 17, SHIN_R = 18, FOOT_R = 19;
 const GUN = 20, JET_L = 21, JET_R = 22, FLASH = 23, ANT = 24;
 const UARM_LEN = 0.3, LARM_LEN = 0.265, THIGH_LEN = 0.43, SHIN_LEN = 0.415, ANKLE = 0.085;
-const MUZZLE = new V3(0, 0.04, -0.635);
+const MUZZLE = new V3(0,.045,-.558);
 
 const J = {
   root: [0, 0, 0], hips: [0, 0.97, 0], spine: [0, 1.07, 0], chest: [0, 1.24, 0], neck: [0, 1.49, 0], head: [0, 1.575, 0],
@@ -76,6 +83,7 @@ function makeTemplate(legend) {
     ['thighR', HIPS, J.thighR], ['shinR', THIGH_R, J.shinR], ['footR', SHIN_R, J.footR],
     ['gun', CHEST, J.gun], ['jetL', CHEST, jl.exit.toArray(), jl.q], ['jetR', CHEST, jr.exit.toArray(), jr.q],
     ['flash', GUN, new V3().fromArray(J.gun).add(MUZZLE).toArray()], ['ant', HEAD, r.ant],
+    ...(legend===2?[['lids',HEAD,[0,1.704,-.1]],['gaze',25,[0,1.704,-.1]]]:[]),
   ].map(([name, parent, pos, q]) => ({ name, parent, wpos: new V3().fromArray(pos), wq: (q || I).clone() }));
   for (const d of defs) {
     if (d.parent < 0) { d.lpos = d.wpos.clone(); d.lquat = d.wq.clone(); continue; }
@@ -152,48 +160,22 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
   const cap = (r, l, x, y, z, c, m = F, o = {}) => B.add(gc(`cap${r},${l}`, () => new THREE.CapsuleGeometry(r, l, 3, 10)), m, c, x, y, z, o);
   const cyl = (rt, rb, h, x, y, z, c, m = A, o = {}) => B.cyl(rt, rb, h, x, y, z, c, m, { seg: 12, ...o });
   const glow = (g, k) => { const a = g.attributes.color.array; for (let i = 0; i < a.length; i++) a[i] *= k; return g; };
-  const L = legend;
+  const L = legend, kit=tailored(B,mats,P,glowHex);
   const ps = [1.04, 0.86, 1.1][L]; // pauldron scale
   const accentGlow = P.accent;
 
   // ---------------- hips (full tactical utility belt + pelvis armor bridging torso & thighs cleanly)
   at(HIPS, J.hips);
-  el(0.172, 0.132, 0.13, 0, -0.045, 0.005, P.cloth, F);
-  bx(0.37, 0.072, 0.258, 0, 0.03, 0, P.armor2, A, { r: 0.022 });
-  bx(0.08, 0.056, 0.036, 0, 0.032, -0.132, P.metal, A, { r: 0.008 });
-  glow(bx(0.034, 0.008, 0.006, 0, 0.032, -0.15, glowHex, G, { r: 0 }), 3);
-  for (const s of [-1, 1]) {
-    bx(0.078, 0.095, 0.058, s * 0.134, 0.002, -0.105, P.cloth2, F, { r: 0.015, ry: -s * 0.45 });
-    bx(0.115, 0.165, 0.036, s * 0.184, -0.065, -0.01, P.armor, A, { r: 0.012, rz: s * 0.18, ry: s * 0.12, bx: 1.1 });
-    bx(0.068, 0.095, 0.056, s * 0.105, 0.0, 0.126, P.cloth2, F, { r: 0.015 });
-  }
-  bx(0.135, 0.115, 0.036, 0, -0.078, -0.114, P.armor2, A, { r: 0.012, rx: -0.12, bx: 0.72 });
+  belt(kit,L);
 
   // ---------------- spine
   at(SPINE, J.spine);
-  bx(0.27, 0.2, 0.19, 0, 0.07, 0.005, P.cloth, F, { r: 0.06, seg: 2, tx: 1.12, tz: 1.05 });
+  bx(0.30, 0.26, 0.22, 0, 0.045, 0.005, P.cloth, F, { r: 0.06, seg: 2, tx: 1.12, tz: 1.05 });
   bx(0.17, 0.055, 0.03, 0, 0.045, -0.098, P.armor2, A, { r: 0.012 });
   bx(0.18, 0.055, 0.03, 0, 0.108, -0.102, P.armor2, A, { r: 0.012 });
 
-  // ---------------- chest
-  at(CHEST, J.chest);
-  bx(0.36, 0.27, 0.22, 0, 0.1, 0.012, P.cloth, F, { r: 0.07, seg: 2, bx: 0.8, bz: 0.88 });
-  // multi-layered angled Pilot/Legend breastplate + tactical harness + chest pouches
-  bx(0.37, 0.21, 0.085, 0, 0.128, -0.088, P.armor, A, { r: 0.03, seg: 2, bx: 0.74, rx: -0.12 });
-  bx(0.24, 0.11, 0.04, 0, 0.165, -0.12, P.armor2, A, { r: 0.015, rx: -0.14, bx: 0.82 });
-  bx(0.045, 0.15, 0.022, 0, 0.115, -0.135, P.accent, A, { r: 0.008, rx: -0.1, bx: 0.6 });
-  for (const s of [-1, 1]) {
-    bx(0.042, 0.22, 0.025, s * 0.11, 0.14, -0.118, P.cloth2, F, { r: 0.006, rx: -0.1, rz: s * 0.14 });
-    bx(0.056, 0.078, 0.036, s * 0.11, 0.02, -0.118, P.cloth2, F, { r: 0.01 });
-  }
-  bx(0.3, 0.07, 0.06, 0, 0.0, -0.082, P.armor2, A, { r: 0.02, bx: 0.9 });
-  bx(0.33, 0.25, 0.065, 0, 0.12, 0.11, P.armor2, A, { r: 0.03, bx: 0.8 });
-  // sculpted high armored collar
-  B.torus(0.092, 0.042, 0, 0.258, 0.012, P.armor2, A, { rx: PI / 2 });
-  bx(0.24, 0.068, 0.14, 0, 0.265, 0.045, P.armor, A, { r: 0.02, rx: 0.22 });
-  B.lathe([[0.1, 0.0], [0.098, 0.03], [0.078, 0.06]], 0, 0.235, 0.008, P.armor2, A, { seg: 14 });
-  for (const s of [-1, 1]) el(0.085, 0.05, 0.08, s * 0.1, 0.215, 0.02, P.cloth, F);
-  glow(bx(0.036, 0.012, 0.008, 0.095, 0.175, -0.143, glowHex, G, { r: 0, rx: -0.12 }), 4.5);
+  at(CHEST,J.chest);
+  torso(kit,L);
 
   // ---------------- neck
   at(NECK, J.neck);
@@ -208,10 +190,7 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
 
     at(l ? UARM_L : UARM_R, l ? J.uarmL : J.uarmR);
     lathe([[0, -0.31], [0.052, -0.29], [0.058, -0.2], [0.066, -0.09], [0.064, 0], [0.046, 0.035], [0, 0.045]], 0, 0, 0, P.cloth, F);
-    el(0.1 * ps, 0.064 * ps, 0.11 * ps, s * 0.024, 0.035, 0, P.armor, A, { rz: -s * 0.3, seg: 14 });
-    el(0.092 * ps, 0.045 * ps, 0.1 * ps, s * 0.045, -0.03, 0, P.armor2, A, { rz: -s * 0.45 });
-    bx(0.13 * ps, 0.026, 0.15 * ps, s * 0.035, 0.088 * ps, 0, P.armor, A, { r: 0.012, rz: -s * 0.3, tx: 0.8, tz: 0.85 });
-    bx(0.03, 0.02, 0.16 * ps, s * 0.075, 0.085 * ps, 0, P.accent, A, { r: 0.008, rz: -s * 0.55 });
+    shoulder(kit,L,s);
 
     at(l ? LARM_L : LARM_R, l ? J.larmL : J.larmR);
     lathe([[0, -0.275], [0.038, -0.265], [0.042, -0.2], [0.052, -0.08], [0.05, 0], [0.034, 0.03], [0, 0.035]], 0, 0, 0, P.cloth, F);
@@ -220,56 +199,17 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
     el(0.05, 0.055, 0.045, 0, 0, 0.03, P.armor2, A);
     glow(bx(0.006, 0.045, 0.012, s * 0.044, -0.12, -0.025, glowHex, G, { r: 0 }), 3);
 
-    at(l ? HAND_L : HAND_R, l ? J.handL : J.handR);
-    bx(0.042, 0.09, 0.088, 0, -0.045, 0, P.cloth2, F, { r: 0.016 });
-    bx(0.042, 0.05, 0.082, -s * 0.024, -0.095, 0, P.cloth2, F, { r: 0.016 });
-    cap(0.014, 0.035, -s * 0.018, -0.045, -0.05, P.cloth2, F, { rx: 0.5, rz: s * 0.3 });
-    bx(0.014, 0.055, 0.07, s * 0.022, -0.06, 0, P.armor2, A, { r: 0 });
+  }
+  for(const s of [-1,1]){
+    const l=s<0;
+    at(l?THIGH_L:THIGH_R,l?J.thighL:J.thighR);
+    pant(kit,L,s);
+    at(l?SHIN_L:SHIN_R,l?J.shinL:J.shinR);
+    shin(kit,L,s);
+    at(l?FOOT_L:FOOT_R,l?J.footL:J.footR);
+    boot(kit,L,s);
   }
 
-  // ---------------- legs
-  for (const s of [-1, 1]) {
-    const l = s < 0;
-    at(l ? THIGH_L : THIGH_R, l ? J.thighL : J.thighR);
-    lathe([[0, -0.46], [0.062, -0.44], [0.072, -0.37], [0.088, -0.24], [0.102, -0.1], [0.1, -0.02], [0.082, 0.035], [0, 0.06]], 0, 0, 0, P.cloth, F, { sz: 0.92 });
-    bx(0.1, 0.19, 0.045, s * 0.065, -0.17, -0.066, P.armor, A, { r: 0.016, ry: -s * 0.6, bx: 0.82 });
-    if (!l) {
-      bx(0.06, 0.15, 0.11, 0.095, -0.2, 0.01, P.cloth2, F, { r: 0.02 });
-      B.torus(0.088, 0.012, 0, -0.27, 0, P.cloth2, F, { rx: PI / 2 });
-    } else bx(0.05, 0.08, 0.075, -0.095, -0.13, 0.005, P.cloth2, F, { r: 0.015 });
-    if (L === 1) bx(0.13, 0.4, 0.022, s * 0.01, -0.17, 0.105, P.cloth, F, { r: 0.008, rx: 0.06, bx: 1.25 }); // coat tails
-
-    at(l ? SHIN_L : SHIN_R, l ? J.shinL : J.shinR);
-    lathe([[0, -0.4], [0.05, -0.38], [0.055, -0.3], [0.074, -0.14], [0.072, -0.04], [0.062, 0.02], [0, 0.045]], 0, 0, 0, P.cloth, F);
-    el(0.066, 0.08, 0.055, 0, 0, -0.054, P.armor2, A);
-    el(0.038, 0.036, 0.02, 0, 0.01, -0.102, P.accent, A);
-    bx(0.095, 0.21, 0.05, 0, -0.175, -0.054, P.armor, A, { r: 0.018, bx: 0.78, rx: 0.04 });
-    bx(0.122, 0.14, 0.138, 0, -0.33, 0.004, P.boot, A, { r: 0.032 });
-
-    at(l ? FOOT_L : FOOT_R, l ? J.footL : J.footR);
-    bx(0.114, 0.09, 0.245, 0, -0.02, -0.055, P.boot, A, { r: 0.032, tx: 0.92 });
-    bx(0.124, 0.032, 0.265, 0, -0.069, -0.058, 0x1b1b1c, A, { r: 0.01 });
-    el(0.054, 0.038, 0.06, 0, -0.018, -0.145, P.armor2, A);
-  }
-
-  // ---------------- rifle (gun bone; local: origin at top of pistol grip, barrel -Z)
-  at(GUN, J.gun);
-  const gm = 0x26282c, gm2 = 0x34373c, poly = mix(P.armor2, 0x2c2e32, 0.5);
-  bx(0.052, 0.075, 0.3, 0, 0.035, -0.03, gm, A, { r: 0.01 });
-  bx(0.046, 0.05, 0.11, 0, -0.005, -0.07, gm2, A, { r: 0.008 });
-  bx(0.058, 0.062, 0.27, 0, 0.035, -0.315, poly, A, { r: 0.012 });
-  bx(0.061, 0.012, 0.16, 0, 0.05, -0.33, P.accent, A, { r: 0 });
-  bx(0.028, 0.014, 0.4, 0, 0.079, -0.15, gm, A, { r: 0 });
-  cyl(0.012, 0.012, 0.16, 0, 0.04, -0.52, gm, A, { rx: PI / 2, seg: 8 });
-  cyl(0.02, 0.02, 0.06, 0, 0.04, -0.6, gm2, A, { rx: PI / 2, seg: 8 });
-  bx(0.03, 0.035, 0.12, 0, 0.04, 0.17, gm, A, { r: 0.008 });
-  bx(0.045, 0.085, 0.16, 0, 0.02, 0.27, poly, A, { r: 0.014 });
-  bx(0.05, 0.11, 0.025, 0, 0.01, 0.355, 0x18191b, A, { r: 0.008 });
-  bx(0.032, 0.1, 0.045, 0, -0.045, 0.035, poly, A, { r: 0.01, rx: -0.3 });
-  bx(0.012, 0.012, 0.07, 0, -0.025, -0.01, gm, A, { r: 0 });
-  bx(0.03, 0.13, 0.06, 0, -0.08, -0.075, gm2, A, { r: 0.008, rx: 0.22 });
-  bx(0.038, 0.05, 0.1, 0, 0.11, -0.06, gm, A, { r: 0.01 });
-  glow(bx(0.026, 0.026, 0.004, 0, 0.115, -0.112, glowHex, G, { r: 0 }), 2.5);
   // muzzle flash (scaled to 0 when idle)
   at(FLASH, new V3().fromArray(J.gun).add(MUZZLE).toArray());
   const oct = gc('oct', () => new THREE.OctahedronGeometry(1, 0));
@@ -296,22 +236,6 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
 
   // ---------------- legend specifics
   if (L === 0) {
-    // ===== Assault Pilot helmet: angular ballistic dome, smoked faceplate, razor-thin V-slit visor
-    at(HEAD, J.head);
-    bx(0.186, 0.16, 0.215, 0, 0.148, 0.014, P.armor, A, { r: 0.052, seg: 2, tx: 0.86, bx: 0.78 });
-    bx(0.195, 0.055, 0.175, 0, 0.212, 0.004, P.armor, A, { r: 0.02, tx: 0.8, rx: -0.14 });
-    bx(0.022, 0.032, 0.16, 0, 0.244, 0.018, P.accent, A, { r: 0.006 });
-    // smoked ballistic faceplate + angular jaw respirator
-    bx(0.156, 0.095, 0.11, 0, 0.132, -0.068, 0x101418, A, { r: 0.025, bx: 0.72 });
-    bx(0.152, 0.075, 0.105, 0, 0.062, -0.068, P.armor2, A, { r: 0.018, tx: 1.04, bx: 0.52 });
-    for (const s of [-1, 1]) bx(0.044, 0.088, 0.115, s * 0.088, 0.096, -0.038, P.armor, A, { r: 0.012, ry: -s * 0.32 });
-    // razor-sharp tactical HUD optic slit (no chunky robot bar!)
-    glow(B.geo(band(PI - 1.15, 2.3, 18), 0, 0.148, -0.012, glowHex, G, { sx: 0.104, sy: 0.012, sz: 0.116 }), 4.2);
-    bx(0.196, 0.022, 0.072, 0, 0.178, -0.098, P.armor2, A, { r: 0.007, rx: 0.18 });
-    for (const s of [-1, 1]) {
-      cyl(0.04, 0.04, 0.035, s * 0.122, 0.14, 0.012, P.armor2, A, { rz: PI / 2 });
-      glow(cyl(0.012, 0.012, 0.01, s * 0.142, 0.14, 0.012, accentGlow, G, { rz: PI / 2, seg: 8 }), 3);
-    }
     at(CHEST, J.chest);
     bx(0.22, 0.25, 0.1, 0, 0.13, 0.165, P.armor2, A, { r: 0.03 });
     bx(0.16, 0.08, 0.04, 0, 0.06, 0.22, P.armor, A, { r: 0.012 });
@@ -326,42 +250,19 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
     }
     // asymmetric heavy left shoulder
     at(UARM_L, J.uarmL);
-    el(0.07, 0.03, 0.095, -0.035, 0.1, 0, P.accent, A, { rz: 0.35 });
+
   } else if (L === 1) {
-    // ===== Recon (夜枭): fitted tactical cowl + dark respirator mask + razor-thin optic slit
-    at(HEAD, J.head);
-    bx(0.176, 0.152, 0.20, 0, 0.145, 0.008, P.armor2, A, { r: 0.048, seg: 2, tx: 0.85, bx: 0.78 });
-    B.geo(hoodGeo(false), 0, 0.138, 0.014, P.cloth, F, { sx: 0.138, sy: 0.152, sz: 0.152 });
-    B.geo(hoodGeo(true), 0, 0.138, 0.014, P.cloth, F, { sx: 0.138, sy: 0.152, sz: 0.152 });
-    bx(0.18, 0.14, 0.05, 0, 0.042, 0.108, P.cloth, F, { r: 0.02, rx: 0.32 });
-    bx(0.142, 0.082, 0.095, 0, 0.142, -0.066, 0x101418, A, { r: 0.022 });
-    glow(B.geo(band(PI - 1.1, 2.2, 18), 0, 0.152, -0.01, glowHex, G, { sx: 0.102, sy: 0.011, sz: 0.114 }), 4.6);
-    bx(0.142, 0.076, 0.09, 0, 0.065, -0.068, 0x181c20, A, { r: 0.024, bx: 0.6 });
-    for (const s of [-1, 1]) cyl(0.022, 0.022, 0.035, s * 0.055, 0.06, -0.112, P.metal, A, { rx: PI / 2, seg: 10 });
     at(ANT, T.rig.ant);
     cyl(0.012, 0.016, 0.03, 0, 0.015, 0, P.metal, A, { seg: 8 });
     B.rod(new V3(0, 0.02, 0), new V3(0.015, 0.3, 0.05), 0.0045, P.metal, A, 6);
     glow(el(0.011, 0.011, 0.011, 0.015, 0.305, 0.05, accentGlow, G, { seg: 8 }), 6);
     at(CHEST, J.chest);
-    B.torus(0.115, 0.05, 0, 0.235, 0.01, P.cloth2, F, { rx: PI / 2 });
+
     bx(0.14, 0.12, 0.04, 0, 0.17, -0.125, P.cloth2, F, { r: 0.015, rx: -0.15, bx: 0.6 });
     bx(0.16, 0.17, 0.065, 0, 0.11, 0.17, P.armor2, A, { r: 0.02 });
     glow(bx(0.1, 0.008, 0.006, 0, 0.15, 0.204, accentGlow, G, { r: 0 }), 3);
     for (const s of [-1, 1]) housing(s < 0 ? T.jl : T.jr, s, 0.04, 0.034, 0.1, P.metal);
   } else {
-    // ===== Support (白鹭): gritty combat-medic tactical FAST helmet + ballistic goggles + respirator (no cartoon round ball!)
-    at(HEAD, J.head);
-    bx(0.186, 0.145, 0.21, 0, 0.162, 0.014, P.armor, A, { r: 0.05, seg: 2, tx: 0.88, bx: 0.84 });
-    bx(0.194, 0.032, 0.12, 0, 0.198, -0.045, P.armor2, A, { r: 0.008, rx: 0.15 }); // helmet brow + NVG mount
-    bx(0.048, 0.042, 0.04, 0, 0.215, -0.095, P.metal, A, { r: 0.008 });
-    // smoked ballistic goggles + twin subtle optic lenses + dark jaw mask
-    bx(0.158, 0.065, 0.09, 0, 0.142, -0.074, 0x111518, A, { r: 0.018 });
-    for (const s of [-1, 1]) glow(bx(0.042, 0.014, 0.008, s * 0.038, 0.146, -0.118, glowHex, G, { r: 0 }), 3.8);
-    bx(0.144, 0.078, 0.095, 0, 0.065, -0.068, P.armor2, A, { r: 0.02, bx: 0.62 });
-    for (const s of [-1, 1]) {
-      bx(0.026, 0.068, 0.062, s * 0.098, 0.132, 0.012, P.armor2, A, { r: 0.008 }); // tactical headset earpro
-      bx(0.01, 0.042, 0.018, s * 0.112, 0.132, 0.012, P.accent, A, { r: 0.003 });
-    }
     at(CHEST, J.chest);
     bx(0.34, 0.4, 0.19, 0, 0.08, 0.21, P.armor, A, { r: 0.05, seg: 2, tx: 0.95 });
     bx(0.3, 0.08, 0.2, 0, 0.27, 0.21, P.armor2, A, { r: 0.03 });
@@ -388,29 +289,68 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
     glow(bx(0.006, 0.01, 0.03, -0.064, -0.12, 0, accentGlow, G, { r: 0 }), 3);
   }
 
+  at(NECK,J.neck);
+  cyl(.074,.108,.134,0,.047,.001,P.cloth2,F,{seg:18});
+  for(let i=0;i<3;i++) cyl(.09-i*.004,.094-i*.004,.012,0,.032+.021*i,.001,P.metal,A);
+  at(HEAD,J.head);
+  headgear(kit,L);
+
+  for (const s of [-1,1]) {
+    at(s<0?LARM_L:LARM_R,s<0?J.larmL:J.larmR);
+    for(let j=0;j<3;j++) bx(.106,.035,.11,0,-.172+.044*j,0,j===0?P.accent:P.armor2,A,{r:.007});
+  }
   const group = B.buildSkinned(T.skeleton, T.bones[0]);
   const parts = [];
   for (const m of group.children) if (m.isSkinnedMesh) parts.push({ geometry: m.geometry, material: m.material, shadow: !m.material.isMeshBasicMaterial });
   // draw order: opaque PBR first, glow last
   parts.sort((a, b) => (a.shadow === b.shadow ? 0 : a.shadow ? -1 : 1));
   group.remove(T.bones[0]);
-  return { parts, tris: B.tris };
+  return { parts, tris: B.tris, ...distantBody(M,L,P,glowHex,mats,T) };
 }
 
 // ---------------------------------------------------------------- factory
 const IDENT = new THREE.Matrix4();
 export class CharacterFactory {
-  constructor(E) {
+  constructor(E,vm) {
     this.E = E;
+    this.armory=armory(vm);
     this.templates = [0, 1, 2].map(makeTemplate);
     this.variants = new Map();
     // character-scale variants of the shared triplanar sets (finer wear / weave at body scale)
     const sets = E.M.sets;
     this.mats = {
-      paint: triplanar(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.2, vertexColors: true }), sets.paint, { scale: 1.6, normalScale: 0.45, roughMul: 1 }),
+      ...kitMats(),
+      range:new THREE.MeshStandardMaterial({roughness:.773,metalness:.14,vertexColors:true}),
+      paint: triplanar(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .66, metalness: .36, vertexColors: true }), sets.paint, { scale: 2.8, normalScale: .61, roughMul: .83, extra:`
+        float edge = 1.-max(max(abs(tn.x),abs(tn.y)),abs(tn.z));
+        float wear = smoothstep(.08,.32,edge)*smoothstep(.22,.59,triOrm.b+.24*triAlbedo.r);
+        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.31,.34,.35),wear*.72);
+        triOrm.g *= 1.-wear*.52;
+      ` }),
       fabric: triplanar(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), sets.fabric, { scale: 4.5, normalScale: 0.8 }),
       glow: new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, toneMapped: false, fog: true, side: THREE.DoubleSide }),
     };
+    for(const m of [this.mats.paint,this.mats.fabric,this.mats.range]){
+      const previous=m.onBeforeCompile,key=m.customProgramCacheKey();
+      m.customProgramCacheKey=()=>key+'|suit';
+      m.onBeforeCompile=(shader,renderer)=>{
+        previous.call(m,shader,renderer);
+        shader.vertexShader='attribute float guardSide; varying float vGuard;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+          #include <project_vertex>
+          vGuard=guardSide*(.22+.78*smoothstep(.97,1.48,position.y))*smoothstep(2.95,18.,-mvPosition.z);
+        `);
+        shader.fragmentShader='varying float vGuard;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+          float rim=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.);
+          float shade=1.-smoothstep(.015,.26,max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b));
+          outgoingLight+=shade*diffuseColor.rgb*.182;
+          outgoingLight+=rim*(vec3(.049,.079,.114)+.071*diffuseColor.rgb)*(.55+.45*normal.y);
+          vec3 bounce=vGuard<0.?vec3(.05,.44,.66):vec3(.84,.215,.074);
+          float edgeLight=pow(1.-max(dot(normal,normalize(vViewPosition)),0.),1.72);
+          outgoingLight+=abs(vGuard)*bounce*(.043+.39*edgeLight)*(.67+.33*normal.y)*(.55+.45*shade);
+          #include <opaque_fragment>
+        `);
+      };
+    }
   }
   variant(legend, palette, ally) {
     const key = `${legend}|${palette}|${ally ? 1 : 0}`;
@@ -419,7 +359,14 @@ export class CharacterFactory {
       const P = palette < 0 ? LEGENDS[legend].pal : ENEMY_PALETTES[palette % ENEMY_PALETTES.length];
       const T = this.templates[legend];
       const built = buildVariant(this.E.M, legend, P, ally ? ALLY_GLOW : ENEMY_GLOW, this.mats, T);
-      v = { key, legend, defs: T.defs, inverses: T.inverses, rig: T.rig, ...built };
+      // Cache the faction per shared mesh. The rim uses the rig's REST
+      // height, so crouching and kneeling keep light on the visor and guards.
+      for(const m of built.parts.concat(built.far)){
+        if(![this.mats.paint,this.mats.fabric,this.mats.range].includes(m.material))continue;
+        const geo=m.geometry,n=geo.attributes.position.count;
+        geo.setAttribute('guardSide',new THREE.BufferAttribute(new Int8Array(n).fill(ally?-1:1),1));
+      }
+      v = { key, legend, gear:this.armory,accent:P.accent, defs: T.defs, inverses: T.inverses, rig: T.rig, ...built };
       this.variants.set(key, v);
     }
     return v;
@@ -433,8 +380,9 @@ export class CharacterFactory {
     return new Character(this.variant(legend, pal, ally), { muzzleFlash });
   }
   dispose() {
-    for (const v of this.variants.values()) for (const p of v.parts) p.geometry.dispose();
+    for (const v of this.variants.values()) for (const p of v.parts.concat(v.far)) p.geometry.dispose();
     this.variants.clear();
+    this.armory.dispose();
   }
 }
 
@@ -444,10 +392,9 @@ const _q1 = new Q(), _q2 = new Q(), _q3 = new Q(), _q4 = new Q(), _q5 = new Q(),
 const _m1 = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _m3 = new THREE.Matrix4();
 const _e = new THREE.Euler(0, 0, 0, 'YXZ');
 const DOWN = new V3(0, -1, 0);
-const QH_R = new Q().setFromEuler(new THREE.Euler(1.2, 0, 0));
-const QH_L = new Q().setFromEuler(new THREE.Euler(0, 0, PI / 2));
-const PALM_R = new V3(-0.032, -0.058, 0), PALM_L = new V3(0.03, -0.052, 0);
-const GRIP_R = new V3(0, -0.05, 0.035), GRIP_L = new V3(0, -0.018, -0.24), MAGWELL = new V3(0, -0.09, -0.08);
+const HAND_REST=[new Q().setFromEuler(new THREE.Euler(-1.45,0,-1.25,'XZY')),
+                 new Q().setFromEuler(new THREE.Euler(-1.45,0,1.25,'XZY'))];
+const MAGWELL = new V3(-.075,-.11,-.029);
 const HOLSTER_Q = new Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new V3(0.8, 0.6, 0), new V3(0, 0, 1), new V3(0.6, -0.8, 0)));
 const qe = (x, y, z, out = _q1) => out.setFromEuler(_e.set(x, y, z, 'YXZ'));
 function worldQuat(o, out) { _m3.extractRotation(o.matrixWorld); return out.setFromRotationMatrix(_m3); }
@@ -491,6 +438,7 @@ class Character {
     this.opts = opts;
     const root = (this.root = new THREE.Group());
     root.name = 'character';
+    root.add(this.contact=contacts());
     const bones = (this.bones = variant.defs.map((d) => {
       const b = new THREE.Bone(); b.name = d.name; b.position.copy(d.lpos); b.quaternion.copy(d.lquat); return b;
     }));
@@ -499,22 +447,27 @@ class Character {
     this.restPos = variant.defs.map((d) => d.lpos);
     this.restQ = variant.defs.map((d) => d.lquat);
     this.skeleton = new THREE.Skeleton(bones, variant.inverses);
-    this.meshes = [];
-    for (const p of variant.parts) {
+    const bind = (parts,visible) => parts.map(p=>{
       const m = new THREE.SkinnedMesh(p.geometry, p.material);
       m.bind(this.skeleton, IDENT);
       m.castShadow = p.shadow; m.receiveShadow = p.shadow;
       m.boundingSphere = new THREE.Sphere(new V3(0, 0.9, 0), 1.8);
       root.add(m);
-      this.meshes.push(m);
-    }
+      m.visible=visible;
+      return m;
+    });
+    this.meshes=bind(variant.parts,true);
+    this.low=bind(variant.far,false);
+    this.far=false;
+    this.gear=variant.gear.issue(bones,variant.accent);
     // animation state
     this.t = Math.random() * 100;
     this.phase = Math.random();
-    this.s = { speed: 0, ma: 0, legYaw: 0, crouch: 0, air: 0, sky: 0, down: 0, jet: 0, reload: 0, pitch: 0, sprint: 0, crawl: 0 };
+    this.s = { speed: 0, ma: 0, legYaw: 0, sight: 0, crouch: 0, air: 0, sky: 0, down: 0, jet: 0, reload: 0, pitch: 0, sprint: 0, crawl: 0 };
     this.back = false;
     this.rec = { x: 0, v: 0 };
     this.fl = { x: 0, v: 0, dir: 1, last: 0 };
+    this.blink=this.t+1.82+Math.random()*2;
     this.fireT = 9; this.flashT = 0; this.flashRoll = 0;
     this.reloadT = 0;
     this.deadT = -1; this.deadDir = 1; this.deadSide = 1; this.deadH0 = 0.95; this.deadYaw0 = 0; this._recYaw = 0;
@@ -532,7 +485,7 @@ class Character {
   headWorld(out = new V3()) { return out.set(0, 0.145, 0).applyMatrix4(this.bones[HEAD].matrixWorld); }
   chestWorld(out = new V3()) { return out.set(0, 0.1, 0).applyMatrix4(this.bones[CHEST].matrixWorld); }
   setVisible(v) { this.root.visible = !!v; }
-  dispose() { this.root.removeFromParent(); this.skeleton.dispose(); }
+  dispose() { this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose(); }
 
   update(dt, st = {}) {
     if (st.firing) this._pendingFire = true;
@@ -540,7 +493,16 @@ class Character {
     this._frame++;
     const lod = st.lod | 0;
     const shadow = lod < 2;
-    if (shadow !== this._shadow) { this._shadow = shadow; for (const m of this.meshes) m.castShadow = shadow && !m.material.isMeshBasicMaterial; }
+    if (this.far !== (lod>0) || shadow!==this._shadow) {
+      this._shadow=shadow;
+      this.far=lod>0;
+      for (const m of this.meshes) m.visible=!this.far;
+      for (const m of this.gear.pieces)m.visible=!this.far;
+      for (const m of this.low) {
+        m.visible=this.far;
+        m.castShadow=shadow && !m.material.isMeshBasicMaterial;
+      }
+    }
     if (lod >= 2 && (this._frame + this._slot) % 3 !== 0 && !this._pendingFire && !(st.dead && this.deadT < 1)) return;
     const step = Math.min(this._acc, 0.1);
     this._acc = 0;
@@ -581,7 +543,7 @@ class Character {
     S.crouch += ((st.crouch && !st.down ? 1 : 0) - S.crouch) * kf(9);
     S.air += ((inAir ? 1 : 0) - S.air) * kf(inAir ? 10 : 16);
     S.sky += (skyT - S.sky) * kf(4);
-    S.down += ((st.down ? 1 : 0) - S.down) * kf(4);
+    S.down += ((st.down ? 1 : 0) - S.down) * kf(6.6);
     S.jet += ((st.jet ? 1 : 0) - S.jet) * kf(10);
     S.reload += ((st.reloading ? 1 : 0) - S.reload) * kf(8);
     S.pitch += (clamp(st.aimPitch || 0, -1.25, 1.25) - S.pitch) * kf(16);
@@ -608,28 +570,35 @@ class Character {
     S.sprint += (wantSprint - S.sprint) * kf(6);
     const sky = S.sky, down = S.down, crouch = S.crouch, air = S.air * (1 - sky);
     const hold = (1 - sky) * (1 - down) * (1 - wDead);
+    const ready=!st.portrait && !st.reloading && !st.down && (st.focus||this.fireT<.63);
+    S.sight+=(Number(ready)-S.sight)*kf(ready?16:7);
+    const sight=S.sight*hold*(1-S.sprint)*(1-S.reload);
     const runW = sstep(2.2, 6.5, v);
     const wL = sstep(0.12, 1.0, v) * (1 - sky) * (1 - wDead);
     S.crawl += ((v > 0.25 && st.down ? 1 : 0) - S.crawl) * kf(5);
     const crawl = S.crawl * down;
 
     // ---------------- gait parameters
-    let stepLen = (0.32 + 0.2 * v - 0.0075 * v * v) * lerp(1, 0.72, crouch);
-    stepLen = lerp(stepLen, 0.32, down);
-    stepLen = Math.max(stepLen, 0.25);
-    const freq = v / (2 * stepLen);
-    this.phase = (this.phase + freq * dt) % 1;
-    const ph = this.phase;
-    const duty = lerp(0.62, 0.33, sstep(1.8, 8, v)) + crouch * 0.08;
-    const D = Math.min(2 * stepLen * duty, lerp(0.92, 0.62, crouch));
-    const lift = lerp(0.1, 0.24, runW) * lerp(1, 0.65, crouch);
+    // Match each planted foot to travel. Side steps use a shorter, faster
+    // stride so the feet clear one another without skating across the ground.
+    const sideStep=mx*mx;
+    let stepLen=(.315+.196*v-.0072*v*v)*lerp(1,.75,crouch)*(1-.205*sideStep);
+    stepLen=Math.max(.25,lerp(stepLen,.32,down));
+    const freq=v/(2*stepLen);
+    this.phase=(this.phase+freq*dt)%1;
+    const ph=this.phase;
+    const pivot=sstep(.608,.894,Math.abs(Math.sin(S.ma-S.legYaw)));
+    const maxSpan=lerp(.737,.815,runW)-.217*sideStep-.177*crouch-.149*pivot;
+    const duty=Math.min(lerp(.624,.33,sstep(1.8,8,v))+crouch*.09,maxSpan/(2*stepLen));
+    const D=2*stepLen*duty;
+    const lift=lerp(.092,.252,runW)*(1-.29*crouch)*(1-.21*sideStep);
 
     // leg yaw: hips turn toward movement for strafing; backpedal flips (with hysteresis)
     const a = S.ma;
     if (!this.back && Math.abs(a) > 1.85) this.back = true;
     else if (this.back && Math.abs(a) < 1.3) this.back = false;
     let ly = this.back ? wrap(a - PI) : a;
-    ly = clamp(ly, -1.25, 1.25) * 0.6;
+    ly = clamp(ly, -1.443, 1.443) * .693;
     S.legYaw += (ly * wL - S.legYaw) * kf(7);
     const idleBlade = -0.22 * (1 - wL) * (1 - sky) * (1 - down);
     const hyaw = S.legYaw + idleBlade;
@@ -637,12 +606,12 @@ class Character {
     let hipsYaw = hyaw + twist;
 
     // ---------------- hips
-    let hy = lerp(0.952, 0.9, runW) - 0.015 * S.sprint;
+    let hy = st.portrait ? .952 : lerp(.924, .85, runW) - 0.015 * S.sprint;
     hy = lerp(hy, lerp(0.64, 0.67, wL), crouch);
     const c2 = Math.cos(4 * PI * (ph - duty * 0.5));
-    hy += wL * c2 * lerp(0.018, -0.04, runW) * (1 - crouch * 0.5);
+    hy += wL * c2 * lerp(-.009, -.035, runW) * (1 - crouch * 0.5);
     hy += (1 - wL) * 0.004 * Math.sin(t * 1.7);
-    hy = lerp(hy, lerp(0.5, 0.4, S.crawl), down);
+    hy = lerp(hy, lerp(.587, .575, S.crawl), down);
     hy = lerp(hy, 1.0, sky);
     let hx = (1 - wL) * (1 - sky) * 0.018 * Math.sin(t * 0.45), hz = 0;
     const fwdComp = -mz;
@@ -681,8 +650,8 @@ class Character {
       counter * 0.55 + fl * 0.15 * this.fl.dir + (this._recYaw || 0) * rec, -roll * 0.3 * hold, b[CHEST].quaternion);
     qe(-down * 0.15 + sky * 0.2, 0, 0, b[NECK].quaternion);
     const shrug = Math.sin(t * 1.6) * 0.012;
-    qe(0, -rec * 0.02, -shrug, b[CLAV_L].quaternion);
-    qe(0, -0.06 * hold - rec * 0.04, shrug, b[CLAV_R].quaternion);
+    qe(0,-rec*.02-.345*sight,-shrug-.201*sight,b[CLAV_L].quaternion);
+    qe(0,-.06*hold-rec*.04+.19*sight,shrug+.324*sight,b[CLAV_R].quaternion);
 
     root.updateMatrixWorld(true);
     worldQuat(root, _qRoot);
@@ -697,7 +666,25 @@ class Character {
         worldQuat(b[NECK], _q4).invert().multiply(_q3);
         _q2.slerp(_q4, wAim);
       }
+      if(st.portrait) {
+        const glance=.112*Math.sin(t*.705+.9*this.legend)+.14*(st.lookX||0);
+        _q2.multiply(qe(.025*Math.sin(t*1.81),glance,.036*Math.sin(t*.88+this.legend),_q4));
+      }
+      b[HEAD].position.copy(this.restPos[HEAD]);
+      if(sight>.001){
+        b[HEAD].position.add(_v5.set(.026,-.045,-.04).multiplyScalar(sight));
+        _q2.multiply(qe(-.049*sight,.056*sight,-.17*sight,_q4));
+      }
       b[HEAD].quaternion.copy(_q2);
+      b[HEAD].updateMatrixWorld(true);
+      if(this.legend===2 && !lod){
+        const passed=t-this.blink;
+        const blink=st.dead?1:sstep(0,.064,passed)*(1-sstep(.084,.193,passed));
+        if(passed>.202)this.blink=t+2.67+Math.random()*3.1;
+        b[25].scale.y=1-.974*blink;
+        const gaze=st.portrait?.0011*Math.sin(t*.67)-.0031*(st.lookX||0):-.00054*Math.sin(t*1.51);
+        b[26].position.set(gaze,.00055*Math.sin(t*.88),0);
+      }
     }
 
     // ---------------- gun pose
@@ -708,15 +695,36 @@ class Character {
       const bob = wL * (0.012 + 0.02 * runW) * Math.sin(4 * PI * (ph + 0.1));
       const swayY = 0.025 * Math.sin(TAU * ph) * wL + 0.01 * Math.sin(t * 0.7) * (1 - wL);
       const swayP = 0.012 * Math.sin(t * 1.1) * (1 - wL) + bob * 0.6;
-      _v3.set(0.125, 0.055 + bob + air * 0.02 - crouch * 0.01, -0.27 + rec * 0.05);
+      _v3.set(.127, .125 + bob + air * 0.02 - crouch * 0.01, -0.27 + rec * 0.05);
       // sprint carry & reload offsets
       _v3.lerp(_v4.set(0.06, -0.02, -0.22), S.sprint);
       _v3.add(_v4.set(-0.03, -0.04, 0.05).multiplyScalar(S.reload));
       _q2.copy(_qRoot).multiply(qe(S.pitch * 0.65, 0, 0, _q4));
       gunPos.copy(_v3).applyQuaternion(_q2).add(_v2);
       gunQ.copy(_qRoot).multiply(qe(S.pitch + rec * 0.07 + swayP + fl * 0.1, swayY + (this._recYaw || 0) * rec, 0, _q4));
+      if (sight>.001) {
+        // Match the iron sight plane to the leading eye. Shorten the reach if
+        // a backwards step would take the fore-end beyond the wrist.
+        _v3.set(.034,.131,-.096).applyMatrix4(b[HEAD].matrixWorld);
+        _v3.add(_v4.set(0,-.112,-.246+rec*.064).applyQuaternion(gunQ));
+        _v4.copy(this.variant.gear.sockets[1].position).applyQuaternion(gunQ).add(_v3);
+        _v6.setFromMatrixPosition(b[UARM_L].matrixWorld);
+        _v4.sub(_v6);
+        const length=_v4.length();
+        if(length>.549)_v3.addScaledVector(_v4,.549/length-1);
+        gunPos.lerp(_v3,sight);
+      }
+      if(!st.portrait)gunQ.multiply(qe(-.127*(1-sight),.154*(1-sight),-.024,_q4));
       if (S.sprint > 0.001) { _q2.copy(_qRoot).multiply(qe(-0.55, 0.75, 0.5, _q4)); gunQ.slerp(_q2, S.sprint); }
       if (S.reload > 0.001) gunQ.multiply(qe(-0.2 * S.reload, 0, 0.55 * S.reload, _q4));
+      if (st.portrait) {
+        const i=this.legend,entry=st.entry||0;
+        const motion=Math.max(0,Math.sin(t*.74+1.32*i))**5;
+        gunPos.set(.128+(i===2?.019:0),[-.03,-.061,-.059][i]+.012*Math.sin(t*1.6)-.093*entry+.017*motion,
+          -.269-.04*entry).applyQuaternion(_qRoot).add(_v2);
+        gunQ.copy(_qRoot).multiply(qe([-.404,-.116,-.271][i]+swayP-.32*entry+.053*motion,
+          [1.2,1.37,1.22][i]+swayY+.09*motion,[.062,.273,-.143][i]+.09*entry,_q4));
+      }
       // holster on the back (skydive / downed)
       const hw = Math.max(sky, down) * (1 - wDead);
       if (hw > 0.001) {
@@ -744,6 +752,9 @@ class Character {
     // ---------------- arms
     {
       const gunM = b[GUN].matrixWorld;
+      const mag=this.gear.mag;
+      mag.position.set(0,0,0);mag.rotation.set(0,0,0);
+      this.gear.bolt.position.z=.038*rec;
       const ikR = this._qIK, fk = this._qFK;
       for (let side = -1; side <= 1; side += 2) {
         const L = side < 0;
@@ -775,19 +786,24 @@ class Character {
         }
         if (hold > 0.001) {
           // grip targets
-          const hq = _q2.copy(gunQ).multiply(L ? QH_L : QH_R);
-          _v5.copy(L ? GRIP_L : GRIP_R).applyMatrix4(gunM);
-          _v5.sub(_v4.copy(L ? PALM_L : PALM_R).applyQuaternion(hq));
-          if (L && S.reload > 0.01) {
-            // left hand: handguard -> magwell -> belt pouch -> magwell -> handguard
-            const u = (this.reloadT % 1.7) / 1.7;
-            _v6.copy(MAGWELL).applyMatrix4(gunM);
-            _v6.y -= 0.03; _v6.x -= 0.03;
-            const pouch = _v4.set(-0.13, 1.0, -0.12).applyMatrix4(root.matrixWorld);
-            let w1 = sstep(0.0, 0.2, u) * (1 - sstep(0.8, 1.0, u));
-            let w2 = sstep(0.25, 0.42, u) * (1 - sstep(0.55, 0.72, u));
-            _v6.lerp(pouch, w2);
-            _v5.lerp(_v6, w1 * S.reload);
+          const socket=this.variant.gear.sockets[L?1:0];
+          const hq=_q2.copy(gunQ).multiply(socket.quaternion);
+          _v5.copy(socket.position).applyMatrix4(gunM);
+          if (L && S.reload>.01 && st.reloading) {
+            const u=Math.min(this.reloadT/1.7,1);
+            const approach=sstep(0,.178,u)*(1-sstep(.696,.912,u));
+            const drop=sstep(.187,.293,u)*(1-sstep(.559,.649,u));
+            const reach=sstep(.269,.419,u)*(1-sstep(.467,.571,u));
+            const cant=.18*drop+.16*reach;
+            mag.rotation.set(-.157*drop,.13*drop,cant,'YXZ');
+            mag.position.set(-.013*drop,-.143*drop,-.028*drop);
+            if(reach>0){
+              _v6.set(-.14,1.09,-.175).applyMatrix4(root.matrixWorld).applyMatrix4(_m2.copy(gunM).invert());
+              mag.position.lerp(_v6,reach);
+            }
+            _v6.copy(MAGWELL).applyQuaternion(mag.quaternion).add(mag.position).applyMatrix4(gunM);
+            _v5.lerp(_v6,approach);
+            hq.slerp(_q4.copy(gunQ).multiply(mag.quaternion).multiply(socket.quaternion),approach);
           }
           if (lod >= 2 && this._ikCached && !this._pendingFire && S.reload < 0.01) {
             // far LOD: reuse cached arm IK solution
@@ -800,9 +816,9 @@ class Character {
           if (wFK > 0.001) { ua.quaternion.slerp(fk[0], wFK); la.quaternion.slerp(fk[1], wFK); }
           ua.updateMatrixWorld(true);
           setWorldQuat(hd, hq);
-          if (wFK > 0.001) hd.quaternion.slerp(this.restQ[L ? HAND_L : HAND_R], wFK);
+          if (wFK > 0.001) hd.quaternion.slerp(HAND_REST[L?0:1], wFK);
         } else {
-          ua.quaternion.copy(fk[0]); la.quaternion.copy(fk[1]); hd.quaternion.copy(this.restQ[L ? HAND_L : HAND_R]);
+          ua.quaternion.copy(fk[0]); la.quaternion.copy(fk[1]); hd.quaternion.copy(HAND_REST[L?0:1]);
         }
       }
       this._ikCached = true;
@@ -814,7 +830,9 @@ class Character {
     {
       const legFK = Math.max(clamp(air + sky, 0, 1), dT >= 0 ? sstep(0.12, 0.5, dT) : 0);
       const cy = Math.cos(hyaw), sy = Math.sin(hyaw);
-      const lat = lerp(0.105, 0.155, crouch);
+      const lat = lerp(.125, .162, crouch);
+      const cross=-Math.sin(S.ma-hyaw),skate=Math.abs(cross);
+      const stance=lat+.046*sideStep+.014*skate+.048*pivot;
       const rootM = root.matrixWorld;
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? -1 : 1, L = side < 0;
@@ -825,31 +843,46 @@ class Character {
         // gait
         if (wL > 0.001) {
           const p = (ph + i * 0.5) % 1;
-          let gx, gy, gp;
-          if (p < duty) {
-            const s = p / duty;
-            gx = D * (0.5 - s);
-            gp = -0.45 * sstep(0.7, 1, s) * (0.4 + runW);
-            gy = 0;
+          const fwd=Math.cos(S.ma-hyaw);
+          const heel=lerp(.141,.056,runW)*fwd;
+          const toe=-lerp(.385,.717,runW)*fwd;
+          let gx,gy,gp,free=0;
+          if(p<duty) {
+            const s=p/duty;
+            gx=D*(.5-s);
+            gp=heel*(1-sstep(0,.23,s))+toe*sstep(.701,1,s);
+            gy=0;
           } else {
-            const s = (p - duty) / (1 - duty), e = s * s * (3 - 2 * s);
-            gx = D * (-0.5 + e);
-            gy = lift * Math.sin(PI * Math.pow(s, lerp(1, 0.7, runW)));
-            gp = lerp(-0.6 * (0.4 + runW), 0.3, sstep(0.05, 0.85, s)) * (1 - sstep(0.85, 1, s) * 0.6);
+            const s=(p-duty)/(1-duty),e=s*s*(3-2*s);
+            const flow=2*stepLen*(1-duty)*s*(1-s)*(1-2*s);
+            gx=D*(e-.5)-flow;
+            const rise=Math.sin(PI*Math.pow(s,lerp(.94,.735,runW)));
+            gy=lift*rise**1.32;
+            free=sstep(0,.28,rise);
+            gp=lerp(toe,heel,sstep(.092,.856,s))-.16*fwd*Math.sin(PI*s*2)*rise;
           }
-          gy += 0.12 * Math.max(0, Math.sin(-gp)) + 0.05 * Math.max(0, Math.sin(gp));
-          const lx = side * lat * cy, lz = -side * lat * sy;
-          const gX = lx + mx * gx, gZ = lz + mz * gx;
-          tx = lerp(tx, gX, wL); tz = lerp(tz, gZ, wL); ty = lerp(ty, gy, wL); pitch = lerp(pitch, gp, wL);
+          // Keep the same point on the sole fixed as the heel lifts.
+          const zPivot=gp<0?-.177:.068,sn=Math.sin(gp),cs=Math.cos(gp);
+          const dz=zPivot*(1-cs)+ANKLE*sn;
+          gy+=zPivot*sn-ANKLE*(1-cs);
+          // Only steer a foot during its swing. Avoid clipping the supporting shin
+          // on fast strafes and preserve the exact contact point in stance.
+          const gap=.131-(stance+side*gx*cross);
+          const amount=stance+free*.5*(gap+Math.sqrt(gap*gap+.00051));
+          const lx=side*amount*cy,lz=-side*amount*sy;
+          const gX=lx+mx*gx+sy*dz,gZ=lz+mz*gx+cy*dz;
+          tx=lerp(tx,gX,wL);tz=lerp(tz,gZ,wL);ty=lerp(ty,gy,wL);pitch=lerp(pitch,gp,wL);
         }
-        let poleOut = lerp(0.12, 0.45, crouch), poleY = 0;
+        let poleOut = lerp(.12+.134*sideStep*wL, .363, crouch), poleY = 0;
         if (down > 0.001) {
           // kneel on left knee, right foot planted; crawl shuffles both
           const cr = S.crawl, cyc = Math.sin(TAU * ph + (L ? 0 : PI));
-          const dx = L ? -0.13 : 0.16, dz = (L ? 0.36 : -0.28) + cr * (L ? -0.02 : 0.5) + cr * 0.12 * cyc, dyy = L ? 0.015 : 0.0 + cr * 0.0;
+          const dx = L ? -0.13 : 0.16, dz = (L ? 0.36 : -0.28) + cr * (L ? -0.02 : 0.5) + cr * 0.12 * cyc, dyy=0;
           const kx = dx * cy + dz * sy, kz = -dx * sy + dz * cy;
           tx = lerp(tx, kx, down); tz = lerp(tz, kz, down); ty = lerp(ty, dyy + cr * 0.03 * Math.max(0, cyc), down);
           pitch = lerp(pitch, L ? -1.2 : 0, down);
+          if(L)ty+=.192*Math.sin(1.2*down)+.075*(Math.cos(1.2*down)-1)-.01*down;
+          else ty+=.041*Math.sin(PI*down);
           if (L || cr > 0.5) poleY = -0.8 * down;
         }
         _v2.set(tx, ty + ANKLE, tz).applyMatrix4(rootM);
@@ -893,6 +926,7 @@ class Character {
       }
     }
 
+    footShade(this,lod===0&&!st.portrait&&!st.air&&!st.dead,down);
     // ---------------- jets, muzzle flash, antenna
     {
       const jw = S.jet;

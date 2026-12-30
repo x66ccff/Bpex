@@ -23,7 +23,7 @@ export function patchFog() {
     #else
       float fInt = fD / max(fogFar, 1.);
     #endif
-    float fogFactor = 1. - exp(-fInt);
+    float fogFactor = 1. - exp(-fInt - .0000032*fD*fD);
     fogFactor *= smoothstep(0., 18., fD);
     float sunAmt = pow(max(dot(fDir, ${v3(SUN_DIR)}), 0.), 5.);
     vec3 fc = mix(fogColor, vec3(${sc.r.toFixed(3)}, ${sc.g.toFixed(3)}, ${sc.b.toFixed(3)}), sunAmt * .75);
@@ -116,7 +116,13 @@ export class Materials {
     this.paint = triplanar(std({ color: 0xffffff, roughness: 0.78, metalness: 0.24, vertexColors: true }), s.paint, { scale: 0.35, normalScale: 0.55 });
     this.metal = triplanar(std({ color: 0xffffff, roughness: 0.58, metalness: 0.88, vertexColors: true }), s.gunmetal, { scale: 0.6, normalScale: 0.45 });
     this.corrugated = triplanar(std({ color: 0xffffff, roughness: 0.86, metalness: 0.4, vertexColors: true }), s.corrugated, { scale: 0.18, normalScale: 1.3, sharp: 8 });
-    this.rock = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.rock, { scale: 0.09, normalScale: 1.25, aoStrength: 1 },);
+    this.rock = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.rock, { scale: .054, normalScale: 1.48, aoStrength: 1, extra:`
+      // A second out-of-phase strata field masks large repeating bands.
+      vec2 cliffUV=vec2(vTriP.x*.76+vTriP.z*.63, vTriP.y)*.018;
+      vec3 sediment=texture2D(tAlb,cliffUV).rgb;
+      triAlbedo=mix(triAlbedo,sediment,.38)*vec3(1.13,.86,.76);
+      triAlbedo*=.74+.39*smoothstep(-.1,.8,tn.y)+.22*triOrm.r;
+    ` },);
     this.plate = triplanar(std({ color: 0xffffff, roughness: 0.72, metalness: 0.95, vertexColors: true }), s.plate, { scale: 0.5, normalScale: 0.8 });
     this.asphalt = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.asphalt, { scale: 0.12, normalScale: 0.6 });
     this.fabric = triplanar(std({ color: 0xffffff, roughness: 0.96, metalness: 0, vertexColors: true }), s.fabric, { scale: 2.0, normalScale: 0.7 });
@@ -124,7 +130,7 @@ export class Materials {
     this.gunPaint = triplanar(std({ color: 0xffffff, roughness: 0.72, metalness: 0.22, vertexColors: true }), s.paint, { scale: 6, normalScale: 0.35 });
     this.glove = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.fabric, { scale: 14, normalScale: 0.8 });
     this.rubber = std({ color: 0x1c1d1f, roughness: 0.82, metalness: 0 });
-    this.glass = new THREE.MeshPhysicalMaterial({ color: 0x0d1418, roughness: 0.06, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.6 });
+    this.glass = new THREE.MeshPhysicalMaterial({ color: 0x174959, roughness: 0.14, metalness: 0.63, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.6 });
     this.glassBlue = new THREE.MeshPhysicalMaterial({ color: 0x2a4c5c, roughness: 0.08, metalness: 0.2, clearcoat: 1, envMapIntensity: 1.4 });
     this.white = std({ color: 0xffffff, roughness: 0.6, vertexColors: true });
     this.emissive = {};

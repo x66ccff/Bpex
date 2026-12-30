@@ -1,7 +1,9 @@
 // Units, damage model, knockdowns/revives/eliminations, hitscan and grenades.
 import * as THREE from 'three';
+import {poseHit} from './hitbody.js';
 import { G, toast, radio, killfeed, banner } from './state.js';
 import { LEGENDS, TIERS, tierOf, DIFF, SQUAD_COLORS } from './defs.js';
+import { pavedAt } from '../world/terrain.js';
 import { raycast, hitInfo, lineOfSight, ground } from '../world/collision.js';
 
 const _o = new THREE.Vector3(), _d = new THREE.Vector3(), _p = new THREE.Vector3(), _b = new THREE.Box3();
@@ -28,6 +30,7 @@ export function damage(t, amount, attacker, o = {}) {
   if (!t.alive || t.air || G.mode !== 'play') return 0;
   if (attacker && !enemies(attacker, t) && !o.self) return 0;
   amount = Math.max(1, Math.round(amount));
+  const dealt=Math.min(amount,Math.max(0,t.hp)+(t.down?0:t.shield));
   let sh = 0;
   if (t.down) {
     // knocked: bleed health only
@@ -47,10 +50,15 @@ export function damage(t, amount, attacker, o = {}) {
     if (sh > 0 && t.shield <= 0) G.A?.shieldCrackSelf();
   } else if (attacker === P) {
     const tierColor = t.down ? '#ff4a3a' : sh > 0 ? TIERS[tierOf(t.shieldMax)].color : o.head ? '#ffd04c' : '#ffffff';
-    P.damage += Math.min(amount, Math.max(0, amount + Math.min(0, t.hp)));
+    P.damage += dealt;
     G.hit = { t: G.t, color: o.head ? '#ffd04c' : sh > 0 ? TIERS[tierOf(t.shieldMax)].color : '#ffffff', kill: false, head: !!o.head };
-    const hp = _p.set(t.x, t.y + (o.head ? 1.95 : 1.4), t.z);
-    G.dmgNums.push({ x: hp.x, y: hp.y, z: hp.z, v: amount, color: tierColor, t: G.t, head: !!o.head, ox: (Math.random() - 0.5) * 30 });
+    let num = G.dmgNums.find(d => d.target === t && d.color === tierColor && G.t-d.t < .36);
+    if (!num) {
+      num = { target:t, v:0, color:tierColor, ox:sh > 0 ? -19 : 19 };
+      G.dmgNums.push(num);
+    }
+    num.v += dealt; num.head = !!o.head; num.t = G.t;
+    num.x = t.x; num.y = t.y + (t.down ? 1 : 2.08); num.z = t.z;
     if (G.dmgNums.length > 24) G.dmgNums.shift();
     G.A?.hit(o.head ? (sh > 0 ? 'headShield' : 'head') : sh > 0 ? 'shield' : 'body');
     if (sh > 0 && t.shield <= 0) { G.A?.shieldBreak(); toast(`已击破 ${t.name} 的护盾`, 1.1, 'break'); }
@@ -111,14 +119,15 @@ export function revive(t) {
 // --- hit volumes ---
 export function rayUnit(o, d, u, maxDist) {
   if (!u.alive || u.air) return null;
-  const crouchK = u.down ? 0.45 : 1;
+  if(u.char?.root.visible&&!u.isPlayer)return poseHit(o,d,u,maxDist);
+  const lower = u.isPlayer ? Math.max(0, 1.65-u.eye) : .39 * (u.char?.s.crouch || 0);
   // head
-  const hy0 = u.y + 1.52 * crouchK, hy1 = u.y + 1.91 * crouchK;
+  const hy0 = u.y + 1.52 - lower, hy1 = u.y + 1.91 - lower;
   _b.min.set(u.x - 0.24, hy0, u.z - 0.24); _b.max.set(u.x + 0.24, hy1, u.z + 0.24);
   const ray = new THREE.Ray(o, d);
   let best = null;
   if (!u.down && ray.intersectBox(_b, _p)) { const dd = _p.distanceTo(o); if (dd < maxDist) best = { d: dd, head: true }; }
-  _b.min.set(u.x - 0.4, u.y + 0.03, u.z - 0.4); _b.max.set(u.x + 0.4, u.y + 1.52 * crouchK, u.z + 0.4);
+  _b.min.set(u.x - 0.4, u.y + 0.03, u.z - 0.4); _b.max.set(u.x + 0.4, u.y + 1.52 - lower, u.z + 0.4);
   if (u.down) { _b.min.set(u.x - 0.6, u.y, u.z - 0.6); _b.max.set(u.x + 0.6, u.y + 0.85, u.z + 0.6); }
   if (ray.intersectBox(_b, _p)) { const dd = _p.distanceTo(o); if (dd < maxDist && (!best || dd < best.d)) best = { d: dd, head: false }; }
   return best;
@@ -127,7 +136,7 @@ export function rayUnit(o, d, u, maxDist) {
 // hitscan against world + units; returns {dist, unit, head, point, normal, surface}
 export function hitscan(o, d, max, shooter) {
   const wd = raycast(o, d, max);
-  const res = { dist: wd, unit: null, head: false, point: new THREE.Vector3(), normal: hitInfo.normal.clone(), surface: hitInfo.terrain ? 'sand' : hitInfo.box ? (hitInfo.box.kind === 'rock' ? 'rock' : hitInfo.box.kind === 'container' || hitInfo.box.kind === 'crate' || hitInfo.box.kind === 'tower' ? 'metal' : 'concrete') : null };
+  const res = { box:hitInfo.box,dist: wd, unit: null, head: false, point: new THREE.Vector3(), normal: hitInfo.normal.clone(), surface: hitInfo.terrain ? 'sand' : hitInfo.box ? (hitInfo.box.kind === 'rock' ? 'rock' : ['container','crate','tower','metal','barrel','platform','bridge','tread','pole'].includes(hitInfo.box.kind) ? 'metal' : 'concrete') : null };
   for (const u of G.units) {
     if (u === shooter || !u.alive || u.air) continue;
     if (shooter && !enemies(shooter, u)) continue;
@@ -140,39 +149,76 @@ export function hitscan(o, d, max, shooter) {
     if (h && h.d < res.dist) { res.dist = h.d; res.unit = u; res.head = h.head; res.surface = 'flesh'; }
   }
   res.point.copy(d).multiplyScalar(res.dist).add(o);
+  if(res.surface==='sand'&&pavedAt(res.point.x,res.point.z))res.surface='concrete';
   return res;
 }
 
 // --- grenades ---
+// Both preview and flight use the same fixed tick (117 ticks to detonation).
+const TICK = 1/60, FUSE = 117;
+function launch(origin, dir) {
+  // Both prediction and flight begin at the throwing hand. Sweep the
+  // eye-to-hand segment so the initial offset never bypasses a corner.
+  const a=G.player.yaw;
+  _p.set(Math.cos(a)*.146,-.095,-Math.sin(a)*.146).addScaledVector(dir,.358);
+  const reach=_p.length();
+  _p.divideScalar(reach);
+  const length=Math.max(0,raycast(origin,_p,reach+.09)-.09);
+  return {x:origin.x+length*_p.x,y:origin.y+length*_p.y,z:origin.z+length*_p.z,
+    vx:dir.x*23,vy:dir.y*23+4,vz:dir.z*23,ticks:FUSE,elapsed:0};
+}
 export function throwGrenade(u, origin, dir) {
-  const g = { x: origin.x, y: origin.y, z: origin.z, vx: dir.x * 23, vy: dir.y * 23 + 4, vz: dir.z * 23, fuse: 1.95, owner: u, mesh: G.makeGrenadeMesh?.() };
+  const g = launch(origin,dir);
+  g.owner = u; g.mesh = G.makeGrenadeMesh?.();
   if (g.mesh) G.E.scene.add(g.mesh);
   G.grenades.push(g);
   G.A?.grenadeThrow();
 }
+function advance(g) {
+  const dt = TICK;
+  let impact = false;
+  g.ticks--;
+  g.vy -= 19 * dt;
+  const sp = Math.hypot(g.vx, g.vy, g.vz);
+  if (sp > 0.01) {
+    _o.set(g.x, g.y, g.z); _d.set(g.vx, g.vy, g.vz).divideScalar(sp);
+    const step = sp * dt;
+    const h = raycast(_o, _d, step + 0.06);
+    if (h < step + 0.06) {
+      const n = hitInfo.normal;
+      g.x += _d.x * Math.max(0, h - 0.06); g.y += _d.y * Math.max(0, h - 0.06); g.z += _d.z * Math.max(0, h - 0.06);
+      const vn = g.vx * n.x + g.vy * n.y + g.vz * n.z;
+      g.vx -= 1.6 * vn * n.x; g.vy -= 1.6 * vn * n.y; g.vz -= 1.6 * vn * n.z;
+      g.vx *= 0.6; g.vy *= 0.5; g.vz *= 0.6;
+      impact = Math.abs(vn) > 2;
+    } else { g.x += g.vx * dt; g.y += g.vy * dt; g.z += g.vz * dt; }
+  }
+  const gy = ground(g.x, g.z) + 0.08;
+  if (g.y < gy) { impact ||= g.vy < -2; g.y = gy; g.vy = Math.abs(g.vy) * 0.35; g.vx *= 0.6; g.vz *= 0.6; }
+  return impact;
+}
+export function predictGrenade(arc, origin, dir) {
+  const g = launch(origin,dir);
+  let count = 0;
+  while (g.ticks) {
+    const impact = advance(g);
+    if (impact || g.ticks % 3 === 0) {
+      const p = arc[count++] ??= {};
+      p.x = g.x; p.y = g.y; p.z = g.z; p.bounce = impact;
+    }
+  }
+  arc.length = count;
+}
 export function updateGrenades(dt) {
   for (let i = G.grenades.length - 1; i >= 0; i--) {
     const g = G.grenades[i];
-    g.fuse -= dt;
-    g.vy -= 19 * dt;
-    const sp = Math.hypot(g.vx, g.vy, g.vz);
-    if (sp > 0.01) {
-      _o.set(g.x, g.y, g.z); _d.set(g.vx, g.vy, g.vz).divideScalar(sp);
-      const step = sp * dt;
-      const h = raycast(_o, _d, step + 0.06);
-      if (h < step + 0.06) {
-        const n = hitInfo.normal;
-        g.x += _d.x * Math.max(0, h - 0.06); g.y += _d.y * Math.max(0, h - 0.06); g.z += _d.z * Math.max(0, h - 0.06);
-        const vn = g.vx * n.x + g.vy * n.y + g.vz * n.z;
-        g.vx -= 1.6 * vn * n.x; g.vy -= 1.6 * vn * n.y; g.vz -= 1.6 * vn * n.z;
-        g.vx *= 0.6; g.vy *= 0.5; g.vz *= 0.6;
-        if (Math.abs(vn) > 2) G.A?.grenadeBounce(g);
-      } else { g.x += g.vx * dt; g.y += g.vy * dt; g.z += g.vz * dt; }
+    g.elapsed += dt;
+    while (g.elapsed >= TICK && g.ticks) {
+      if (advance(g)) G.A?.grenadeBounce(g);
+      g.elapsed -= TICK;
     }
-    const gy = ground(g.x, g.z) + 0.08;
-    if (g.y < gy) { g.y = gy; g.vy = Math.abs(g.vy) * 0.35; g.vx *= 0.6; g.vz *= 0.6; }
     if (g.mesh) { g.mesh.position.set(g.x, g.y, g.z); g.mesh.rotation.x += dt * 9; g.mesh.rotation.z += dt * 5; }
-    if (g.fuse <= 0) {
+    if (!g.ticks) {
       explode(g);
       if (g.mesh) g.mesh.removeFromParent();
       G.grenades.splice(i, 1);

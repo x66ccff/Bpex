@@ -8,18 +8,18 @@ import { fmt } from './hud.js';
 const TIPS = [
   '按住 [4] 移动鼠标可呼出修复轮盘，快速切换综合修复、护盾电池或急救针。',
   '疾跑时按 [C] 或 [Left Ctrl] 可发动滑铲，空中再按 [Space] 可触发二段跳。',
-  '单击鼠标中键标记落点，双击报敌，长按中键呼出四人战术指令轮盘。',
+  '单击鼠标中键标记落点，双击报敌，长按中键呼出四向战术指令轮盘。',
   '淘汰敌人会立即恢复 30 点护盾，死亡之箱内含大量修复包与破片手雷。',
   '按 [3] 收起武器可提升 16% 移动速度，跑圈与拉扯更从容。',
   '踩上蓝色发光弹射板可直接跃上建筑屋顶，抢占高点视野。',
 ];
 const KEYS = [
   ['W A S D', '移动 / 滑翔转向'], ['Shift', '疾跑'],
-  ['Space', '跳跃 / 二段跳'], ['C / Ctrl', '蹲伏 / 疾跑中滑铲'],
+  ['Space', '跳跃 / 二段跳 / 前进时长按攀越'], ['C / Ctrl', '蹲伏 / 疾跑中滑铲'],
   ['左键', '开火 / 投掷手雷'], ['右键 / F', '开镜瞄准 (默认单击切换)'],
   ['1 / 2 / 滚轮', '切换主副武器'], ['3', '收起武器 (+16%移速)'],
   ['R', '装填弹药'], ['B', '切换 AR 单发/全自动'],
-  ['G', '装备/收起破片手雷'], ['V', '近战挥拳'],
+  ['G', '装备或收起手雷 · 按住保留'], ['V', '近战挥拳'],
   ['4 (长按轮盘)', '智能治疗 (小电/大电/小血/大血/凤凰)'], ['Q / Z', '战术技能 / 绝招'],
   ['E', '跳伞 / 开箱 / 长按救援'], ['中键 (长按)', '标记 / 战术指令轮盘'],
   ['M / Tab', '战术地图 / 背包'], ['N / Esc', '检视武器 / 暂停'],
@@ -149,7 +149,11 @@ export class UI {
     // legend cards
     this.el('lcards').innerHTML = LEGENDS.map((L, i) => `
       <button class="lcard" data-leg="${i}" style="--c:${L.color}">
-        <div class="glyph">${L.name[0]}</div>
+        <div class="glyph"><svg viewBox="0 0 40 40"><path d="${[
+          'M4 9h12l5 9 4-7h10L20 35l-3-6 6-10-3 3-4-7H8ZM4 19h9l3 5H8Z',
+          'M2 8l18 8 18-8-5 16-13 10L7 24Zm8 8 3 7 5 2-2-6Zm20 0-6 3-2 6 5-2Z',
+          'M16 5h8v9h12l-4 7h-8v10l-4 5-4-5V21H8l-4-7h12zM3 24h10v6H9zm34 0-6 6h-4v-6z'
+        ][i]}"/></svg></div>
         <div><b>${L.name}</b><small>${L.en} · ${L.role}</small></div>
       </button>`).join('');
     // diff segments
@@ -168,6 +172,10 @@ export class UI {
     click('[data-ads]', (b) => { settings.adsHold = b.dataset.ads === '1'; saveSettings(); this.sync(); });
     click('[data-open]', (b) => this.openDialog(b.dataset.open));
     click('[data-home]', () => this.cb.onHome());
+    this.root.addEventListener('pointerover',e=>{
+      const b=e.target.closest('button');
+      if (b && !b.contains(e.relatedTarget)) G.A?.uiHover();
+    });
     this.el('start').onclick = this.el('restart').onclick = () => { G.A?.init(); G.A?.uiSelect(); this.cb.onStart(); };
     this.el('resume').onclick = () => { G.A?.uiClick(); this.cb.onResume(); };
     this.el('dclose').onclick = () => this.closeDialog();
@@ -180,6 +188,7 @@ export class UI {
   }
   sync() {
     const L = LEGENDS[settings.hero | 0] || LEGENDS[0];
+    this.el('menu').style.setProperty('--hero', L.color);
     this.el('lt-name').textContent = L.name;
     this.el('lt-en').textContent = `${L.en} · ${L.roleEn} · ${L.role}`;
     this.el('lt-en').style.color = L.color;
@@ -254,7 +263,7 @@ export class UI {
         }
       }
     }, { passive: true });
-    addEventListener('touchend', (e) => {
+    for (const event of ['touchend', 'touchcancel']) addEventListener(event, (e) => {
       for (const tc of e.changedTouches) {
         if (tc.identifier === sid) { sid = null; input.stick.x = input.stick.y = 0; knob.style.transform = ''; }
         if (tc.identifier === lid) lid = null;
@@ -276,13 +285,14 @@ export class UI {
       b.addEventListener('touchstart', (e) => {
         e.preventDefault();
         if (code === 'Mouseleft') { input.mouse.left = true; input.pressed.add('Mouseleft'); }
-        else if (code === 'Mouseright') { input.pressed.add('Mouseright'); }
+        else if (code === 'Mouseright') { input.mouse.right = true; input.pressed.add('Mouseright'); }
         else if (code === 'Digit2') { input.pressed.add(G.player?.gun === 0 ? 'Digit2' : 'Digit1'); }
         else { input.held.add(code); input.pressed.add(code); input.onKey?.(code, true); }
       });
-      b.addEventListener('touchend', () => {
+      for (const event of ['touchend','touchcancel']) b.addEventListener(event, () => {
         if (code === 'Mouseleft') { input.mouse.left = false; input.released.add('Mouseleft'); }
-        else if (code !== 'Mouseright' && code !== 'Digit2') { input.held.delete(code); input.released.add(code); }
+        else if (code === 'Mouseright') { input.mouse.right = false; input.released.add(code); }
+        else if (code !== 'Digit2') { input.held.delete(code); input.released.add(code); }
       });
       t.appendChild(b);
     }

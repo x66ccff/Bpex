@@ -9,10 +9,10 @@ const _c = new THREE.Color();
 const cache = new Map();
 function cached(key, make) { let g = cache.get(key); if (!g) { g = make(); cache.set(key, g); } return g; }
 
-function prep(g, keepColor) {
+function prep(g,keepColor,keepUV) {
   // unify attribute layout: position, normal, (no uv), indexed
   let geo = g.clone();
-  for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && !(keepColor && k === 'color')) geo.deleteAttribute(k);
+  for (const k of Object.keys(geo.attributes)) if (k !== 'position' && k !== 'normal' && !(keepColor&&k==='color') && !(keepUV&&k==='uv')) geo.deleteAttribute(k);
   if (!geo.attributes.normal) geo.computeVertexNormals();
   if (!geo.index) {
     const n = geo.attributes.position.count;
@@ -44,7 +44,7 @@ export class GeoBuilder {
   pop() { this.stack.pop(); return this; }
 
   add(geo, mat, color, x = 0, y = 0, z = 0, o = {}) {
-    const g = prep(geo, o.keepColor);
+    const g = prep(geo,o.keepColor,o.keepUV);
     _e.set(o.rx || 0, o.ry || 0, o.rz || 0, o.order || 'YXZ'); _q.setFromEuler(_e);
     _m.compose(_p.set(x, y, z), _q, _s.set(o.sx ?? 1, o.sy ?? 1, o.sz ?? 1));
     if (o.q) _m.compose(_p.set(x, y, z), o.q, _s.set(o.sx ?? 1, o.sy ?? 1, o.sz ?? 1));
@@ -77,8 +77,10 @@ export class GeoBuilder {
   }
   // ---- primitives ----
   box(w, h, d, x, y, z, color, mat = 'paint', o = {}) {
+    // Sub-centimetre view-model bevels need a finer profile than the world kit.
+    const seg = o.seg || (o.bevel < .01 ? 2 : 1);
     const geo = o.bevel
-      ? cached(`rb${w},${h},${d},${o.bevel},${o.seg || 2}`, () => new RoundedBoxGeometry(w, h, d, o.seg || 2, Math.min(o.bevel, w / 2.01, h / 2.01, d / 2.01)))
+      ? cached(`rb${w},${h},${d},${o.bevel},${seg}`, () => new RoundedBoxGeometry(w, h, d, seg, Math.min(o.bevel, w / 2.01, h / 2.01, d / 2.01)))
       : cached('box', () => new THREE.BoxGeometry(1, 1, 1));
     if (!o.bevel) o = { ...o, sx: w * (o.sx ?? 1), sy: h * (o.sy ?? 1), sz: d * (o.sz ?? 1) };
     return this.add(geo, mat, color, x, y, z, o);

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { G, toast } from './state.js';
 import { GeoBuilder } from '../world/geo.js';
 import { TIERS, tierOf } from './defs.js';
-import { topAt } from '../world/collision.js';
+import { topAt, floorAt, ground, query, freeAt } from '../world/collision.js';
 import { addBox } from '../world/collision.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1), _p = new THREE.Vector3(), _e = new THREE.Euler();
@@ -18,6 +18,32 @@ function toInstanced(group, count) {
     out.push(im);
   });
   return out;
+}
+
+// Fit the oriented footprint to a real floor. Try turning the case or
+// shifting along the wall before giving up on a cramped shelf corner.
+function fitCache(origin) {
+  const {x:ox,z:oz}=origin, oy=origin.y??ground(ox,oz),turn=Math.round(ox*7+oz*3);
+  for(const stride of [0,.38,.76,1.14,1.55,2.02,2.53,3.04]) {
+    const n=stride?12:1;
+    for(let j=0;j<n;j++){
+      const a=j*2*Math.PI/n,x=ox+Math.sin(a)*stride,z=oz+Math.cos(a)*stride;
+      const y=floorAt(x,z,oy,.05);
+      if(Math.abs(y-oy)>(origin.indoor?.23:.42))continue;
+      for(const angle of [turn,turn+1]){
+        const rx=angle&1?.39:.705,rz=angle&1?.705:.39;
+        const dx=rx+.035,dz=rz+.035;
+        if(query(x-dx,z-dz,x+dx,z+dz).some(b=>!b.ghost&&b.y0<y+1.2&&b.y1>y+.066&&
+          x+dx>b.minX&&x-dx<b.maxX&&z+dz>b.minZ&&z-dz<b.maxZ))continue;
+        if([[-rx,-rz],[rx,-rz],[-rx,rz],[rx,rz]].some(([u,v])=>Math.abs(floorAt(x+u,z+v,y,.02)-y)>.18))continue;
+        if(!freeAt(x,z-rz-.6,.42,y)&&!freeAt(x,z+rz+.6,.42,y)&&
+           !freeAt(x-rx-.6,z,.42,y)&&!freeAt(x+rx+.6,z,.42,y))continue;
+        addBox(x-rx,z-rz,x+rx,z+rz,y,y+.72,{kind:'loot',noAO:true});
+        return {x,z,y,ry:(angle%4)*Math.PI/2};
+      }
+    }
+  }
+  return null;
 }
 
 export function buildLoot(spots) {
@@ -38,14 +64,13 @@ export function buildLoot(spots) {
   lid.box(W / 2 - 0.02, 0.1, D + 0.02, W / 4, 0.05, 0, dark, 'paint', { bevel: 0.03 });
   lid.box(W / 2 - 0.12, 0.03, D - 0.2, W / 4, 0.11, 0, panel, 'metal');
   lid.box(0.04, 0.03, D - 0.25, W / 2 - 0.12, 0.11, 0, 0, 'glow:43c8ff:4');
-  const n = spots.length;
+  const fitted=spots.map(fitCache).filter(Boolean);
+  const n = fitted.length;
   const bodies = toInstanced(body.build(), n), lidsL = toInstanced(lid.build(), n), lidsR = toInstanced(lid.build(), n);
-  G.lootBins = spots.map((s, i) => {
-    const y = s.y ?? topAt(s.x, s.z);
-    const b = { x: s.x, y, z: s.z, ry: (Math.round((s.x * 7 + s.z * 3)) % 4) * (Math.PI / 2) + 0.0, open: false, openT: 0, i };
+  G.lootBins = fitted.map((s, i) => {
+    const b={...s,open:false,openT:0,i},y=b.y;
     _q.setFromEuler(_e.set(0, b.ry, 0)); _m.compose(_p.set(b.x, y, b.z), _q, _s);
     for (const im of bodies) im.setMatrixAt(i, _m);
-    addBox(b.x - 0.7, b.z - 0.7, b.x + 0.7, b.z + 0.7, y, y + H, { kind: 'loot', noAO: true, ghost: false, noShot: false });
     return b;
   });
   const group = new THREE.Group();
@@ -93,7 +118,7 @@ function deathMesh(tier) {
   return deathProto[tier].clone();
 }
 export function spawnDeathBox(u) {
-  const y = topAt(u.x, u.z);
+  const y = floorAt(u.x, u.z, u.y);
   const mesh = deathMesh(Math.max(1, tierOf(u.shieldMax)));
   mesh.position.set(u.x, y, u.z); mesh.rotation.y = Math.random() * 6.28;
   G.E.scene.add(mesh);

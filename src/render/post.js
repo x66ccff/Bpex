@@ -2,6 +2,7 @@
 // dual-filter bloom + anamorphic streak -> composite (SSAO, bloom, streak, flare,
 // ACES/AgX tone map, Bpex split-tone grade, gameplay overlays) -> FXAA/sharpen/grain.
 import * as THREE from 'three';
+import {fields} from './pulses.js';
 
 const VS = /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }`;
 const COMMON = /* glsl */ `
@@ -14,6 +15,7 @@ const SSAO = /* glsl */ `${COMMON}
 uniform sampler2D tDepth; uniform vec2 uTexel; uniform float uNear, uFar, uFov, uAspect, uRadius, uBias;
 float linDepth(vec2 uv){
   float d = texture2D(tDepth, uv).r;
+  if (d < .6501) return .1 / (10. - (d / .65) * 9.99);
   float z = d * 2. - 1.;
   return (2. * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
 }
@@ -34,7 +36,8 @@ void main(){
   vec3 px = abs(zr - z0) < abs(z0 - zl) ? viewPos(vUv + vec2(uTexel.x, 0.), zr) - p0 : p0 - viewPos(vUv - vec2(uTexel.x, 0.), zl);
   vec3 py = abs(zu - z0) < abs(z0 - zd) ? viewPos(vUv + vec2(0., uTexel.y), zu) - p0 : p0 - viewPos(vUv - vec2(0., uTexel.y), zd);
   vec3 n0 = normalize(cross(px, py));
-  float rad = uRadius / max(z0 * tan(uFov * .5), .25);
+  float reach=d0<.6501?.035:uRadius;
+  float rad = reach / max(z0 * tan(uFov * .5), .25);
   rad = clamp(rad, .004, .065);
   float rot = hash12(gl_FragCoord.xy) * 6.2831853;
   float occ = 0.;
@@ -47,9 +50,9 @@ void main(){
     float zs = linDepth(suv);
     vec3 diff = viewPos(suv, zs) - p0;
     float dist = length(diff);
-    if (dist > .001 && dist < uRadius * 2.2) {
+    if (dist > .001 && dist < reach * 2.2) {
       float nd = max(0., dot(n0, diff / dist) - uBias);
-      float atten = 1. - smoothstep(uRadius * .4, uRadius * 2.2, dist);
+      float atten = 1. - smoothstep(reach * .4, reach * 2.2, dist);
       occ += nd * atten;
     }
   }
@@ -144,6 +147,7 @@ uniform sampler2D tScene, tBloom, tBlur, tDirt, tAo, tStreak, tDepth;
 uniform vec3 uSunCol, uCamPos, uCamRight, uCamUp, uCamFwd; uniform vec2 uSunUv;
 uniform float uTime, uAspect, uNear, uFar, uFov, uBloom, uDirt, uStreak, uFlare, uCA, uVignette, uExposure, uSunVis, uAoStrength;
 uniform float uDamage, uLowHealth, uAds, uFlash, uFade, uSat, uOutside, uBoost, uScan, uDown;
+${fields}
 
 float cn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash12(i), hash12(i + vec2(1,0)), f.x), mix(hash12(i + vec2(0,1)), hash12(i + vec2(1,1)), f.x), f.y); }
 float cfbm(vec2 p){ return cn2(p) * .55 + cn2(p * 2.03 + 17.1) * .28 + cn2(p * 4.1 + 5.3) * .17; }
@@ -205,8 +209,10 @@ void main(){
       float th = tan(uFov * .5); vec2 ndc = vUv * 2. - 1.;
       vec3 wp = uCamPos + (uCamFwd + uCamRight * (ndc.x * uAspect * th) + uCamUp * (ndc.y * th)) * z;
       vec2 cp = wp.xz * .0062 + vec2(uTime * .009, uTime * .004);
-      float csh = smoothstep(.52, .78, cfbm(cp)) * (1. - smoothstep(240., 420., z));
-      col *= mix(vec3(1.), vec3(.74, .78, .86), csh * .58 * (1. - emProtect));
+      float csh = smoothstep(.43, .72, cfbm(cp)) * (1. - smoothstep(240., 420., z));
+      col *= mix(vec3(1.), vec3(.53, .63, .8), csh * .82 * (1. - emProtect));
+      if(uTactical.w>=0.)col+=footprint(uTactical,wp,z,false);
+      if(uUltimate.w>=0.)col+=footprint(uUltimate,wp,z,true);
     }
   }
   vec3 soft = texture2D(tBlur, vUv).rgb;
@@ -218,7 +224,10 @@ void main(){
   col += texture2D(tStreak, vUv).rgb * vec3(.55, .74, 1.) * uStreak;
   if (uSunVis > .002) col += flare(vUv, uSunUv) * uFlare * uSunVis * (1. + dirt * 1.4);
   col *= uExposure;
-  col += vec3(1., .97, .9) * uFlash;
+  if (uFlash>.0001) {
+    vec2 offset=(vUv-mix(vec2(.624,.374),vec2(.502,.437),uAds))*vec2(uAspect,1.);
+    col += vec3(1.,.66,.32)*uFlash*exp(-9.7*dot(offset,offset))*(1.-emProtect*.72);
+  }
   col = mix(aces(col), agx(col), .28);
   float l = luma(col);
   // Bpex split tone: cool slate-teal shadows, crisp golden-warm highlights
@@ -236,7 +245,11 @@ void main(){
   float edge = smoothstep(.2, 1., r2);
   col = mix(col, vec3(.6, .02, .01) * (.3 + l), clamp(uDamage * edge * .8 + uLowHealth * edge * edge * .25 * (.75 + .25 * sin(uTime * 5.)), 0., 1.));
   col = mix(col, vec3(.85, .16, .05) * (.35 + l * .8), uOutside * edge * (.45 + .1 * sin(uTime * 4.)));
-  col = mix(col, vec3(.1, .8, 1.) * (.4 + l), uBoost * edge * .35);
+  col+=slipstream(c,edge);
+  if(uTactical.w>0. || uUltimate.w>0.){
+    float p=max(uTactical.w>=0.?exp(-uTactical.w*5.2):0.,uUltimate.w>=0.?exp(-uUltimate.w*3.6):0.);
+    col+=emitter()*p*.213*edge;
+  }
   col *= 1. - uFade;
   col = toSRGB(clamp(col, 0., 1.));
   gl_FragColor = vec4(col, dot(col, vec3(.299, .587, .114)));
@@ -275,8 +288,8 @@ export class Post {
   constructor(renderer) {
     this.r = renderer;
     this.params = {
-      bloom: 0.085, bloomMix: 0.66, threshold: 0.0, dirt: 0.14, streak: 0.045, streakThr: 2.0, flare: 0.25, ca: 0.0012, vignette: 0.30,
-      exposure: 0.88, sat: 1.12, grain: 0.018, sharpen: 0.38, aoStrength: 0.85, aoRadius: 1.05,
+      bloom: 0.085, bloomMix: 0.66, threshold: 0.0, dirt: 0.14, streak: 0.045, streakThr: 2.0, flare: 0.25, ca: 0.00038, vignette: 0.30,
+      exposure: 1.01, sat: 1.17, grain: 0.005, sharpen: 0.32, aoStrength: 0.85, aoRadius: 1.05,
       damage: 0, lowHealth: 0, ads: 0, flash: 0, fade: 0, outside: 0, boost: 0, scan: 0, down: 0,
       sunUv: new THREE.Vector2(), sunVis: 0, sunCol: new THREE.Color(1, 0.82, 0.62),
     };
@@ -297,6 +310,7 @@ export class Post {
       tScene: { value: null }, tBloom: { value: null }, tBlur: { value: null }, tDirt: { value: null }, tAo: { value: null }, tStreak: { value: null }, tDepth: { value: null },
       uSunCol: { value: new THREE.Color() }, uCamPos: { value: new THREE.Vector3() }, uCamRight: { value: new THREE.Vector3() }, uCamUp: { value: new THREE.Vector3() }, uCamFwd: { value: new THREE.Vector3() }, uSunUv: { value: new THREE.Vector2() },
       uTime: { value: 0 }, uAspect: { value: 1 }, uNear: { value: 0.05 }, uFar: { value: 1400 }, uFov: { value: 1.3 }, uBloom: { value: 0 }, uDirt: { value: 0 }, uStreak: { value: 0 }, uFlare: { value: 0 }, uCA: { value: 0 }, uVignette: { value: 0 }, uExposure: { value: 1 }, uSunVis: { value: 0 }, uAoStrength: { value: 0.85 },
+      uTactical:{value:new THREE.Vector4(0,0,0,-1)},uUltimate:{value:new THREE.Vector4(0,0,0,-1)},uOperator:{value:0},uSurge:{value:0},
       uDamage: { value: 0 }, uLowHealth: { value: 0 }, uAds: { value: 0 }, uFlash: { value: 0 }, uFade: { value: 0 }, uSat: { value: 1 }, uOutside: { value: 0 }, uBoost: { value: 0 }, uScan: { value: 0 }, uDown: { value: 0 },
     });
     this.mFinal = mk(FINAL, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uTime: { value: 0 }, uGrain: { value: 0 }, uSharpen: { value: 0 } });
@@ -379,6 +393,15 @@ export class Post {
     c.uSunUv.value.copy(P.sunUv); c.uSunVis.value = P.sunVis; c.uSunCol.value.copy(P.sunCol); c.uAoStrength.value = P.aoStrength;
     c.uDamage.value = P.damage; c.uLowHealth.value = P.lowHealth; c.uAds.value = P.ads; c.uFlash.value = P.flash; c.uFade.value = P.fade; c.uSat.value = P.sat;
     c.uOutside.value = P.outside; c.uBoost.value = P.boost; c.uScan.value = P.scan; c.uDown.value = P.down;
+    c.uOperator.value=P.legend||0;
+    c.uSurge.value=P.surge||0;
+    const writePulse=(v,wave)=>{
+      const age=wave?P.matchTime-wave.t:-1;
+      if(age>=0&&age<1.7)v.set(wave.x,wave.y,wave.z,age);
+      else v.w=-1;
+    };
+    writePulse(c.uTactical.value,P.tactical);
+    writePulse(c.uUltimate.value,P.ultimate);
     this.pass(this.mComp, this.ldr);
 
     // 5. FXAA + sharpen + grain
