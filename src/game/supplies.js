@@ -3,6 +3,8 @@ import {G,toast} from './state.js';
 import {addBoxC,removeBox,freeAt,ground,topAt,query,lineOfSight} from '../world/collision.js';
 import {cargoModel,relayModel} from './payload.js';
 import {advanceArmor,makeUnit,alive} from './combat.js';
+import {initPlayer} from './player.js';
+import {returnPilot} from './watch.js';
 import {initBot} from './ai.js';
 import {dropCall} from './comms.js';
 import {down,hit} from '../core/input.js';
@@ -21,7 +23,7 @@ export function resetSupplies(){
 }
 
 function chooseSite(){
-  const p=G.player,r=G.ring;
+  const p=G.watch?.unit||G.my.find(alive)||G.player,r=G.ring;
   let best=null,high=-Infinity;
   // Bias the first approach toward the player's view and later ones toward safety.
   for(let i=0;i<194;i++){
@@ -114,10 +116,11 @@ function emit(c,dt) {
 }
 export function updateSupplies(dt) {
   const p=G.player;
-  if(p.air||!p.alive||G.mode!=='play')return;
+  if(G.mode!=='play'||p.air&&!G.drop.reentry)return;
   if(G.nextSupply===null)G.nextSupply=G.t+15;
   if(G.t>=G.nextSupply&&G.supplies.length<3&&G.ring.r>28)inbound();
   for(const c of G.supplies)emit(c,dt);
+  if(G.watch)recoverPlayer(dt);
   if(G.relay&&G.t>G.relay.until){G.relay.mesh.removeFromParent();G.relay=null}
 }
 
@@ -156,6 +159,9 @@ function recall(u,spot) {
   Object.assign(u,makeUnit({id,name,legend,char,kills,assists,damage,knocks,team:0,
     x:spot.x,z:spot.z,y:spot.y+32,goal:spot,dropAfter:true,air:true,
     reviver:null,deathT:null,flinch:0}));
+  if(u===G.player){
+    initPlayer(u);returnPilot(u,spot);return;
+  }
   initBot(u);char.dead=false;char.deadT=-1;char.setVisible(true);
   char.root.position.set(u.x,u.y,u.z);
 }
@@ -182,7 +188,11 @@ export function deployRelay(p,dt,canAct){
   const k=Math.min(1,(G.t-d.start)/2.5);
   p.reload=-1;p.adsOn=false;p.inspect=-1;p.autoReloadAt=0;
   p.interact={kind:'relay',text:'[H] 引导队友返场  '+(2.5*(1-k)).toFixed(1)+'s',progress:k};
-  if(k>=1){
+  if(k>=1)activateRelay(p,d,lost);
+  return true;
+}
+
+function activateRelay(p,d,lost){
     const mesh=relayModel(G.E.M),{x,y,z}=d.pos;
     mesh.position.set(x,y,z);G.E.scene.add(mesh);
     G.relay={mesh,until:G.t+5};
@@ -190,6 +200,96 @@ export function deployRelay(p,dt,canAct){
     for(const [i,u] of lost.entries())recall(u,i?spawnSpace(p,-1)||d.pos:d.pos);
     G.A?.signalRelay();G.FX.light(v.set(x,y+1.72,z),0x4affbd,19,1.14,9);
     toast('返场信标已启动   ·   '+lost.map(u=>u.name).join('、')+' 正在空降',2.48,'ult');
+}
+
+// An available teammate must physically reach an unopened pod. Only this
+// carrier can spend the beacon. No pod, no free return on a timer.
+function recoverPlayer(dt) {
+  const w=G.watch,team=G.my.filter(u=>u.alive&&!u.down&&!u.air);
+  if(!team.length)return;
+  const t=G.t,R=G.ring,inside=c=>range(c,R)<R.r-1;
+  let runner=w.runner,pod=w.pod;
+  if(!team.includes(runner)||!runner.beacons&&(!pod||pod.open||!inside(pod))){
+    let best=Infinity;
+    pod=null;runner=team.find(a=>a.beacons);
+    if(!runner){
+      for(const a of team)for(const c of G.supplies){
+        if(c.open||!inside(c))continue;
+        const score=range(a,c);
+        if(score<best){best=score;pod=c;runner=a}
+      }
+    }
+    w.runner=runner;w.pod=pod;w.stage=0;
+    for(const a of G.my)if(a.ai){a.ai.transmit=null;a.ai.mission=null;a.ai.brain=0;a.ai.route=null;}
   }
-  return true;
+  if(!runner){
+    const more=G.supplies.length<3&&R.r>28;
+    if(more)G.nextSupply=Math.min(G.nextSupply,t+2);
+    w.status=more?'等待轨道空投':'无可用空投 · 观战至小队结算';
+    // With no remaining beacon, play the ring together.
+    for(const u of team)u.ai.mission={x:R.tx+2*(u.id%2?1:-1),z:R.tz,kind:'guard'};
+    return;
+  }
+  const ai=runner.ai;
+  for(const m of team)if(m!==runner){
+    const d=range(m,runner);
+    m.ai.mission={x:runner.x+(m.id%2?4:-4),z:runner.z-2,kind:d>9?'relay':'guard'};
+  }
+  if(runner.beacons){
+    ai.mission={x:runner.x,z:runner.z,kind:'relay'};
+    if(ai.reviving||!runner.ground||t-runner.lastHit<1.26||G.relay||!inside(runner)){
+      if(!inside(runner))ai.mission={x:R.tx,z:R.tz,kind:'relay'};
+      w.status=runner.name+(ai.reviving?' 正在救援队友':' 正在寻找安全落点');
+      ai.transmit=null;w.stage=0;return;
+    }
+    if(!ai.transmit){
+      const pos=spawnSpace(runner,1);
+      if(!pos){
+        ai.mission={x:R.tx,z:R.tz,kind:'relay'};
+        w.status='正在寻找开阔落点';return;
+      }
+      ai.transmit={start:t,pos,x:runner.x,z:runner.z};
+      ai.slideT=ai.healT=0;
+      runner.vx=runner.vz=0;
+      G.A?.aidKit();
+    }
+    const a=ai.transmit;
+    if(runner.lastHit>=a.start||range(runner,a)>1.45){
+      ai.transmit=null;w.stage=0;return;
+    }
+    w.stage=Math.min(1,(t-a.start)/2.5);
+    w.status=runner.name+' 正在部署召回器  '+(2.5*(1-w.stage)).toFixed(1)+'s';
+    if(w.stage>=1){
+      activateRelay(runner,a,G.my.filter(u=>u.eliminated));
+      for(const m of team){m.ai.mission=m.ai.transmit=m.ai.route=null;m.ai.brain=0;}
+    }
+    return;
+  }
+  const dist=range(pod,runner);
+  const x=runner.x-pod.x,z=runner.z-pod.z;
+  const r=1.14/Math.max(.1,Math.abs(x),Math.abs(z));
+  const canReach=dist<3.42&&Math.abs(pod.y-runner.y)<2.61&&
+    (runner.y>pod.y+2.2||lineOfSight(runner.x,runner.y+1.22,runner.z,pod.x+x*r,pod.y+1.14,pod.z+z*r));
+  // The center of a landed pod is solid. Choose a walkable approach
+  // just outside a door, even when the shortest bearing is blocked.
+  if(!ai.mission||ai.mission.pod!==pod||t>=ai.mission.until){
+    let min=Infinity;
+    for(let i=0;i<12;i++){
+      const a=i*Math.PI/6;
+      const spot={x:pod.x+Math.sin(a)*2.36,z:pod.z+Math.cos(a)*2.36};
+      const d=range(runner,spot);
+      if(d<min&&freeAt(spot.x,spot.z,.47)&&Math.abs(ground(spot.x,spot.z)-pod.y)<1.42){
+        min=d;ai.mission={...spot,pod,until:t+1.15,kind:'relay'};
+      }
+    }
+    if(!isFinite(min))ai.mission={...pod,pod,kind:'relay',until:t+1};
+    ai.brain=0;
+  }
+  w.status=runner.name+(pod.landed?' 正在夺取召回器':' 正在赶往空投')+'  '+Math.round(dist)+'m';
+  if(!canReach||!pod.landed||ai.reviving||!runner.ground)return;
+  pod.open=true;pod.openAt=t;
+  advanceArmor(runner,0,true);runner.beacons=1;
+  runner.ordnance=true;ai.mag=42;ai.brain=0;ai.route=null;
+  G.A?.openPod(pod);
+  w.status=runner.name+' 已取得便携式召回器';
 }

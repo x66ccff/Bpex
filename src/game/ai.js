@@ -1,9 +1,10 @@
+import {finishTarget,beginPair} from './interaction.js';
 // Bot AI: navigation grid + A*, target selection, movement, combat, revives, squad behaviour.
 import * as THREE from 'three';
 import { opponentRate,drawSkill } from './opposition.js';
 import { G, radio } from './state.js';
 import {contact,rescueCall,reloading} from './comms.js';
-import { DIFF, LEGENDS, WEAPONS, TIERS, tierOf } from './defs.js';
+import { DIFF, LEGENDS, WEAPONS, TIERS, RING_DPS, tierOf } from './defs.js';
 import { boxes, ground, footSurface, moveUnit, lineOfSight, freeAt, STEP, raycast, hitInfo } from '../world/collision.js';
 import { damage, alive, enemies, revive, unitColor,botGrenade } from './combat.js';
 import { clamp, angDiff } from '../core/math.js';
@@ -114,20 +115,60 @@ export function initBot(u) {
 function ringOf() { return G.ring; }
 function inRing(x, z, m = 0) { const r = ringOf(); return Math.hypot(x - r.x, z - r.z) < r.r - m; }
 
+// Evaluate before committing. A bot cannot see a threat through a wall.
+// An exposed lane is acceptable with covering fire or a short bleed timer.
+function aidWindow(u,d,squad,range) {
+  const ai=u.ai,t=G.t,run=Math.max(0,range-1.25)/6.3;
+  const remaining=d.downUntil-t-run;
+  if(remaining<0)return false;
+  if(!inRing(d.x,d.z)&&u.hp<=RING_DPS[Math.min(5,G.ring.index)]*(3.15+run))return false;
+  for(const g of G.grenades)if(g.end&&(g.owner===u||g.owner.team!==u.team)&&
+      Math.hypot(g.end.x-d.x,g.end.z-d.z)<6.5&&lineOfSight(g.end.x,g.end.y+.28,g.end.z,d.x,d.y+.8,d.z)){
+    ai.waitAid=t+.51;return false;
+  }
+  if(ai.waitAid>t&&remaining>1.35)return false;
+  const cover=squad.some(m=>m!==u&&alive(m)&&!m.air&&!m.action&&Math.hypot(m.x-d.x,m.z-d.z)<18);
+  let risk=0;
+  for(const e of G.units){
+    if(!alive(e)||e.team===u.team||e.air||e.action)continue;
+    const dist=Math.hypot(e.x-d.x,e.z-d.z);
+    if(dist>42||!lineOfSight(u.x,u.y+1.42,u.z,e.x,e.y+1.3,e.z))continue;
+    if(!lineOfSight(d.x,d.y+.79,d.z,e.x,e.y+1.4,e.z))continue;
+    const recent=t-e.lastShot<1.29;
+    risk+=dist<7?1.88:dist<14?1.11:dist<26?.49:.16;
+    if(recent)risk+=dist<25?.91:.38;
+  }
+  if(risk&&u.hitBy&&t-u.lastHit<1.39)risk+=.83;
+  const tolerance=1.01+(cover?.48:0)+(ai.reviving===d?.28:0)+
+    Math.min(1.21,Math.max(0,7-remaining)*.24)+clamp((u.hp+u.shield-110)/161,-.54,.43);
+  if(risk<=tolerance)return true;
+  ai.waitAid=t+.72;
+  return false;
+}
+
 function pickGoal(u) {
   const P = G.player, ai = u.ai, ring = ringOf();
   ai.hold = false;
   // Commit one rescuer. A second teammate covers the approach from an offset.
   const squad=G.squads[u.team];
-  const downed=squad.find(m=>m.alive&&m.down);
+  const downed=ai.reviving?.alive&&ai.reviving.down&&!ai.reviving.action?ai.reviving:
+    squad.find(m=>m.alive&&m.down&&!m.action)||squad.find(m=>m.alive&&m.down);
   ai.guarding=null;
+  if(downed?.action?.finish){
+    const rival=downed.action.a;
+    ai.guarding=downed;ai.reviving=null;
+    return {x:rival.x,z:rival.z,kind:'guard'};
+  }
   if(downed){
-    const helpers=squad.filter(m=>m.alive&&!m.down&&!m.isPlayer&&!m.air);
+    const helpers=squad.filter(m=>m.alive&&!m.down&&!m.isPlayer&&!m.air&&!m.action);
     const dist=m=>Math.hypot(m.x-downed.x,m.z-downed.z,m.y-downed.y);
     const locked=downed.reviver;
     const rescuer=alive(locked)&&dist(locked)<3.55&&downed.recover>0?locked:
-      helpers.sort((a,b)=>dist(a)-dist(b))[0];
-    if(rescuer===u) {
+      helpers.find(m=>m.ai.reviving===downed)||helpers.sort((a,b)=>dist(a)-dist(b))[0];
+    if(rescuer===u&&(!u.team||aidWindow(u,downed,squad,dist(u)))) {
+      if(ai.reviving!==downed){
+        ai.route=ai.cover=ai.flank=ai.throwing=null;ai.healT=ai.slideT=0;
+      }
       if(ai.reviving!==downed&&u.team===0)rescueCall(u,downed);
       ai.reviving=downed;
       const danger=downed.hitBy?.team!==u.team&&alive(downed.hitBy)?downed.hitBy:downed.knockedBy;
@@ -140,7 +181,7 @@ function pickGoal(u) {
       }
       return {x,z,kind:'revive'};
     }
-    if(u.team===0)ai.guarding=downed;
+    if(!u.team||rescuer!==u||inRing(downed.x,downed.z,1))ai.guarding=downed;
   }
   ai.reviving=null;
   if(ai.guarding) {
@@ -155,6 +196,10 @@ function pickGoal(u) {
     return {x:d.x,z:d.z,kind:'guard'};
   }
   let goal = null;
+  if(!u.team&&!P.alive&&u.ai.mission){
+    ai.hold=true;
+    return ai.mission;
+  }
   if (u.team === 0) {
     const side = G.my.indexOf(u) === 1 ? 1 : -1;
     const ping = G.ping && G.ping.until > G.t ? G.ping : null;
@@ -237,11 +282,12 @@ function brain(u) {
   let best = null, bs = u.team === 0 ? 62 : 51;
   const ping = G.ping && G.ping.until > G.t ? G.ping : null;
   for (const e of G.units) {
-    if (!e.alive || e.air || !enemies(e, u)) continue;
+    if (!e.alive || e.air || !enemies(e, u)||e.down&&e.action) continue;
     const dx = e.x - u.x, dz = e.z - u.z, d2 = dx * dx + dz * dz;
     if (d2 > 4356) continue;
     let s = Math.sqrt(d2);
     if (e.down) s = s * 1.8 + 12; // finish knocked enemies only when nothing better
+    if(e.action?.finish&&e.action.b.team===u.team)s*=.079;
     if (e === ai.target) s *= 0.81;
     if(!u.team&&G.focus?.enemy===e&&G.t-G.focus.seen<.67&&(!ping||ping.kind!==1)&&!e.down)s*=.235;
     if (u.team === 0 && ping && ping.kind === 1 && (ping.target === e || Math.hypot(e.x - ping.x, e.z - ping.z) < 12)) s *= 0.15;
@@ -251,6 +297,16 @@ function brain(u) {
     if (s >= bs) continue;
     if (!lineOfSight(u.x, u.y + 1.54, u.z, e.x, e.y + (e.down ? 0.5 : 1.27), e.z)) continue;
     bs = s; best = e;
+  }
+  ai.pursue=null;
+  if(ai.prefersFinish&&!ai.reviving&&!ai.throwing&&!ai.guarding&&!ai.healT&&!ai.transmit&&
+    G.t-u.lastHit>.89&&u.hp>36&&inRing(u.x,u.z,.6)&&
+    (!best||best.down||Math.hypot(best.x-u.x,best.z-u.z)>14.5)){
+    const victim=finishTarget(u,10.8);
+    if(victim&&victim.downUntil-G.t>6.14){
+      ai.pursue=victim;best=null;ai.cover=null;ai.flank=null;ai.hold=true;
+      ai.goal={x:victim.x,z:victim.z,kind:'finish'};
+    }
   }
   if (best && best !== ai.target) { if(u.team===0)contact(u,best); u.fireTimer = Math.max(u.fireTimer, (.24+Math.random()*.37)/opponentRate(G,u,best)); ai.lastSeen = G.t; }
   if (best) ai.lastSeen = G.t;
@@ -307,8 +363,8 @@ export function updateBot(u, dt) {
     else u.char?.setVisible(false);
     return;
   }
-  if (u.air) return; // drop system positions airborne bots
-  const distP = Math.hypot(u.x - P.x, u.z - P.z);
+  if (u.air||u.action) return; // drop or paired interaction positions these units
+  const eye=G.watch?.unit||P,distP=Math.hypot(u.x-eye.x,u.z-eye.z);
   const far = distP > 80;
   if(!u.ground&&G.t-u.blastAt<.81){
     u.vy-=23*dt;
@@ -345,18 +401,23 @@ export function updateBot(u, dt) {
   }
   ai.brain -= dt;
   if (ai.brain <= 0) { ai.brain = far ? 0.51 + Math.random() * 0.3 : 0.16 + Math.random() * 0.13; brain(u); }
-  const tgt = ai.target && ai.target.alive && !ai.target.air ? ai.target : null;
+  if(ai.pursue){
+    const e=ai.pursue;
+    if(!e.alive||!e.down||e.action||G.t-u.lastHit<.89){ai.pursue=null;ai.brain=0}
+    else if(Math.hypot(e.x-u.x,e.z-u.z)<1.59&&beginPair(u,e,true))return;
+  }
+  const tgt = ai.target && !(ai.target.down&&ai.target.action) && ai.target.alive && !ai.target.air ? ai.target : null;
   let goal = ai.goal || { x: u.x, z: u.z };
   const takingCover = !ai.reviving && ai.cover && G.t < ai.coverUntil && inRing(ai.cover.x,ai.cover.z);
-  const angling=!takingCover&&ai.flank&&ai.flank.until>G.t&&ai.flank.target===tgt&&alive(tgt);
+  const angling=!ai.reviving&&!takingCover&&ai.flank&&ai.flank.until>G.t&&ai.flank.target===tgt&&alive(tgt);
   if(takingCover)goal=ai.cover;
   else if(angling)goal=ai.flank;
   const gd = Math.hypot(goal.x - u.x, goal.z - u.z);
   const outside = !inRing(u.x, u.z);
-  const mustMove = outside || angling || (goal.kind==='supply'&&gd>18) || (takingCover && gd > 1.5) || ai.reviving || (u.team === 0 && gd > (G.ping && G.ping.until > G.t ? 4 : 9)) || (u.team !== 0 && G.squads[u.team][0] !== u && gd > 20);
+  const mustMove=!!ai.pursue||outside||angling||goal.kind==='relay'|| (goal.kind==='supply'&&gd>18) || (takingCover && gd > 1.5) || ai.reviving || (u.team === 0 && gd > (G.ping && G.ping.until > G.t ? 4 : 9)) || (u.team !== 0 && G.squads[u.team][0] !== u && gd > 20);
   let dx = 0, dz = 0;
-  const helping=ai.reviving?.alive&&ai.reviving.down&&Math.hypot(u.x-ai.reviving.x,u.z-ai.reviving.z)<(ai.reviving.reviver===u?1.9:1.32)&&Math.abs(u.y-ai.reviving.y)<2&&lineOfSight(u.x,u.y+1,u.z,ai.reviving.x,ai.reviving.y+.52,ai.reviving.z);
-  const stopDist = angling ? .92 : takingCover ? 1.25 : ai.reviving ? .14 : ai.hold ? 1.25 : 2.15;
+  const helping=ai.reviving?.alive&&!ai.reviving.action&&ai.reviving.down&&Math.hypot(u.x-ai.reviving.x,u.z-ai.reviving.z)<(ai.reviving.reviver===u?1.9:1.32)&&Math.abs(u.y-ai.reviving.y)<.86&&lineOfSight(u.x,u.y+1,u.z,ai.reviving.x,ai.reviving.y+.52,ai.reviving.z);
+  const stopDist=ai.pursue?.8:goal.kind==='relay'?.42:angling ? .92 : takingCover ? 1.25 : ai.reviving ? .14 : ai.hold ? 1.25 : 2.15;
   if ((!tgt || mustMove || ai.hold) && gd > stopDist) {
     // follow route
     if (!ai.route || G.t > ai.routeT || !ai.routeGoal || Math.hypot(ai.routeGoal.x - goal.x, ai.routeGoal.z - goal.z) > 4) {
@@ -368,7 +429,7 @@ export function updateBot(u, dt) {
     while (wp && Math.hypot(wp.x - u.x, wp.z - u.z) < 1.03) { ai.route.pop(); wp = ai.route.at(-1); }
     wp = wp || goal;
     dx = wp.x - u.x; dz = wp.z - u.z;
-  } else if (tgt && !ai.hold && !takingCover) {
+  } else if (tgt && !ai.reviving && !ai.hold && !takingCover) {
     const d = Math.hypot(tgt.x - u.x, tgt.z - u.z);
     const radial = d > 19 ? 0.66 : d < 6 ? -0.7 : 0.06;
     dx = (tgt.x - u.x) * radial / Math.max(d, 1) * 5 + (tgt.z - u.z) / Math.max(d, 1) * ai.strafe * 3.9;
@@ -377,7 +438,7 @@ export function updateBot(u, dt) {
   if(helping){
     dx=dz=0;ai.crouchT=.3;ai.slideT=0;ai.healT=0;
   }
-  if (u.team === 0 && !mustMove && !helping && distP < 2.6) { dx += u.x - P.x; dz += u.z - P.z; }
+  if(P.alive&&u.team===0&&!mustMove&&!helping&&distP<2.6) { dx += u.x - P.x; dz += u.z - P.z; }
   botGrenade(u,tgt);
   if(ai.throwing){dx=dz=0;ai.slideT=0;}
   // A squad should spread across the firing line without sprinting through
@@ -416,17 +477,18 @@ export function updateBot(u, dt) {
     // crouch-strafe mixup mid-duel
     if (u.ground && ai.healT <= 0 && Math.random() < 0.42) ai.crouchT = 0.28 + Math.random() * 0.28;
   }
+  if(ai.transmit&&!ai.reviving){dx=dz=0;ai.slideT=0;ai.crouchT=.3;ai.healT=0;}
   const l = Math.hypot(dx, dz);
   const boost = u.team === 0 && G.buffs.speedUntil > G.t ? 1.4 : 1;
   const healing = ai.healT > 0;
   // Trigger slide when sprinting to cover/goal or dodging fire
-  if (u.ground && !healing && ai.slideCd <= 0 && l > 1.5 && ((mustMove && u.speed > 5.8 && Math.random() < dt * 0.9) || (recentlyHit && tgt && Math.random() < dt * 3.5))) {
+  if (!ai.reviving && u.ground && !healing && ai.slideCd <= 0 && l > 1.5 && ((mustMove && u.speed > 5.8 && Math.random() < dt * 0.9) || (recentlyHit && tgt && Math.random() < dt * 3.5))) {
     ai.slideT = 0.68; ai.slideCd = 2.8 + Math.random() * 2.4;
     u.vx = (dx / l) * 12.2; u.vz = (dz / l) * 12.2;
     if (distP < 50) G.FX?.dust(_v.set(u.x, u.y, u.z), 3, [0.66, 0.5, 0.36], 1.6);
   }
   // Evasive jump when cracked or dodging in close duel
-  if (!helping && !ai.throwing && u.ground && !healing && tgt && recentlyHit && ai.dodgeCd <= 0 && ai.slideT <= 0 && Math.random() < dt * 2.8) {
+  if (!ai.reviving && !ai.throwing && u.ground && !healing && tgt && recentlyHit && ai.dodgeCd <= 0 && ai.slideT <= 0 && Math.random() < dt * 2.8) {
     u.vy = 8.4; u.ground = false; ai.dodgeCd = 2.4 + Math.random() * 2.0; ai.strafe *= -1;
   }
   const speed = l < 0.05 || G.t-(u.revivedAt??-2)<.38 ? 0 : ai.reviving && gd<3 ? Math.max(.8,(gd-.71)*2.82) : healing ? 2.6 : u.team === 0 ? (mustMove ? 9.5 : 5.8) * boost : outside ? 7.8 : tgt ? 4.8 : 5.4;
@@ -440,7 +502,7 @@ export function updateBot(u, dt) {
   }
   // teammate jumps (follow onto roofs / unstick)
   if (u.team === 0 && u.ground && ai.padT < G.t) {
-    if (Math.abs(P.y - u.y) > 2 && distP < 7 && !(G.ping && G.ping.until > G.t)) { u.vy = 19; ai.padT = G.t + 3; }
+    if (P.alive&&!P.air&&G.t-(u.arrival??-99)>1.25&&P.y-u.y>2 && distP < 7 && !(G.ping && G.ping.until > G.t)) { u.vy = 19; ai.padT = G.t + 3; }
   }
   u.vy -= 23 * dt;
   const px = u.x, pz = u.z;
@@ -482,10 +544,8 @@ export function updateBot(u, dt) {
   // revive
   if (ai.reviving) {
     const d = ai.reviving;
-    if(helping && d.reviver!==P) {
-      d.recover+=dt;d.reviver=u;d.helpAt=G.t;
-      if(d.recover>=3){revive(d);ai.reviving=null;}
-    } else if(!d.down||!d.alive)ai.reviving=null;
+    if(helping&&!d.reviver&&(!u.team||aidWindow(u,d,G.squads[u.team],0))&&beginPair(u,d,false))return;
+    if(!d.down||!d.alive||d.action)ai.reviving=null;
   }
   // shooting (don't shoot while actively healing unless enemy is right on top)
   let fired = false;
@@ -496,13 +556,13 @@ export function updateBot(u, dt) {
     ai.reload = Math.max(0, prev-dt);
     if (prev > .66 && ai.reload <= .66) G.A?.botReload(u,'in');
     if (prev > .25 && ai.reload <= .25) G.A?.botReload(u,'bolt');
-    if (!ai.reload) ai.mag = WEAPONS[0].cap;
+    if (!ai.reload) ai.mag=u.ordnance?42:WEAPONS[0].cap;
   } else if (!ai.healT && !ai.reviving && (ai.mag<=0 || (safe && !tgt && ai.mag<12 && G.t-u.lastShot>1.4))) {
     ai.reload = 1.7;
     if(u.team===0)reloading(u);
     G.A?.botReload(u,'out');
   }
-  if (tgt && !ai.throwing && ai.mag>0 && !ai.reload && ai.healT <= 0 && u.fireTimer <= 0 && G.t >= 9 && !(ai.reviving && Math.hypot(ai.reviving.x - u.x, ai.reviving.z - u.z) < 3.4)) {
+  if (tgt && !ai.transmit && !ai.throwing && ai.mag>0 && !ai.reload && ai.healT <= 0 && u.fireTimer <= 0 && G.t >= 9 && !(ai.reviving && Math.hypot(ai.reviving.x - u.x, ai.reviving.z - u.z) < 3.4)) {
     const ty = tgt.y + (tgt === P ? P.eye * 0.76 : tgt.down ? 0.4 : 1.2);
     if (lineOfSight(u.x, u.y + 1.42, u.z, tgt.x, ty, tgt.z)) { fired = true; shoot(u, tgt, ty, distP); }
   }
@@ -542,13 +602,13 @@ function shoot(u, tgt, ty, distP) {
   } else if (distP < 250) G.A?.gunshot('ar', { x: u.x, y: u.y + 1.4, z: u.z });
   u.lastShot = G.t;
   if (hitRoll && wd >= len - 0.05) {
-    const dmg = vsPlayer ? DIFF.dmgVsPlayer[diff] : 11;
+    const dmg=vsPlayer?DIFF.dmgVsPlayer[diff]:u.ordnance?15:11;
     if (!vsPlayer && distP < 80) { if (tgt.shield > 0 && !tgt.down) G.FX.shieldHit(end, TIERS[tierOf(tgt.shieldMax)].color, dmg>=tgt.shield); else G.FX.fleshHit(end); }
     damage(tgt,dmg,u,{head});
   }
   ai.mag--;
   if (--ai.burst <= 0) { ai.burst = Math.floor(3 + Math.random() * 4); u.fireTimer = ai.guarding ? .32+Math.random()*.33 : .68+Math.random()*.63; }
-  else u.fireTimer = 0.164;
+  else u.fireTimer=u.ordnance?.122:.164;
   u.firedT = G.t;
 }
 

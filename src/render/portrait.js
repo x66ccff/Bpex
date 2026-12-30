@@ -20,14 +20,14 @@ export class Portrait {
     light(0x94cfff,2.2,3,1,2);
     light(0x68cbff,6.2,3,2,-3);
     this.rim = light(0xff4316,11,-3,1,-2);
-    this.u = { t:{value:0}, ratio:{value:1}, ink:{value:new THREE.Color()} };
+    this.u = { win:{value:0},t:{value:0}, ratio:{value:1}, ink:{value:new THREE.Color()} };
     const wall = new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({
       uniforms:this.u, depthWrite:false, depthTest:false,
       vertexShader:`varying vec2 v;
         void main(){v=uv; gl_Position=vec4(position.xy,.9999,1.);}`,
       fragmentShader:`
       varying vec2 v;
-      uniform float ratio,t;
+      uniform float ratio,t,win;
       uniform vec3 ink;
       float rand(vec2 p){vec3 q=fract(p.xyx*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
       float noise(vec2 p){
@@ -66,6 +66,35 @@ export class Portrait {
           vec2 s=fract(a)-vec2(.12+.75*h,.12+.75*rand(b+7.));
           float l=length(s*vec2(1.,.52));
           c+=vec3(2.,.58,.12)*step(.76,h)*(.6+.4*sin(t*2.+h*180.))*exp(-l*65.);
+        }
+        if(win>.5){
+          float depth=smoothstep(.1,2.55,t);
+          vec2 uv=vec2(p.x*1.42,p.y);
+          float b=abs(fract(uv.x+.5)-.5);
+          float cut=abs(b-d*.11);
+          float stripe=1.-smoothstep(.255,.26,cut+fray*.017);
+          float chevron=abs(abs(uv.x)-.25-p.y*.76);
+          float seams=step(.279,b)*step(b,.295);
+          vec3 cloth=mix(vec3(.46,.059,.006),vec3(.98,.354,.031),pow(1.-b,6.));
+          cloth*=pleat*(.22+grit*.69+.54*depth);
+          cloth+=vec3(.99,.82,.47)*step(chevron,.071)*step(.33,grit)*pleat;
+          vec3 bg=mix(vec3(.009,.027,.044),vec3(.21,.38,.436),f*f);
+          c=mix(bg,cloth,stripe*step(.172,grit));
+          c+=seams*vec3(.78,.38,.024)*smoothstep(-.6,.29,p.y);
+          c+=vec3(.938,.376,.083)*exp(-4.*length(p-vec2(.21,.13)))*f;
+          c+=vec3(.87,.808,.53)*pow(f,1.5)*(1.-smoothstep(-.39,.25,p.y));
+          c+=vec3(1.,.61,.32)*pow(max(0.,sin(p.x*15.+p.y*5.+.84*t)),28.)*.165;
+          for(int j=0;j<3;j++){
+            float n=float(j),spin=t*(2.2+.48*n);
+            vec2 a=p*(9.+n*14.)+vec2(-t+.33*sin(spin*.74+p.y*8.),t*(.953+n*.772));
+            vec2 k=floor(a);float h=rand(k);
+            vec2 s=fract(a)-vec2(.23+.47*h,.23+.43*rand(k+1.));
+            float r=spin+h*77.;
+            s=mat2(cos(r),sin(r),-sin(r),cos(r))*s;
+            float fleck=(1.-smoothstep(.024,.034,abs(s.x)))*(1.-smoothstep(.028,.068,abs(s.y)));
+            c+=step(.65,h)*vec3(3.1,1.89,.55)*fleck*abs(cos(2.*r));
+          }
+          c*=smoothstep(-.53,-.146,p.y+f*.125);
         }
         gl_FragColor=vec4(c,1.);
       }`
@@ -109,7 +138,8 @@ export class Portrait {
     return result;
   }
   select(i) {
-    this.actors.forEach((a,j)=>a.setVisible(i===j));
+    this.u.win.value=0;this.rim.intensity=11;
+    this.actors.forEach((a,j)=>{a.setVisible(i===j);a.root.position.set(0,0,0);a.root.rotation.set(0,Math.PI,0)});
     this.actor=this.actors[i];
     this.u.ink.value.set([0xe83812,0x008ba8,0x0f9e75][i]);
     this.rim.color.copy(this.u.ink.value);

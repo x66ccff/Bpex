@@ -80,6 +80,13 @@ export class HUD {
     if (!P) return;
     const s = this.s;
     const D = G.drop;
+    if(G.pair){this.drawAction(s,G.pair);return}
+    if(G.watch?.unit){
+      this.drawSpectator(s);
+      this.drawMinimap(s);this.drawCompass(s);this.drawTopRight(s);this.drawToasts(s);
+      if(G.ui.map)this.drawBigMap(s);
+      return;
+    }
     if (D && D.phase === 'ship') { this.drawShip(s); this.drawTopRight(s); this.drawMinimap(s); this.drawToasts(s); if (G.ui.map) this.drawBigMap(s); return; }
     if (!D?.phase) this.armorEffects(s,P);
     this.drawWorldMarkers(s);
@@ -451,7 +458,8 @@ export class HUD {
       if(!edge){
         const sx=(anchorX-x)/s,sy=(anchorY-y)/s;
         g.strokeStyle=col;g.lineWidth=1.5;g.beginPath();g.moveTo(0,12);
-        g.lineTo(sx*.44,Math.max(16,sy*.58));g.lineTo(sx*.62,Math.max(16,sy*.58));g.stroke();
+        g.lineTo(sx*.44,Math.max(16,sy*.58));g.lineTo(sx*.79,Math.max(16,sy*.74));g.stroke();
+        g.beginPath();g.arc(sx*.79,Math.max(16,sy*.74),2.25,0,TAU);g.fillStyle=col;g.fill();
       }
       this.slant(-55,-13,110,25,'#0c151eee',5);
       this.slant(-55,-13,6,25,col,5);
@@ -550,7 +558,7 @@ export class HUD {
     }
   }
   drawPrompts(s) {
-    const P = G.player, cx = this.w / 2, y = this.h * 0.64;
+    const P = G.player, cx = this.w / 2, y = this.h * (P.interact?.unit?.alive ? .464:.64);
     if (P.down) {
       const left = Math.max(0, P.downUntil - G.t);
       this.slant(cx - 170 * s, y - 22 * s, 340 * s, 44 * s, PANEL2, 10 * s);
@@ -647,7 +655,7 @@ export class HUD {
           this.rect(x0+(168+j*3.5)*s,ty+11*s-a/2,2*s,a,col);
         }
       }
-      const status = !u.alive ? P.beacons?'可召回':'已淘汰' : u.down ? (u.recover > 0 ? '救援中' : `倒地 ${Math.ceil(u.downUntil - G.t)}s`) : u.air ? '跳伞中' : u.ai?.reviving ? '救援队友' : u.ai?.guarding ? '火力掩护' : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '打电中' : '打药中') : u.ai?.target ? '交战中' : G.ping && G.ping.until > G.t ? PING_KINDS[G.ping.kind] : '跟随';
+      const status = !u.alive ? P.beacons?'可召回':'已淘汰' : u.action?.finish?'遭到处决':u.down ? (u.recover > 0 ? '救援中' : `倒地 ${Math.ceil(u.downUntil - G.t)}s`) : u.air ? '跳伞中' : u.ai?.reviving ? '救援队友' : u.ai?.guarding ? '火力掩护' : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '打电中' : '打药中') : u.ai?.target ? '交战中' : G.ping && G.ping.until > G.t ? PING_KINDS[G.ping.kind] : '跟随';
       this.text(status, x0 + 257 * s, ty + 11 * s, 11 * s, !u.alive ? GREY : u.down ? RED : u.ai?.healT > 0 ? (u.ai.healKind === 1 ? '#38c8ff' : '#5eff8a') : u.ai?.target ? '#ffc04a' : GREY, 'right');
       if (u.alive) {
         const w = 202 * s, bx2 = x0 + 50 * s;
@@ -763,8 +771,78 @@ export class HUD {
     g.strokeStyle=WHITE;g.lineWidth=r*.22;
     g.beginPath();g.moveTo(-r*.52,-r*.24);g.lineTo(0,r*.355);g.lineTo(r*.52,-r*.24);g.stroke();g.restore();
   }
+  drawAction(s,r){
+    const {a,b,time:t,finish:f,span}=r;
+    const col=f?'#ff734e':'#59f5c6',w=this.w,h=this.h,cx=w*.5,g=this.g;
+    const full=clamp(Math.min(t,span-t)*5,0,1);
+    const edge=h*.057*full;
+    this.rect(0,0,w,edge,'#050b10');this.rect(0,h-edge,w,edge,'#050b10');
+    const y=h-86*s;
+    const you=a===G.player;
+    const label=f?(you?['矢量超载','信号截断','脉冲封锁'][a.legend]:'正在被处决'):(you?'紧急救援':'正在被救援');
+    const partner=you?b:a;
+    this.slant(cx-182*s,y-27*s,364*s,49*s,'#07121bde',11*s);
+    this.text(label,cx-158*s,y-9*s,16*s,col,'left',800);
+    this.text(partner.name,cx-49*s,y-9*s,14*s,WHITE);
+    this.text((span-t).toFixed(1)+' s',cx+157*s,y-9*s,16*s,WHITE,'right',750);
+    this.rect(cx-157*s,y+8*s,314*s,3*s,'#8191a4');
+    this.rect(cx-157*s,y+8*s,314*s*t/span,3*s,col);
+    this.text(you?'松开 E 中止':f?'队友可射击对手打断':'救援中  ·  已止血',cx,h-20*s,13*s,WHITE,'center');
+    if(G.player.outside||G.t-a.lastHit<2.4||G.t-b.lastHit<2.4){
+      const risk=(f&&!you)?b:a;
+      this.slant(cx-139*s,edge+8*s,278*s,31*s,'#0a131de0',8*s);
+      const x=cx-8*s,ry=edge+16*s;
+      this.text(G.player.outside?'圈外  ·  持续失血':'交火中  ·  '+Math.ceil(risk.hp)+' HP',cx-123*s,ry+7*s,14*s,'#ffad88','left',750);
+      this.rect(x,ry,131*s,5*s,'#4b5261');
+      this.rect(x,ry,131*s*risk.shield/Math.max(1,risk.shieldMax),5*s,'#94ddff');
+      this.rect(x,ry+8*s,131*s,6*s,'#4b5261');
+      this.rect(x,ry+8*s,131*s*clamp(risk.hp/100,0,1),6*s,risk.hp<40?RED:WHITE);
+    }
+    const R=G.radio;
+    if(R?.action===r&&R.until>G.t){
+      const x=cx-(this.measure(R.text+R.name,16*s)+23*s)/2;
+      this.rect(x-11*s,y-73*s,(cx-x)*2+22*s,32*s,'#030d17bf');
+      this.text(R.name,x,y-57*s,16*s,R.color);
+      this.text(R.text,x+this.measure(R.name,16*s)+22*s,y-57*s,16*s,WHITE);
+    }
+    if(f){
+      const light=1-clamp(Math.abs(t-5.087)*8,0,1);
+      if(light>0){g.globalAlpha=light*.21;this.rect(0,edge,w,h-2*edge,'#ffdbb4');g.globalAlpha=1}
+    }
+    this.drawGrenadeThreat(s);
+  }
+  drawSpectator(s){
+    const w=G.watch,u=w.unit,g=this.g,cx=this.w*.5,y=this.h-101*s;
+    const color=SQUAD_COLORS[G.my.indexOf(u)]||'#6dffd1';
+    const all=G.my.filter(v=>v.alive&&!v.down);
+    this.slant(cx-235*s,y,470*s,83*s,'#07131cef',12*s);
+    this.slant(cx-235*s,y,8*s,83*s,color,12*s);
+    if(this.faces?.[u.legend])g.drawImage(this.faces[u.legend],cx-207*s,y+11*s,61*s,61*s);
+    this.text('观战中',cx-133*s,y+19*s,13*s,GREY);
+    this.text(u.name,cx-79*s,y+19*s,17*s,color,'left',800);
+    if(all.length>1)this.text('[E] 切换队友',cx+208*s,y+19*s,12*s,WHITE,'right');
+    this.rect(cx-133*s,y+34*s,288*s,5*s,'#66717d');
+    this.rect(cx-133*s,y+34*s,288*s*u.shield/u.shieldMax,5*s,TIERS[tierOf(u.shieldMax)].color);
+    this.rect(cx-133*s,y+42*s,288*s,6*s,'#405163');
+    this.rect(cx-133*s,y+42*s,288*s*u.hp/100,6*s,WHITE);
+    this.text(Math.ceil(u.hp+u.shield)+'',cx+207*s,y+40*s,16*s,WHITE,'right',700);
+    this.text(w.status||'等待队友召回',cx-133*s,y+64*s,13*s,'#ffcb68');
+    if(w.stage>0)this.slant(cx-224*s,y+80*s,448*s*w.stage,3*s,'#5ff8c5',2*s);
+    const pod=w.pod;
+    if(pod&&!pod.open){
+      const q=this.project(pod.x,pod.y+3,pod.z);
+      if(!q.behind&&q.x>32*s&&q.x<this.w-32*s&&q.y<this.h-123*s){
+        this.packageGlyph(q.x,Math.max(77*s,q.y),15*s,0);
+        this.text('召回器  '+Math.round(Math.hypot(u.x-pod.x,u.z-pod.z))+'m',q.x,Math.max(77*s,q.y)-26*s,14*s,'#ffc466','center');
+      }
+    }
+    for(const v of G.my)if(v!==u&&v.alive){
+      const q=this.project(v.x,v.y+(v.down?1:2.2),v.z);
+      if(!q.behind)this.text(v.name+(v.down?' · 倒地':''),q.x,q.y,14*s,v.down?RED:SQUAD_COLORS[G.my.indexOf(v)],'center',700);
+    }
+  }
   drawMinimap(s) {
-    const g = this.g, P = G.player, R = G.ring;
+    const g=this.g,P=G.watch?.unit||G.player,R=G.ring;
     const size = 190 * s, x = 30 * s, y = 30 * s, cx = x + size / 2, cy = y + size / 2;
     const ship=G.drop?.phase==='ship';
     const span = ship ? 360 : P.air ? 230 : 110; // meters across
@@ -858,9 +936,9 @@ export class HUD {
   }
   // ---------- compass ----------
   drawCompass(s) {
-    const g = this.g, P = G.player;
+    const g=this.g,P=G.watch?.unit||G.player;
     const cx = this.w / 2, y = 9 * s, W = Math.min(520 * s, this.w * 0.4);
-    const heading = ((-P.yaw * 180 / Math.PI) % 360 + 360) % 360;
+    const heading = ((-(G.watch?.yaw??P.yaw) * 180 / Math.PI) % 360 + 360) % 360;
     const pxPerDeg = W / 120;
     const shade=g.createLinearGradient(cx-W/2,0,cx+W/2,0);
     for(const [i,a] of [[0,0],[.24,.34],[.5,.52],[.76,.34],[1,0]])shade.addColorStop(i,'rgba(7,14,22,'+a+')');

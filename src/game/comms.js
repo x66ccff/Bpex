@@ -51,7 +51,8 @@ export function underFire(u,enemy,broken) {
       ()=>ready(u)&&enemy.alive&&!enemy.down&&G.t-u.lastHit<1.7);
   } else {
     const focus=G.units.filter(v=>v.alive&&!v.down&&v.team!==0&&v.ai?.target===u&&G.t-v.lastShot<2).length;
-    request('fire'+u.id,u,broken?[2,23]:focus>1?[22,1]:[1],broken?5:2,broken?.08:.25,1.17,broken?8:12,()=>!u.down&&u.hp>0);
+    const scramble=focus>1||u.hp<64||meter(u,enemy)<12;
+    request('fire'+u.id,u,broken?[2,23]:scramble?[50]:[1],broken?5:scramble?4:2,broken?.08:.211,1.33,broken?8:11,()=>!u.down&&u.hp>0);
   }
 }
 // Player health at the time the team still had options. Only count quiet
@@ -95,7 +96,7 @@ export function focusCall(u,e,previousHP,broken){
     x:e.x,y:e.y+1.46,z:e.z,seen:t,next:t,pulses:0};
   // A stronger call in the same burst supersedes the pending one. Individual
   // ping pulses do not use or overwrite the player's own tactical mark.
-  request('focus',u,[40+n],5.1+n*.35,.095,1.25,1.27,()=>G.focus===f&&e.alive&&!e.down&&ready(u));
+  if(n!==3||!old||old.n!==2||t-old.at>1.78)request('focus',u,[40+n],5.1+n*.35,.063+Math.random()*.126,1.25,1.27,()=>G.focus===f&&e.alive&&!e.down&&ready(u));
 }
 function updateFocus(t) {
   const f=G.focus;
@@ -115,7 +116,8 @@ function updateFocus(t) {
 export function downCall(u,by) {
   if(u===G.player)coach(u,by);
   if(u.team===0) {
-    request('down'+u.id,u,[3,24],9,.06,1.85,3,()=>u.down);
+    const hard=by&&by.team!==0&&(u.hp<30||meter(u,by)<19||G.t-(u.crackedAt??-9)<2);
+    request('down'+u.id,u,hard?[51,3,24]:[3,24],9,.06,1.85,3,()=>u.down);
     return;
   }
   if(!ready(by))return;
@@ -131,15 +133,20 @@ export function fragCall(g){
   const friend=G.my.find(u=>ready(u)&&u.legend===0)??G.my.find(ready);
   if(friend)request('frag',friend,[34],11,.027,1.04,4,()=>g.ticks>24);
 }
+const aliveThreat=d=>d.knockedBy?.alive&&!d.knockedBy.down&&meter(d,d.knockedBy)<21;
 export function rescueCall(u,victim) {
   if(!ready(u))return;
   if(G.t-(victim.guideAt??-10)<3)return;
   const cover=G.my.some(m=>m!==victim&&m!==u&&ready(m));
-  const cues=cover?(u.legend===1?[6,19,45]:[6,19,44]):[6,19];
+  const close=aliveThreat(victim)&&meter(u,victim)<16&&u.legend!==1;
+  const cues=close&&cover?[55]:cover?(u.legend===1?[6,19,45]:[6,19,44]):[6,19];
   request('aid'+victim.id,u,cues,8,.2,2.5,6,()=>victim.alive&&victim.down&&u.ai?.reviving===victim);
 }
 export function thanks(u) {
-  if(ready(u))request('thanks',u,[7],6,.19,1.44,8,()=>!u.down);
+  if(ready(u)){
+    const relief=u.hardAid&&u.legend!==0&&G.t-G.comms.last>3.27;
+    request('thanks',u,relief?[56,7]:[7],6,.397,1.55,8,()=>!u.down);
+  }
 }
 export function cleared(by,team) {
   if(ready(by)&&team!==0&&!G.squads[team].some(u=>u.alive&&!u.down)){
@@ -182,8 +189,14 @@ function announce(c,t) {
 }
 export function updateComms() {
   const c=G.comms,t=G.t,p=G.player;
-  if(!c||p.air||!p.alive||G.mode!=='play')return;
-  updateFocus(t);windowForMeds(p,t);
+  if(!c||p.air||(!p.alive&&!G.watch)||G.mode!=='play')return;
+  if(G.pair){
+    const r=G.pair;
+    // Carry an active coaching line across the camera cut.
+    if(G.radio?.speaker?.team===0&&G.radio.voiceUntil>t&&t-(p.guideAt??-9)<3)G.radio.action=r;
+    return;
+  }
+  updateFocus(t);if(p.alive)windowForMeds(p,t);
   if(c.queue.length>16)c.queue=c.queue.filter(e=>e.end>t);
   if(G.ring?.closing && Math.hypot(p.x-G.ring.tx,p.z-G.ring.tz)>G.ring.tr+3&&!p.down){
     if(c.ring!==G.ring.index) {
@@ -209,17 +222,46 @@ export function updateComms() {
   const opts=candidates(e.actor,typeof e.keys==='function'?e.keys():e.keys);
   if(!opts.length)return;
   const {u,l}=opts[0];
-  if(u.down&&l.k!==3&&l.k!==24)return;
+  if(u.down&&l.k!==3&&l.k!==24&&l.k!==51)return;
   c.cool[e.tag]=t+e.gap;
   if(e.tag==='danger')c.cool.threat=t+7;
   if(e.tag==='threat')c.cool.danger=t+2.1;
   c.calls[l.key]=t;u.spokeAt=t;c.serial++;
   const side=(u.x-p.x)*Math.cos(p.yaw)-(u.z-p.z)*Math.sin(p.yaw);
-  const rate=u.legend===2?1.04:u.legend===1?1.025:1;
+  const hot=e.tag!=='thanks'&&(e.priority>=8||e.tag==='focus'||t-u.lastHit<1.42||t-p.lastHit<1.17);
+  const rate=(l.k>=50?.982:(u.legend===2?1.028:1.013)*(hot?1.058:1.004))*(.982+.036*Math.random());
   const length=l.seconds/rate;
-  G.A?.speak(l.key,rate,Math.max(-.24,Math.min(.24,side/32)),length);
+  G.A?.speak(l.key,rate,Math.max(-.24,Math.min(.24,side/32)),length,false,hot);
   c.next=t+length+.26;
   c.last=t;
   G.radio={name:u.name,text:l.text,start:t,until:t+Math.max(1.74,length+.84),
     voiceUntil:t+length,speaker:u,color:SQUAD_COLORS[G.my.indexOf(u)]};
+}
+
+export function interruptCall(victim){
+  request('interrupt',null,[37,20],10,.04,1.35,3,()=>victim.action?.finish);
+}
+export function pairCall(action,k){
+  const u=action.a,c=G.comms,t=G.t,d=action.b;
+  if(!action.finish){
+    const pressure=t-u.lastHit<3.2||t-d.lastHit<4.5||t-d.downAt<4.2||d.downUntil-t<7||aliveThreat(d);
+    d.hardAid=!!pressure;
+    const key=pressure?52:33;
+    k=t-(c.calls['com'+u.legend+'_'+key]??-31)<15?(pressure?53:52):key;
+  }
+  if(!action.finish&&action.b===G.player){
+    const advice=c.queue.find(e=>e.tag==='coach'&&e.end>=t&&e.valid());
+    if(advice){
+      k=advice.keys[0];c.cool.coach=t+advice.gap;c.queue.splice(c.queue.indexOf(advice),1);
+    }else if(G.radio?.voiceUntil>t&&G.radio?.speaker?.team===0){
+      G.radio.action=action;return;
+    }
+  }
+  const l=spoken.find(s=>s.id===u.legend&&s.k===k);
+  if(!l)return;
+  const speed=(k>=50?.981:action.finish?k===32?1.055:1.062:1.086)*(.983+.029*Math.random()),duration=l.seconds/speed;
+  G.A?.speak(l.key,speed,u===G.player?-.04:.051,duration,false,!action.finish||k>=50);
+  G.radio={name:u.name,text:l.text,speaker:u,action,start:t,voiceUntil:t+duration,
+    until:t+duration+.52,color:u.team?'#ff836c':SQUAD_COLORS[G.my.indexOf(u)]};
+  c.last=t;c.next=t+duration+.13;c.calls[l.key]=t;u.spokeAt=t;
 }

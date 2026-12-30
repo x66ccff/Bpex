@@ -96,6 +96,9 @@ export class UI {
     </div>
   </div>
 
+  <button id="track" class="track" title="大厅配乐">
+    <i><b></b><b></b><b></b><b></b></i><span id="track-name">点击开启大厅音乐</span>
+  </button>
   <div class="map-tag">SECTOR 07 · 中央中继站<b>RED SAND CANYON</b></div>
   <div class="stats-strip" id="stats-strip"></div>
 </section>
@@ -125,6 +128,7 @@ export class UI {
       <div class="set-row"><span>视场角 (FOV)</span><output id="o-fov"></output><input id="i-fov" type="range" min="70" max="110" step="2"></div>
       <div class="set-row"><span>鼠标灵敏度</span><output id="o-sens"></output><input id="i-sens" type="range" min="0.2" max="2.6" step="0.05"></div>
       <div class="set-row"><span>主音量</span><output id="o-vol"></output><input id="i-vol" type="range" min="0" max="1" step="0.05"></div>
+      <div class="set-row"><span>音乐</span><output id="o-music"></output><input id="i-music" type="range" min="0" max="1" step=".05"></div>
       <p class="note">对手难度在下一局生效，画质、视场角、灵敏度与音量即时生效。</p>
     </div>
     <div id="d-controls" hidden>
@@ -134,11 +138,19 @@ export class UI {
   </div>
 </section>
 
+<section id="victory" hidden>
+  <div class="laurel"><small>BPEX   /   CHAMPIONS</small><b>冠军小队</b></div>
+  <div id="podium"></div>
+  <button id="skip">查看战报　↵</button><div class="time"></div>
+</section>
 <section id="end" hidden>
   <div class="end" id="end-box">
-    <div class="place" id="e-place">#1<small>/20</small></div>
-    <h2 id="e-title">你是捍卫者</h2>
-    <p id="e-sub"></p>
+    <div class="strap"><b>BPEX　/　小队战报</b><span id="e-arena"></span></div>
+    <div class="summary">
+      <div class="place" id="e-place"></div>
+      <div class="verdict"><h2 id="e-title"></h2><p id="e-sub"></p></div>
+      <div class="clock">对局时长<b id="e-time"></b></div>
+    </div>
     <div class="grid" id="e-grid"></div>
     <div class="squad" id="e-squad"></div>
     <div class="btns">
@@ -186,6 +198,7 @@ export class UI {
       settings.difficulty = G.difficulty - 1; settings.levelChosen = true;
       saveSettings(); this.sync(); this.el('restart').click();
     };
+    this.el('skip').onclick=()=>this.cb.onSkip();
     this.el('start').onclick = this.el('restart').onclick = () => { G.A?.init(); G.A?.uiSelect(); this.cb.onStart(); };
     this.el('resume').onclick = () => { G.A?.uiClick(); this.cb.onResume(); };
     this.el('dclose').onclick = () => this.closeDialog();
@@ -194,6 +207,16 @@ export class UI {
     this.el('btn-fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else document.documentElement.requestFullscreen().catch(() => {}); };
     this.el('i-sens').oninput = (e) => { settings.sensitivity = +e.target.value; saveSettings(); this.sync(); };
     this.el('i-fov').oninput = (e) => { settings.fov = +e.target.value; saveSettings(); this.sync(); };
+    this.el('i-music').oninput=e=>{settings.music=+e.target.value;saveSettings();this.sync()};
+    this.el('track').onclick=()=>{
+      const blocked=this.el('track').dataset.active!=='1';
+      if(blocked){
+        settings.sound=true;settings.volume||=.6;
+        if(!(settings.music>0))settings.music=.75;
+        G.A?.init();this.cb.onAudio();
+      }else settings.music=0;
+      saveSettings();this.sync();
+    };
     this.el('i-vol').oninput = (e) => { settings.volume = +e.target.value; settings.sound = settings.volume > 0; saveSettings(); this.cb.onAudio(); this.sync(); };
   }
   sync() {
@@ -213,6 +236,8 @@ export class UI {
     this.root.querySelectorAll('[data-ads]').forEach((b) => b.classList.toggle('on', (b.dataset.ads === '1') === !!settings.adsHold));
     this.el('i-sens').value = settings.sensitivity; this.el('o-sens').textContent = settings.sensitivity.toFixed(2);
     this.el('i-fov').value = settings.fov || 90; this.el('o-fov').textContent = `${settings.fov || 90}°`;
+    this.trackInfo();
+    this.el('i-music').value=settings.music;this.el('o-music').textContent=Math.round(100*settings.music)+'%';
     this.el('i-vol').value = settings.sound ? settings.volume : 0; this.el('o-vol').textContent = `${Math.round((settings.sound ? settings.volume : 0) * 100)}%`;
     this.el('ico-audio').innerHTML = settings.sound && settings.volume > 0 ? '<path d="M3 9h4l5-5v16l-5-5H3zM16 8q4 4 0 8M19 4q7 8 0 16"/>' : '<path d="M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6"/>';
     this.el('pc-sub').textContent = `BEST ${settings.best || 0} KILLS · ${settings.wins || 0} WINS`;
@@ -225,10 +250,17 @@ export class UI {
     this.el('lbar').style.width = `${Math.round(p * 100)}%`;
     if (msg) this.el('ltip').textContent = msg;
   }
+  trackInfo(){
+    const on=G.A?.ctx?.state==='running'&&settings.sound&&settings.volume>0&&settings.music>0;
+    this.el('track').dataset.active=on?'1':'0';
+    this.el('track-name').textContent=on?'赤砂暮色   /   大厅音乐':'点击开启大厅音乐';
+    this.el('track').title=on?'关闭音乐':'开启大厅音乐';
+  }
   setMode(mode) {
     this.el('loading').hidden = mode !== 'boot' && mode !== 'loading';
     this.el('menu').hidden = mode !== 'menu';
     this.el('pause').hidden = mode !== 'paused';
+    this.el('victory').hidden=mode!=='victory';
     this.el('end').hidden = mode !== 'end';
     this.el('touch').hidden = !input.touch || mode !== 'play';
     if (mode !== 'paused' && mode !== 'menu') this.closeDialog();
@@ -244,20 +276,38 @@ export class UI {
   }
   closeDialog() { this.el('dialog').hidden = true; }
   isDialogOpen() { return !this.el('dialog').hidden; }
-  showEnd({ win, rank, killer, kills, knocks, damage, time, squad }) {
+  showEnd({win,rank,killer,kills,knocks,damage,time,squad,squadKiller}) {
     const lower = this.el('easier');
     lower.hidden = win || G.difficulty <= 0;
     if (!lower.hidden) lower.textContent = '降低至' + DIFF.names[G.difficulty - 1] + '再试？';
     this.el('restart').textContent = '再战 · ' + DIFF.names[G.difficulty];
     const b = this.el('end-box'); b.classList.toggle('win', win);
     this.el('e-place').innerHTML = `#${rank}<small>/20</small>`;
-    this.el('e-title').textContent = win ? '你是捍卫者' : `小队止步第 ${rank} 名`;
-    this.el('e-sub').textContent = win ? '你们是赤砂峡谷最后的幸存小队。' : killer ? `你被「${killer}」淘汰。` : '你倒在了信号圈之外。';
-    this.el('e-grid').innerHTML = [
-      ['淘汰', kills], ['击倒', knocks], ['伤害', Math.round(damage)], ['存活时间', fmt(time)], ['历史最高', settings.best],
-    ].map(([k, v]) => `<div><b>${v}</b><small>${k}</small></div>`).join('');
-    this.el('e-squad').innerHTML = squad.map((u, i) => `
-      <div style="--c:${SQUAD_COLORS[i]}"><b>${u.name}</b><small>淘汰 ${u.kills} · 伤害 ${Math.round(u.damage || 0)}</small></div>`).join('');
+    this.el('e-title').textContent=win?'冠军小队':rank<=3?'决赛圈惜败':'小队已淘汰';
+    const reason=squadKiller&&squadKiller!==killer?'对手 '+squadKiller+' 淘汰了最后一名队员':killer?'淘汰者　'+killer:'小队未能逃出信号圈';
+    this.el('e-sub').textContent=win?'赤砂峡谷最后一支小队，三人并肩夺冠。':reason;
+    this.el('e-time').textContent=fmt(time);
+    this.el('e-arena').textContent='赤砂峡谷　/　三人小队　/　'+DIFF.names[G.difficulty];
+    const sum=k=>squad.reduce((n,u)=>n+(u[k]||0),0);
+    this.el('e-grid').innerHTML=[
+      ['个人淘汰',kills],['个人伤害',Math.round(damage)],['小队淘汰',sum('kills')],['小队伤害',Math.round(sum('damage'))],['个人最高淘汰',settings.best]
+    ].map(([k,v])=>'<div><small>'+k+'</small><b>'+v+'</b></div>').join('');
+    this.el('podium').innerHTML=squad.map((u,i)=>
+      '<div style="--c:'+SQUAD_COLORS[i]+'"><b>'+u.name+'</b><span>'+u.kills+' 淘汰　/　'+Math.round(u.damage)+' 伤害</span></div>').join('');
+    const fields=['kills','knocks','damage','revives','finishes'];
+    const record=fields.map(k=>Math.max(0,...squad.map(u=>Math.round(u[k]||0))));
+    const headers=['队员','淘汰','击倒','伤害','救援','处决'];
+    const el=this.el('e-squad');
+    el.innerHTML='<div class="keysRow">'+headers.map(x=>'<span>'+x+'</span>').join('')+'</div>'+
+      squad.map((u,i)=>{
+        const face=G.HUD.faces[u.legend].toDataURL('image/jpeg',.93);
+        const who='<div class="name"><img alt="" src="'+face+'"><b>'+u.name+'<small>'+(i?'队友':'你')+'</small></b></div>';
+        const values=fields.map((k,j)=>{
+          const val=Math.round(u[k]||0);
+          return '<span class="'+(val&&val===record[j]?'top':'')+'">'+val+'</span>';
+        }).join('');
+        return '<div style="--c:'+SQUAD_COLORS[i]+';animation-delay:'+(.07+i*.061)+'s">'+who+values+'</div>';
+      }).join('');
   }
   buildTouch() {
     if (!input.touch) return;

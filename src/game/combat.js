@@ -1,3 +1,4 @@
+import {cancelPair} from './interaction.js';
 // Units, damage model, knockdowns/revives/eliminations, hitscan and grenades.
 import * as THREE from 'three';
 import {underFire,downCall,cleared,thanks,fragCall,updateCrown,focusCall} from './comms.js';
@@ -51,6 +52,9 @@ export function advanceArmor(u, points, drop = false) {
 export function damage(t, amount, attacker, o = {}) {
   if (!t.alive || t.air || G.mode !== 'play') return 0;
   if (attacker && !enemies(attacker, t) && !o.self) return 0;
+  // Storm ticks have no attacker. Damage still applies during both actions.
+  // Only combat cancels a finish. Knock and elimination own hard stops.
+  if(attacker&&t.action?.finish)cancelPair(t);
   amount = Math.max(1, Math.round(amount));
   const dealt=Math.min(amount,Math.max(0,t.hp)+(t.down?0:t.shield));
   recordExchange(G,t,dealt,attacker);
@@ -111,7 +115,7 @@ export function damage(t, amount, attacker, o = {}) {
   // ---- lethal ----
   if (!t.down) {
     // knock if any squadmate is still up
-    const mates = G.squads[t.team].filter((u) => u !== t && u.alive && !u.down && !u.air);
+    const mates = G.squads[t.team].filter((u) => u !== t && u.alive && !u.down);
     if (mates.length && !t.noRevive) return knock(t, attacker), amount;
   }
   eliminate(t, attacker || t.knockedBy);
@@ -119,6 +123,7 @@ export function damage(t, amount, attacker, o = {}) {
 }
 
 export function knock(t, attacker) {
+  if(t.action)cancelPair(t);
   t.downAt=G.t;
   t.hitSide=(attacker?(t.x-attacker.x)*Math.cos(t.yaw)-(t.z-attacker.z)*Math.sin(t.yaw):Math.random()-.5)<0?-1:1;
   if(t.ai){
@@ -139,11 +144,14 @@ export function knock(t, attacker) {
   downCall(t,attacker);
   if (attacker === P && t !== P) { G.hit.kill = true; G.hit.t = G.t; G.A?.knock(); toast(`击倒  ${t.name}`, 1.6, 'knock'); }
   // whole squad down -> eliminate all
-  if (!squadAlive(t.team)) for (const u of G.squads[t.team]) if (u.alive) eliminate(u, u.knockedBy || attacker);
+  if(!squadAlive(t.team))eliminate(t,attacker);
 }
 
-export function eliminate(t, killer) {
+function retire(t,killer) {
   if (!t.alive) return;
+  if(t.action)cancelPair(t);
+  t.reviver=null;t.recover=0;t.hp=t.shield=0;
+  if(t.ai)t.ai.reviving=null;
   t.alive = false; t.down = false; t.eliminated = true; t.deathT = G.t;
   if(killer&&killer!==t&&killer.team!==t.team){
     killer.kills++;
@@ -156,25 +164,49 @@ export function eliminate(t, killer) {
     G.hit = { t: G.t, color: '#ff4030', kill: true, head: false };
     const gain = Math.min(30, Math.max(0, P.shieldMax-P.shield));
     P.shield += gain;
-    G.A?.kill();
+    G.A?.kill(!squadAlive(t.team));
     toast(`淘汰  ${t.name}` + (gain >= 1 ? `    护盾 +${Math.floor(gain)}` : ''), 2.4, 'kill');
   }
   if (t.char) t.char.dead = true;
   G.spawnDeathBox?.(t);
-  if (t === P || !G.my.some((u) => u.alive && !u.down)) { G.endMatch?.(false, killer); return; }
-  cleared(killer,t.team);
-  if (squadsLeft() === 1 && P.alive) G.endMatch?.(true);
+}
+
+export function eliminate(t,killer) {
+  if(!t.alive)return;
+  const team=t.team;
+  retire(t,killer);
+  // Finish the entire squad before the result reads placings. The last
+  // member can be killed without passing through knock().
+  if(!squadAlive(team)){
+    for(const m of G.squads[team])if(m.alive)retire(m,m.knockedBy||killer);
+  }
+  if(!squadAlive(0)){G.endMatch?.(false,killer);return}
+  if(t===G.player){
+    G.personalKiller=killer&&killer!==t?killer.name:"信号圈";
+    G.watch={unit:null,at:G.t,yaw:0,pitch:-.195,angle:0};
+    G.ping=G.banner=G.radio=G.toast=G.focus=null;
+    G.ui.inv=G.ui.map=false;G.ui.wheel=G.ui.healWheel=null;
+    G.A?.endSpeech();G.comms.queue=[];G.comms.next=G.t;
+    G.A?.aim(false);G.A?.slide(false);
+    for(const u of G.my)if(u.ai){u.ai.brain=0;u.ai.route=null}
+  }
+  cleared(killer,team);
+  if(squadsLeft()===1)G.endMatch?.(true);
 }
 
 export function updateRescues() {
   for(const u of G.units) {
     if(!u.alive||!u.down)continue;
-    if(u.reviver && (G.t-u.helpAt>.16||!alive(u.reviver))){u.reviver=null;u.recover=0}
-    if(G.t>u.downUntil)eliminate(u,u.knockedBy);
+    if(!squadAlive(u.team)){eliminate(u,u.knockedBy);continue}
+    if(u.reviver && (!u.action||!alive(u.reviver))){u.reviver=null;u.recover=0}
+    // Stabilisation pauses only the bleed timer. Direct hits can still kill.
+    if(u.reviver)u.downUntil+=G.dt;
+    else if(G.t>u.downUntil)eliminate(u,u.knockedBy);
   }
 }
 
 export function revive(t) {
+  if(t.action)cancelPair(t,'release');
   if(t.ai){t.height=1.8;t.ai.brain=0;t.ai.goal=null;t.ai.route=null;}
   t.reviver=null;t.revivedAt=G.t;t.down = false; t.hp = 52; t.shield = 15; t.recover = 0; t.knockedBy = null;
   if (t === G.player) { G.A?.revive(); toast('你已被扶起', 2); }
@@ -369,12 +401,16 @@ function explode(g) {
     if(u!==g.owner&&!enemies(u,g.owner))continue;
     const weight=(1-d/8)**.79,dx=u.x-g.x,dz=u.z-g.z;
     if(weight>.066){
+      // A medic braces the patient. Keep concussion and health damage, but
+      // don't split the pair with an impulse and lose an active rescue.
+      if(!u.action||u.action.finish){
       const mag=Math.max(.36,Math.hypot(dx,dz));
       u.vx=u.vx*.47+dx/mag*14.8*weight;
       u.vz=u.vz*.47+dz/mag*14.8*weight;
       u.vy=Math.max(u.vy,2.42+9.86*weight);
       u.ground=false;u.blastAt=G.t;u.impulse=weight;
       if(u.ai){u.ai.slideT=0;u.ai.throwing=null;u.ai.route=null;}
+      }
       if(u===P){u.climb=null;u.slide=u.boost=0;u.adsOn=false;u.fovK+=3.6*weight;
         if(d<5.1){
           const deep=Math.min(1,(5.1-d)/3.8);

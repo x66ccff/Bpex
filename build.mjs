@@ -12,26 +12,56 @@ const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? proces
 const entry = arg('--entry', 'src/main.js');
 const out = arg('--out', 'index.html');
 
-// basE91 inside a single-quoted raw script. Excluding the quote, backslash
-// and '<' prevents escapes and HTML parser end tags, even across byte pairs.
-const alphabet=Array.from({length:94},(_,i)=>String.fromCharCode(33+i))
-  .filter(ch=>![39,60,92].includes(ch.charCodeAt(0))).join('');
-function pack(bytes) {
-  let acc=0,bits=0,out='';
-  for(const byte of bytes){
-    acc|=byte<<bits; bits+=8;
-    if(bits>13){
-      let value=acc&8191, width=13;
-      if(value<=88){value=acc&16383;width=14}
-      acc>>>=width;bits-=width;
-      out+=alphabet[value%91]+alphabet[Math.floor(value/91)];
+// UTF-8 raw text. Rank the 4-byte strings of printable 1/2/3-byte
+// characters. Spare ranks carry another bit. Avoid HTML '<', controls,
+// newlines, surrogate code points and bidirectional formatting marks.
+const ranges=[[1,32,60],[1,61,127],[2,0xb0,0x590],[3,0x900,0x2000],[3,0x2100,0xd800]];
+const ways=[1];
+for(let n=1;n<=4;n++)ways[n]=ranges.reduce((sum,[k,a,b])=>k<=n?sum+(b-a)*ways[n-k]:sum,0);
+const cutoff=ways[4]-2**26;
+function pack(bytes){
+  let bits=0,acc=0,out='';
+  function write(){
+    const width=26+Number(acc%2**26<cutoff);
+    let rank=acc%2**width;
+    acc=Math.floor(acc/2**width);bits-=width;
+    for(let n=4;n;){
+      for(const [k,a,b] of ranges){
+        if(k>n)break;
+        const step=ways[n-k],size=(b-a)*step;
+        if(rank>=size){rank-=size;continue}
+        out+=String.fromCharCode(a+Math.floor(rank/step));
+        rank%=step;n-=k;break;
+      }
     }
   }
-  if(bits){
-    out+=alphabet[acc%91];
-    if(bits>7||acc>90)out+=alphabet[Math.floor(acc/91)];
+  for(const v of bytes){
+    acc+=v*2**bits;bits+=8;
+    if(bits>=27)write();
   }
+  if(bits>0)write();
   return out;
+}
+function unpackCells(s,len,ranges,ways,cutoff){
+  const bytes=new Uint8Array(len);
+  let bits=0,acc=0,j=0,rank=0,n=4;
+  for(let i=0;i<s.length;i++){
+    const code=s.charCodeAt(i);
+    for(const [k,a,b] of ranges){
+      if(k>n)break;
+      const step=ways[n-k];
+      if(code>=b){rank+=(b-a)*step;continue}
+      rank+=(code-a)*step;n-=k;break;
+    }
+    if(n)continue;
+    acc+=rank*2**bits;
+    bits+=26+Number(rank%2**26<cutoff);
+    while(bits>=8&&j<len){
+      bytes[j++]=acc%256;acc=Math.floor(acc/256);bits-=8;
+    }
+    n=4;rank=0;
+  }
+  return bytes;
 }
 
 // The decoder is bundled with the game. Neither native Zstd support nor
@@ -41,7 +71,7 @@ const decoder=dev?'':esbuild.buildSync({
   write:false,format:'iife',globalName:'unpack',bundle:true,minify:true,
   legalComments:'none',target:'chrome110',
 }).outputFiles[0].text;
-const tapes=['field','squad'];
+const tapes=['field','squad','score'];
 const localTape={name:'offline-tapes',setup(b){
   b.onLoad({filter:/\.ogg$/},({path:filename})=>{
     const id=tapes.indexOf(path.basename(filename,'.ogg'));
@@ -78,16 +108,12 @@ async function build() {
   const js = dev ? source.replace(/<\/script/gi, '<\\/script') : `
 (()=>{
   ${decoder}
-  const a='${alphabet}',s='${data}',tab=new Uint8Array(128),buf=new Uint8Array(${compressed?.length});
-  for(let i=0;i<91;i++)tab[a.charCodeAt(i)]=i;
-  let b=0,n=0,j=0;
-  for(let i=0;i<s.length;i+=2){
-    const v=tab[s.charCodeAt(i)]+(i+1<s.length?91*tab[s.charCodeAt(i+1)]:0);
-    b|=v<<n;n+=(v&8191)>88?13:14;
-    while(n>=8&&j<buf.length){buf[j++]=b&255;b>>>=8;n-=8}
-  }
+  const raw=document.getElementById('bundle');
+  const buf=(${unpackCells.toString()})(raw.textContent,${compressed?.length},${JSON.stringify(ranges)},${JSON.stringify(ways)},${cutoff});
+  raw.remove();
   const offset=${code?.length};
-  window.__tapes=[buf.slice(offset,offset+${audio[0]?.length}),buf.slice(offset+${audio[0]?.length})];
+  let pos=offset;
+  window.__tapes=${JSON.stringify(audio.map(x=>x.length))}.map(n=>buf.slice(pos,pos+=n));
   const app=document.createElement('script');
   app.textContent=new TextDecoder().decode(unpack.default(buf.subarray(0,offset)));
   document.body.appendChild(app);
@@ -95,7 +121,8 @@ async function build() {
 })();`;
   const tpl = fs.readFileSync(path.join(root, 'src/index.template.html'), 'utf8');
   const notice = '/* ' + ['three','fzstd'].map(pkg=>fs.readFileSync(path.join(root,'node_modules',pkg,'LICENSE'),'utf8')).join('\n') + ' */\n';
-  const html = tpl.replace('/*__CSS__*/', () => dev?css:'body{background:#0b111c;color:#fff;margin:0}canvas{display:none}').replace('/*__SCRIPT__*/', () => notice + js);
+  const shell=dev?tpl:tpl.replace('<script>/*__SCRIPT__*/',()=>'<script id="bundle" type="application/octet-stream">'+data+'</script><script>/*__SCRIPT__*/');
+  const html = shell.replace('/*__CSS__*/', () => dev?css:'body{background:#0b111c;color:#fff;margin:0}canvas{display:none}').replace('/*__SCRIPT__*/', () => notice + js);
   const bytes = Buffer.byteLength(html);
   if(!dev && /<(?:link|img|source|iframe|audio|video)\b[^>]*\s(?:href|src)=["'](?:https?:)?\/\//i.test(html))throw Error('External media in offline shell');
   if (!dev && bytes >= 1_000_000) throw new Error(`HTML exceeds 1 MB (${bytes} bytes)`);

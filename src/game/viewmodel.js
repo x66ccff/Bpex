@@ -916,6 +916,7 @@ export class ViewModel {
     const R = this._R.copy(G.hip.r).multiplyScalar(k);
     const arc = Math.sin(ads * PI);
     P.y -= 0.01 * arc; P.x += 0.012 * arc; R.z -= 0.07 * arc;
+    if(s.flare){P.y-=.32*s.flare;P.z+=.08*s.flare;R.x-=.68*s.flare;R.z-=.26*s.flare;}
     // breathing
     P.y += Math.sin(T * 1.7) * 0.0016 * k; P.x += Math.sin(T * 0.83) * 0.001 * k;
     R.x += Math.sin(T * 1.7 + 0.7) * 0.006 * k; R.z += Math.sin(T * 0.71) * 0.006 * k; R.y += Math.sin(T * 0.53) * 0.004 * k;

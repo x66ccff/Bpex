@@ -1,3 +1,4 @@
+import {podium} from './render/podium.js';
 import { Portrait } from './render/portrait.js';
 // Bpex — main bootstrap, lobby showcase, match lifecycle & frame loop.
 import * as THREE from 'three';
@@ -5,7 +6,9 @@ import { Engine } from './render/engine.js';
 import { SUN_DIR } from './render/config.js';
 import { Audio } from './audio/audio.js';
 import { buildMap } from './world/map.js';
-import { updateRescues } from './game/combat.js';
+import {spectate} from './game/watch.js';
+import {updatePairs,clearPairs} from './game/interaction.js';
+import { revive,eliminate,updateRescues } from './game/combat.js';
 import { resetSupplies,updateSupplies } from './game/supplies.js';
 import { resetComms, updateComms } from './game/comms.js';
 import { newOpposition,updateOpposition } from './game/opposition.js';
@@ -18,7 +21,7 @@ import { FX } from './game/fx.js';
 import { G, toast, banner } from './game/state.js';
 import { LEGENDS, equipped, ENEMY_NAMES } from './game/defs.js';
 import { makeUnit, squadsLeft, updateGrenades } from './game/combat.js';
-import { initPlayer, updatePlayer, placePing, displayedRounds } from './game/player.js';
+import { initPlayer,updateCamera,updatePlayer,placePing,displayedRounds } from './game/player.js';
 import { initDrop, updateDrop } from './game/drop.js';
 import { initRing, updateRing } from './game/ring.js';
 import { buildLoot, resetLoot, openLoot, spawnDeathBox, updateLoot } from './game/loot.js';
@@ -62,6 +65,9 @@ function setMode(m) {
     G.ui.map = G.ui.inv = false;
     G.ui.wheel = G.ui.healWheel = null;
     if (!input.touch) requestLock(viewCanvas);
+  } else if (m==='victory'){
+    G.E.inLobby=true;G.E.drawVM=false;
+    exitLock();
   } else if (m === 'paused' || m === 'end') {
     G.A?.endSpeech();
     exitLock();
@@ -69,6 +75,8 @@ function setMode(m) {
 }
 
 function startMatch() {
+  if(G.mode==='loading'||G.mode==='play')return;
+  G.E.inLobby=false;
   G.A.init();
   G.A.reset();
   setMode('loading');
@@ -79,6 +87,10 @@ function startMatch() {
     const E = G.E;
     E.renderer.setRenderTarget(E.post.scene);
     E.renderer.compile(G.drop.pilot.root, E.camera, E.scene);
+    G.VM.visible=true;
+    G.VM.update(.016,{gun:0,ammo:30,cap:30,grounded:true,lookDX:0,lookDY:0,strafe:0,nearWall:0,time:0});
+    E.renderer.render(E.vmScene,E.vmCamera);
+    G.VM.visible=false;
     E.renderer.setRenderTarget(null);
     ui.setProgress(1, '进入赤砂峡谷');
     setMode('play');
@@ -88,7 +100,7 @@ function startMatch() {
 }
 
 function setupMatch() {
-  G.t = 0; resetComms();
+  G.t=0;G.personalKiller=G.watch=G.pair=null;G.actions=[];G.restoreView=false; resetComms();
   G.legend = settings.hero | 0;
   G.difficulty = settings.difficulty | 0;
   G.opposition=newOpposition(G.difficulty);
@@ -165,6 +177,8 @@ function setupMatch() {
       u.char = takeChar(leg, pal, false);
       G.units.push(u); G.bots.push(u); sq.push(u);
     }
+    // A different role in each trio. Kept for the whole match.
+    sq[Math.floor(Math.random()*sq.length)].ai.prefersFinish=true;
     G.squads.push(sq);
   }
 
@@ -175,17 +189,21 @@ function setupMatch() {
 }
 
 function endMatch(win, killer) {
-  if (G.mode === 'end') return;
+  if(G.mode!=='play')return;
+  clearPairs();
   const P = G.player;
   const rank = win ? 1 : Math.min(20, squadsLeft() + (G.my.some((u) => u.alive) ? 0 : 1));
   if (win) settings.wins = (settings.wins || 0) + 1;
   settings.best = Math.max(settings.best || 0, P.kills);
   saveSettings();
-  G.result = { win, rank, killer: killer && killer !== P ? killer.name : null, kills: P.kills, knocks: P.knocks || 0, damage: P.damage, time: G.t, squad: G.my };
+  G.result = { win, rank, killer: G.personalKiller||(killer && killer !== P ? killer.name : null), squadKiller:killer?.name, kills: P.kills, knocks: P.knocks || 0, damage: P.damage, time: G.t, squad: G.my };
+  G.A?.reset();G.E.drawVM=false;
   ui.showEnd(G.result);
-  setMode('end');
-  G.A?.reset();
-  if (win) G.A?.victory(); else G.A?.defeat();
+  if(win){
+    G.celebrate=0;setMode('victory');
+    podium(portrait,G.result,0,.001);
+    G.A?.victory();
+  }else{setMode('end');G.A?.defeat()}
 }
 
 function handleVMEvents(events) {
@@ -208,6 +226,7 @@ function updatePost(dt) {
     pp.shock=0; pp.damage = pp.lowHealth = pp.ads = pp.flash = pp.outside = pp.boost = pp.scan = pp.down = 0;
     return;
   }
+  if(G.watch){pp.shock=pp.damage=pp.lowHealth=pp.ads=pp.flash=pp.outside=pp.boost=pp.down=pp.scan=pp.surge=0;return}
   const age=G.t-(P.concussionAt??-10);
   pp.shock=age<2.42?(P.concussion||0)*Math.min(1,age*18)*Math.max(0,1-age/2.42)**1.62:0;
   pp.damage = Math.min(1, P.hurt || 0);
@@ -227,8 +246,12 @@ const up=new THREE.Vector3(0,1,0), right=new THREE.Vector3();
 function updateAudio(dt) {
   const A = G.A, P = G.player;
   if (!A) return;
+  const dive=(G.mode==='play'||G.mode==='paused')&&G.drop?.phase==='dive';
+  const key=G.mode==='menu'?'sundown':G.mode==='victory'?'crown':dive?'freefall':null;
+  A.soundtrack(key,settings.music,G.mode==='paused'?.12:G.mode==='menu'&&ui.isDialogOpen()?.43:
+    dive&&(G.drop?.ready||G.radio?.voiceUntil>G.t)?.37:1);
   if (G.mode === 'play' && P) {
-    A.setListener(P.x, P.y + P.eye, P.z, P.yaw);
+    const ear=G.E.camera;A.setListener(ear.position.x,ear.position.y,ear.position.z,ear.rotation.y);
     if (!P.air && G.t >= (P.probeAt || 0)) {
       P.probeAt=G.t+.092;
       const pos=G.E.camera.position;
@@ -263,9 +286,9 @@ function updateAudio(dt) {
     A.setWind(P.air ? .2 : A.indoors ? .11 : .42);
     A.setLowHealth(P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0);
     const inCombat = G.t - (P.lastHit || -9) < 6 || G.t - (P.lastShotT || -9) < 6;
-    A.setCombatMusic(inCombat ? 0.7 : 0.15);
+    A.setCombatMusic(P.air ? 0 : inCombat ? 0.7 : 0.15);
   } else {
-    A.setWind(0.25);
+    A.setWind(G.mode==='menu'?.119:0);
     A.setCombatMusic(0);
     A.setLowHealth(0);
   }
@@ -278,6 +301,7 @@ async function boot() {
     onQuality: () => { G.E?.resize(); },
     onAudio: () => { G.A?.setVolume(settings.volume); G.A?.setEnabled(settings.sound); },
     onStart: () => startMatch(),
+    onSkip: () => {if(G.mode==='victory')setMode('end')},
     onResume: () => setMode('play'),
     onHome: () => setMode('menu'),
   });
@@ -332,6 +356,10 @@ async function boot() {
   // Input hooks
   input.onKey = (code, pressed) => {
     if (!pressed) return;
+    if(G.mode==='victory'){
+      if(G.celebrate>.41&&['Enter','Space','Escape'].includes(code))setMode('end');
+      return;
+    }
     if (code === 'Escape') {
       if (ui.isDialogOpen()) { ui.closeDialog(); return; }
       if (G.mode === 'play') {
@@ -342,7 +370,7 @@ async function boot() {
       if (G.mode === 'paused' && !ui.isDialogOpen()) setMode('play');
     } else if (code === 'KeyM' && G.mode === 'play') {
       G.ui.map = !G.ui.map; if (G.ui.map) { G.ui.inv = false; G.ui.cursor.x = G.ui.cursor.y = 0; }
-    } else if (code === 'Tab' && G.mode === 'play' && !G.drop?.phase) {
+    } else if (code === 'Tab' && G.mode === 'play' && !G.watch && !G.drop?.phase) {
       G.ui.inv = !G.ui.inv; if (G.ui.inv) G.ui.map = false;
     }
   };
@@ -356,6 +384,14 @@ async function boot() {
 
   ui.setProgress(1, '就绪');
   setMode('menu');
+  if(settings.sound)G.A.init();
+  const wake=e=>{
+    if(G.mode==='menu'&&settings.sound&&!e.target?.closest?.('#track'))G.A.init();
+  };
+  document.addEventListener('pointerdown',wake,{passive:true});
+  document.addEventListener('keydown',wake,{passive:true});
+  if(G.A.ctx)G.A.ctx.addEventListener('statechange',()=>ui.trackInfo());
+  ui.trackInfo();
 
   // Debug / test hooks
   window.__G = G;
@@ -384,6 +420,10 @@ async function boot() {
 
     if (G.mode === 'menu') {
       portrait.update(dt, G.rt);
+    } else if(G.mode==='victory'){
+      G.celebrate+=dt;
+      podium(portrait,G.result,G.celebrate,dt);
+      if(G.celebrate>=6.87)setMode('end');
     } else if (G.mode === 'play') {
       G.t += dt;
       const P = G.player;
@@ -399,11 +439,17 @@ async function boot() {
       updateSupplies(dt);
       updateRing(dt);
       updateRescues();
+      if(G.actions.length)updatePairs(dt,revive,eliminate);
+      if(G.restoreView){
+        G.restoreView=false;
+        if(P.alive&&!P.air&&!P.action){P.eye=P.down?.62:1.65;updateCamera(P,dt)}
+      }
+      spectate(dt);
       updateComms();
       G.FX.update(dt, G.bots, E.camera.position, G.MAP.vents);
 
       // ViewModel
-      const showVM = P.alive && !P.air && !P.down;
+      const showVM=G.mode==='play'&&P.alive&&!P.action&&(!P.air||G.drop?.ready)&&!P.down;
       E.drawVM = showVM;
       G.VM.visible = showVM;
       if (showVM) {
@@ -411,7 +457,7 @@ async function boot() {
         const crouch = down('ControlLeft') || P.crouchT;
         const sprint = P.slide<=0 && !P.fired && G.rt-P.lastFire>.25 && (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
         const ev = G.VM.update(dt, {
-          gun:P.gun, ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
+          gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
           strafe:P.strafe, nearWall:P.nearWall, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
           lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick,
@@ -434,7 +480,7 @@ async function boot() {
     // used the aim camera. Input yaw/pitch and recoil recovery are untouched.
     if(G.mode==='play'&&G.player){
       const p=G.player,t=G.t-(p.helmetAt??-9);
-      if(t<.42){
+      if(!G.watch&&t<.42){
         const kick=Math.exp(-10.6*t)*(Math.sin(33*t)+.236*Math.cos(71*t));
         E.camera.rotateX(.047*kick);
         E.camera.rotateY(.021*kick*p.helmetSide);
@@ -442,6 +488,7 @@ async function boot() {
         E.camera.updateMatrixWorld();
       }
     }
+    if(G.mode==='victory'&&G.celebrate===0)podium(portrait,G.result,0,.001);
     updatePost(dt);
     updateAudio(dt);
     E.render(dt);

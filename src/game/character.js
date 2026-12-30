@@ -337,16 +337,16 @@ export class CharacterFactory {
         previous.call(m,shader,renderer);
         shader.vertexShader='attribute float guardSide; varying float vGuard;\n'+shader.vertexShader.replace('#include <project_vertex>',`
           #include <project_vertex>
-          vGuard=guardSide*(.22+.78*smoothstep(.97,1.48,position.y))*smoothstep(2.95,18.,-mvPosition.z);
+          vGuard=guardSide*(.54+.46*smoothstep(.72,1.39,position.y))*smoothstep(.48,5.5,-mvPosition.z);
         `);
         shader.fragmentShader='varying float vGuard;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
           float rim=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.);
           float shade=1.-smoothstep(.015,.26,max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b));
           outgoingLight+=shade*diffuseColor.rgb*.182;
           outgoingLight+=rim*(vec3(.049,.079,.114)+.071*diffuseColor.rgb)*(.55+.45*normal.y);
-          vec3 bounce=vGuard<0.?vec3(.05,.44,.66):vec3(.84,.215,.074);
+          vec3 bounce=vGuard<0.?vec3(.026,.509,.681):vec3(1.072,.068,.035);
           float edgeLight=pow(1.-max(dot(normal,normalize(vViewPosition)),0.),1.72);
-          outgoingLight+=abs(vGuard)*bounce*(.043+.39*edgeLight)*(.67+.33*normal.y)*(.55+.45*shade);
+          outgoingLight+=abs(vGuard)*bounce*(.046+.56*edgeLight)*(.86+.14*normal.y)*(.76+.24*shade);
           #include <opaque_fragment>
         `);
       };
@@ -488,6 +488,26 @@ class Character {
   setVisible(v) { this.root.visible = !!v; }
   dispose() { this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose(); }
 
+  // World-space grasp after both torsos have their final transforms.
+  reach(left,where,amount,angle=0,open=true,high=0){
+    if(amount<=.001)return;
+    const b=this.bones,sg=left?-1:1;
+    const upper=b[left?UARM_L:UARM_R],lower=b[left?LARM_L:LARM_R],palm=b[left?HAND_L:HAND_R];
+    const body=worldQuat(this.root,_qRoot);
+    _v3.set(sg*.392,-.841+high,.224).applyQuaternion(body);
+    ik2(upper,lower,where,_v3,UARM_LEN,LARM_LEN,1,_q1,_q2);
+    upper.quaternion.slerp(_q1,amount);lower.quaternion.slerp(_q2,amount);
+    upper.updateMatrixWorld(true);
+    _q4.copy(body).multiply(qe(-.33+angle,sg*.29,sg*.81,_q1));
+    worldQuat(lower,_q2).invert().multiply(_q4);
+    palm.quaternion.slerp(_q2,amount);palm.updateMatrixWorld(true);
+    if(amount>.28){
+      this.gear.pieces[left?4:3].visible=!open;
+      this.gear.pieces[left?6:5].visible=open;
+    }
+    this._impactFrame=-1;
+  }
+
   update(dt, st = {}) {
     if (st.firing) this._pendingFire = true;
     this._acc += dt;
@@ -507,6 +527,7 @@ class Character {
     if (lod >= 2 && (this._frame + this._slot) % 3 !== 0 && !this._pendingFire && !(st.dead && this.deadT < 1)) return;
     const step = Math.min(this._acc, 0.1);
     this._acc = 0;
+    if(!st.dead)this.toppled=false;
     this._animate(step, st, lod);
     this._pendingFire = false;
   }
@@ -514,8 +535,8 @@ class Character {
   _startDeath() {
     this.deadT = 0;
     this.fromKnee=this.s.down>.48;
-    this.deadDir = this.fromKnee?-1:Math.random() < 0.6 ? 1 : -1;
-    this.deadSide = Math.random() < 0.5 ? -1 : 1;
+    this.deadDir = this.toppled?1:this.fromKnee?-1:Math.random() < 0.6 ? 1 : -1;
+    this.deadSide = this.toppled?1:Math.random() < 0.5 ? -1 : 1;
     this.deadH0 = this.bones[HIPS].position.y;
     this.deadYaw0 = this._hipsYaw || 0;
     // gun: from current pose (root-local) to lying on the ground beside the body
@@ -571,7 +592,8 @@ class Character {
     S.help+=((st.helping&&!st.down?1:0)-S.help)*kf(8);
     S.aided+=((st.aided&&st.down?1:0)-S.aided)*kf(5);
     S.land=Math.max(S.land*Math.exp(-dt*9),(!inAir&&beginAir>.69)?beginAir:0);
-    const slide=S.slide,help=S.help,weight=Math.max(help,S.down);
+    const pose=st.pair;
+    const slide=S.slide,help=pose?.kneel??S.help,weight=Math.max(help,S.down);
 
     S.jet += ((st.jet ? 1 : 0) - S.jet) * kf(10);
     S.reload += ((st.reloading ? 1 : 0) - S.reload) * kf(8);
@@ -597,9 +619,9 @@ class Character {
     const wDead = dT < 0 ? 0 : sstep(0, 0.3, dT);
     const wantSprint = v > 6.65 && !st.focus && this.fireT > 0.6 && !st.crouch && !st.down && !st.reloading && !inAir ? 1 : 0;
     S.sprint += (wantSprint - S.sprint) * kf(6);
-    const sky = S.sky, down = S.down, crouch = S.crouch, air = S.air * (1 - sky);
+    const sky = S.sky, down = S.down*(1-(pose?.rise||0)), crouch = S.crouch, air = S.air * (1 - sky);
     const sling=st.down?sstep(.047,.508,S.fall):S.stand?1-sstep(.186,.787,S.stand):down;
-    const hw=Math.max(sky,sling,help)*(1-wDead);
+    const hw=Math.max(sky,sling,help,pose?.sling||0)*(1-wDead);
     const hold=(1-sky)*(1-Math.max(weight,sling))*(1-wDead);
     const ready=!st.portrait && !st.reloading && !st.down && (st.focus||this.fireT<.63);
     S.sight+=(Number(ready)-S.sight)*kf(ready?16:7);
@@ -671,6 +693,12 @@ class Character {
     let roll=-mx*.121*runW*wL+.075*stride+.102*S.turn*wL+sky*.07*Math.sin(t*1.3+1);
     roll=lerp(roll,-.095*sideHit*(1-S.crawl)-.109*limp+.027*heave,down);
     roll-=sideHit*(.131*buckle+.073*impact);
+    if(pose){
+      const blend=pose.blend;
+      hy=lerp(hy,pose.height,blend);hx=lerp(hx,pose.x,blend);hz=lerp(hz,pose.z,blend);
+      lean=lerp(lean,pose.lean,blend);roll=lerp(roll,pose.roll,blend);
+      hipsYaw=lerp(hipsYaw,pose.twist,blend);
+    }
     let hipsRX=-lean;
     if (dT >= 0) {
       const eD = sstep(0, 0.4, dT), eF = Math.pow(clamp((dT - 0.1) / 0.6, 0, 1), 2);
@@ -682,6 +710,11 @@ class Character {
       hipsRX = lerp(this.fromKnee?-1:-.25 * eD, dd * 1.5, eF);
       hipsYaw = lerp(this.deadYaw0, this.deadYaw0 + this.deadSide * 0.25, eF);
       roll = this.deadSide * 0.12 * eF;
+      if(this.toppled){
+        const land=sstep(0,.28,dT);
+        hx=-.271-.074*land;hy=lerp(this.deadH0,.174,land)+.017*Math.sin(27*dT)*Math.exp(-9*dT);
+        hz=.41+land*.092;hipsRX=1.134+.405*land;roll=.779-.39*land;
+      }
     }
     this._hipsYaw = hipsYaw;
     b[HIPS].position.set(hx, hy, hz);
@@ -702,6 +735,11 @@ class Character {
     qe(pitchUse * 0.3 + breath + leanComp + rec * 0.03 + fl * .22 - down*.197 - slide*.137 + sky * 0.15,
       counter * 0.55 + fl * 0.15 * this.fl.dir + (this._recYaw || 0) * rec, -roll*.38*hold+.039*stride+.035*quiet*Math.cos(t*1.08)-sideHit*.09*impact, b[CHEST].quaternion);
     qe(down*(.402-.137*impact)+sky*.2,-.11*limp,.1*limp, b[NECK].quaternion);
+    if(pose){
+      b[SPINE].quaternion.slerp(qe(-.08,pose.shoulder*.37,-roll*.26,_q1),pose.blend);
+      b[CHEST].quaternion.slerp(qe(pose.chest,pose.shoulder*.63,-roll*.41,_q1),pose.blend);
+      b[NECK].quaternion.slerp(qe(.06,0,0,_q1),pose.blend);
+    }
     const shrug = Math.sin(t * 1.6) * .012+.058*thrust-.054*stride;
     qe(0,-rec*.02-.345*sight-.23*down-.18*help,-shrug-.201*sight+down*.176,b[CLAV_L].quaternion);
     qe(0,-.06*hold-rec*.04+.19*sight+.23*down+.18*help,shrug+.324*sight-down*.176,b[CLAV_R].quaternion);
@@ -724,6 +762,11 @@ class Character {
       if(st.portrait) {
         const glance=.112*Math.sin(t*.705+.9*this.legend)+.14*(st.lookX||0);
         _q2.multiply(qe(.025*Math.sin(t*1.81),glance,.036*Math.sin(t*.88+this.legend),_q4));
+      }
+      if(pose){
+        _q3.copy(_qRoot).multiply(qe(pose.nod,pose.look,pose.bank,_q1));
+        worldQuat(b[NECK],_q4).invert().multiply(_q3);
+        _q2.slerp(_q4,pose.blend);
       }
       b[HEAD].position.copy(this.restPos[HEAD]);
       if(sight>.001){

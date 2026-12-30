@@ -88,7 +88,7 @@ export function updateRing(dt) {
   m.material.uniforms.uR.value = Math.max(1, R.r);
   m.material.uniforms.uCam.value.copy(cam.position);
   const P = G.player;
-  const dRing = Math.hypot(P.x - R.x, P.z - R.z);
+  const eye=G.watch?.unit||P,dRing=Math.hypot(eye.x-R.x,eye.z-R.z);
   m.material.uniforms.uOpacity.value = G.drop?.phase ? 0.55 : Math.max(0.3, Math.min(1, 1 - (R.r - dRing) / 160));
   G.A?.setRingBuzz(Math.max(0, 1 - Math.abs(dRing - R.r) / 25));
   // damage outside (bypasses shields: attacker null)

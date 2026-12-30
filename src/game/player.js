@@ -1,3 +1,4 @@
+import {finishTarget,beginPair,cancelPair} from './interaction.js';
 // First-person player controller: movement, camera, weapons, abilities, items, interactions, pings.
 import * as THREE from 'three';
 import { claimPod,deployRelay } from './supplies.js';
@@ -75,6 +76,10 @@ function releaseAt(P,camera,delay,tvx,tvz,target){
 }
 
 export function updatePlayer(dt) {
+  // Release before consuming the same frame's aim, melee or fire inputs.
+  if(G.player.action?.a===G.player&&!down('KeyE'))cancelPair(G.player,'release');
+  if(!G.player.alive||G.player.action)return;
+  if(!down('KeyE'))G.player.actionLatch=false;
   const P = G.player, E = G.E, cam = E.camera, W = equipped(P), A = G.A;
   const playing = G.mode === 'play';
   const sliding=P.slide>0, aiming=P.adsOn;
@@ -251,7 +256,7 @@ export function updatePlayer(dt) {
   P.nearWall=damp(P.nearWall||0,clamp((1.11-wallDistance)/.73,0,1),18,dt);
   if (P.punch>=.26 && P.pendingPunch && !P.down) {P.pendingPunch=false; resolveMelee(P);}
   // ---- weapons ----
-  if (canAct && P.throwT<0 && !(P.reviving && down('KeyE')) && !(P.beacons && down('KeyH'))) weaponInput(P, dt);
+  if (canAct && P.throwT<0 && !(down('KeyE')&&!P.actionLatch&&P.interact?.unit)&& !(P.reviving && down('KeyE')) && !(P.beacons && down('KeyH'))) weaponInput(P, dt);
   if (P.adsOn!==aiming) A?.aim(P.adsOn);
   // reload progress
   if (P.reload >= 0) {
@@ -592,33 +597,36 @@ function skirtCasualties(p,dt){
 
 // ---- interactions ----
 function updateInteract(P, dt, canAct) {
-  P.interact = null;
+  const previous=P.intent;
+  P.intent=P.interact=null;
   // revive teammates
   let target=null,nearest=2.9;
   for(const u of G.my){
-    if(u===P||!u.alive||!u.down||Math.abs(u.y-P.y)>=2.6)continue;
+    if(u===P||!u.alive||!u.down||u.action||!u.ground||Math.abs(u.y-P.y)>.85)continue;
     const dist=Math.hypot(u.x-P.x,u.z-P.z);
     if(dist>=nearest||!lineOfSight(P.x,P.y+1,P.z,u.x,u.y+.5,u.z))continue;
     target=u;nearest=dist;
     if(u===P.reviving)break;
   }
-  if(P.reviving && (P.reviving!==target||!canAct||!down('KeyE'))){
-    if(P.reviving.reviver===P) {P.reviving.recover=0;P.reviving.reviver=null}
-    P.reviving=null;
-  }
-  if (target && !P.down) {
+  const victim=target||finishTarget(P);
+  if(victim&&!P.down){
+    const finish=!target;
     P.deploy=null;
-    P.interact = { kind: 'revive', unit: target, text: `按住 E 救援 ${target.name}` };
-    if (down('KeyE') && canAct) {
-      if(P.reviving!==target)G.A?.aidKit();
-      P.inspect=-1;P.fireBuffer=0;
-      target.recover+=dt;target.reviver=P;target.helpAt=G.t;P.reviving=target;
-      P.reload=-1;P.autoReloadAt=0;cancelHeal(P);
-      P.interact.progress = target.recover / 3;
-      P.adsOn = false;
-      if (target.recover >= 3) { revive(target); P.reviving = null; }
-      return;
+    P.interact={kind:finish?'finish':'revive',unit:victim,
+      text:'按住 E  '+(finish?'处决  ':'救援  ')+victim.name+(finish?'   6s':'   3s')};
+    if(canAct&&down('KeyE')&&!P.actionLatch&&!P.throwPending&&P.ground){
+      // Confirm a hold before the camera or the player's feet move. The
+      // confirmation counts toward the full action; tapping E keeps position.
+      const since=previous?.unit===victim&&G.t-previous.at<.07?previous.since:G.t;
+      const held=G.t-since+dt;
+      P.intent={unit:victim,since,at:G.t};
+      P.interact.progress=Math.min(1,held/.218);
+      if(held>.218||!finish&&victim.downUntil-G.t<.29){
+        cancelHeal(P);
+        if(beginPair(P,victim,finish)){P.action.start=since;P.intent=null;}
+      }
     }
+    return;
   }
   if(deployRelay(P,dt,canAct)){cancelHeal(P);return}
   if(!P.down&&claimPod(P,canAct)){if(!P.interact)cancelHeal(P);return}

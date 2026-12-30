@@ -1,4 +1,4 @@
-import { decodeFoley, decodeLines, stepTake } from './foley.js';
+import { decodeFoley, decodeLines, decodeScore, stepTake } from './foley.js';
 // =============================================================================
 //  Bpex — fully procedural Web Audio engine
 // -----------------------------------------------------------------------------
@@ -1001,6 +1001,7 @@ export class Audio {
 
   async _renderBank() {
     const speech=decodeLines(this.ctx,this.bank);
+    const music=decodeScore(this.ctx,this.bank);
     const decoded=decodeFoley(this.ctx,this.bank);
     const sr = this.ctx.sampleRate, jobs = [], t0 = performance.now();
     for (const name in DEFS) for (let i = 0; i < DEFS[name].n; i++) jobs.push([name, i]);
@@ -1015,6 +1016,7 @@ export class Audio {
     await Promise.all([worker(), worker(), worker()]);
     this.foleyLoaded=await decoded;
     this.talkLoaded=await speech;
+    this.scoreLoaded=await music;
     this.bankReady = true;
     this.renderMs = Math.round(performance.now() - t0);
     return true;
@@ -1113,6 +1115,22 @@ export class Audio {
     const nodes = [g];
     let head = g;
     if (lp && lp < 19000) { const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.6; f.connect(head); head = f; nodes.push(f); }
+    if(o.radio){
+      // Small field transceiver: input rolloff, intelligibility lift,
+      // soft overload and the high-frequency limit of the earpiece.
+      const filter=(kind,hz,q,db=0)=>{
+        const f=c.createBiquadFilter();f.type=kind;f.frequency.value=hz;
+        f.Q.value=q;f.gain.value=db;f.connect(head);head=f;nodes.push(f);
+      };
+      filter('lowpass',o.radio===2?3100:3610,.79);
+      filter('peaking',2740,1.57,o.radio===2?2.34:1.44);
+      const clip=c.createWaveShaper();
+      this._radioCurve??=Float32Array.from({length:257},(_,i)=>Math.tanh((i-128)*.024)*.511);
+      clip.curve=this._radioCurve;clip.oversample='2x';
+      clip.connect(head);head=clip;nodes.push(clip);
+      filter('peaking',1740,1.35,3.05);
+      filter('highpass',o.radio===2?388:305,.73);
+    }
     let tail = g;
     if (pan || o.panTo !== undefined) {
       const p = c.createStereoPanner(); p.pan.value = clamp(pan, -1, 1);
@@ -1410,11 +1428,27 @@ export class Audio {
     this._play('servoHeal',{bus:'ui',cat:'foley',gain:.281,rate:1.353});
     this._play('webbing',{bus:'sfx',cat:'foley',gain:.22});
   }
-  kill() {
-    this.accent(.105,.55);
-    this._play('kill',{bus:'ui',cat:'ui',gain:this.foleyLoaded?.481:.91});
-    this._play('confirm',{bus:'ui',cat:'confirm',gain:.818,rate:1.117,when:.033});
-    this._play('bolt',{bus:'sfx',cat:'confirm',gain:.334,rate:1.43,when:.135,wet:.22});
+  kill(wipe=false) {
+    if(!this._ok())return;
+    const now=this.ctx.currentTime;
+    // Multiple confirmed eliminations from one shot should not triple the mix.
+    if(now-(this.killAt??-1)<.114){
+      if(wipe&&!this.wipeSeal)this.seal();
+      return;
+    }
+    this.killAt=now;this.wipeSeal=false;
+    this.accent(.167,.51);
+    this._play('kill',{bus:'ui',cat:'ui',gain:this.foleyLoaded?.235:.87});
+    this._play('punch',{bus:'ui',cat:'confirm',gain:.61,rate:.837,vr:.018});
+    this._play('latch',{bus:'ui',cat:'confirm',gain:.68,rate:1.24,when:.012,pan:-.036});
+    this._play('stamp',{bus:'ui',cat:'confirm',gain:.599,lp:7960,rate:1.279,vr:.067,when:.047,pan:-.17,panTo:.17,panDur:.25});
+    this._play('confirm',{bus:'ui',cat:'confirm',gain:.679,rate:.958,when:.073,wet:.118});
+    if(wipe)this.seal();
+  }
+  seal(){
+    this.wipeSeal=true;
+    this._play('armorThud',{bus:'ui',cat:'confirm',gain:.54,rate:.733,when:.233,lp:2240});
+    this._play('bolt',{bus:'sfx',cat:'confirm',gain:.36,rate:1.28,when:.254,wet:.21});
   }
   knock() {
     this.accent(.1,.61);
@@ -1656,7 +1690,7 @@ export class Audio {
   ringDamageTick() { this._play('ring_tick', { bus: 'sfx', cat: 'mv', gain: 0.5 }); }
   focusPing(n,severity){
     this._play(n?'click':'ping1',{bus:'ui',cat:'target',cap:2,
-      gain:n?.148:.208,lp:n?3500:3120,rate:n?1.37+n*.055:.89+severity*.038,vr:.026});
+      gain:n?.103:.142,lp:n?3360:2980,rate:n?1.37+n*.055:.89+severity*.038,vr:.026});
   }
   ping(kind = 0) { this._play('ping' + clamp(kind | 0, 0, 3), { bus: 'ui', cat: 'ui', gain:.23,lp:2870,rate:.82 });
     this._play('snap',{bus:'ui',cat:'foley',gain:.23,rate:1.3});
@@ -1668,22 +1702,38 @@ export class Audio {
     this.comVoice=null;this.speechUntil=0;
     this.accent(.008,1);
   }
-  speak(key,rate,pan,duration,pa=false) {
+  speak(key,rate,pan,duration,pa=false,hot=false) {
     if(!this._ok()||!this.bank[key])return;
     this.endSpeech();
-    this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',gain:pa?.22:.137,rate:pa?1.32:.92,pan});
+    this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',gain:pa?.192:.228,rate:pa?1.32:1.11,pan});
     this.speechUntil=this.ctx.currentTime+duration+.03;
-    this.speechBed=pa?.78:.628;
+    this.speechBed=pa?.78:hot?.576:.674;
     this.accent(duration+.025,this.speechBed);
-    this.comVoice=this._play(key,{bus:'ui',cat:'call',cap:2,gain:pa?1.12:1.28,vr:0,pan,rate,when:.037,wet:pa?.115:0});
-    if(!pa)this._play('radio',{bus:'ui',cat:'squelch',gain:.085,when:duration+.01,lp:3770,rate:1.39,pan});
+    const loud=Number(key.split('_')[1])>=50;
+    const v=this.comVoice=this._play(key,{bus:'ui',cat:'call',cap:2,gain:pa?1.105:loud?.897:1.025,vr:0,
+      pan,rate,when:.038,wet:pa?.119:loud?.081:.038,radio:pa?0:hot?2:1});
+    if(!pa){
+      if(v?.src){
+        const t=this.ctx.currentTime+.038;
+        v.src.playbackRate.setValueAtTime(rate*(hot?1.032:1.012),t);
+        v.src.playbackRate.linearRampToValueAtTime(rate*.987,t+Math.min(.32,duration*.5));
+        v.src.playbackRate.linearRampToValueAtTime(rate*.987,t+duration);
+      }
+      // Soft carrier behind the words, distinct press and release.
+      this._play('radio',{bus:'ui',cat:'squelch',gain:hot?.071:.044,rate:.393,lp:2840,pan,when:.077});
+      if(loud)this._play('webbing',{bus:'sfx',cat:'gear',gain:.086,rate:.64,lp:1930,pan:-pan,when:.018});
+      this._play('radio',{bus:'ui',cat:'squelch',gain:.148,when:duration+.035,lp:3580,rate:1.23,pan});
+    }
   }
   radio() { this._play('radio', { bus: 'ui', cat: 'ui', gain: 0.17 }); }
   uiHover() { this._play('ui_hover', { bus: 'ui', cat: 'ui', gain: 0.35, cap: 3 }); }
   uiClick() { this._play('ui_click', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   uiSelect() { this._play('ui_select', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   matchStart() { this._play('match_start', { bus: 'ui', cat: 'ui', gain: 0.8 }); }
-  victory() { this._play('victory', { bus: 'ui', cat: 'ui', gain: 0.75 }); }
+  victory() {
+    if(this.bank.crown)this._play('stamp',{bus:'sfx',cat:'result',gain:.47,rate:.806,wet:.14});
+    else this._play('victory',{bus:'ui',cat:'ui',gain:.61});
+  }
   defeat() { this._play('defeat', { bus: 'ui', cat: 'ui', gain: 0.7 }); }
   countdownTick() { this._play('tick', { bus: 'ui', cat: 'ui', gain: 0.6 }); }
   dropJump() { this._play('drop', { bus: 'sfx', cat: 'sfx', gain: 0.8, wet: 0.1 }); }
@@ -1696,6 +1746,43 @@ export class Audio {
   setShipHum(level) { this.lv.ship = clamp(+level || 0, 0, 1); }
   setRingBuzz(level) { this.lv.ring = clamp(+level || 0, 0, 1); }
   setLowHealth(level) { this.lv.low = clamp(+level || 0, 0, 1); }
+  // Keep phase while paused or ducking. On a scene cut, ramp the previous
+  // source out once; never restart a finished fanfare on a later frame.
+  soundtrack(key,volume=1,duck=1){
+    if(!this.ctx)return;
+    const ctx=this.ctx,now=ctx.currentTime;
+    const level=clamp(volume,0,1);
+    if(this.musicLevel!==level){
+      this.musicLevel=level;
+      this._st(this.buses.music.gain,BUS_GAIN.music*level,.043);
+    }
+    let cue=this.cue;
+    if(cue&&cue.key!==key){
+      const g=cue.gain.gain,tau=cue.key==='freefall'?.096:.073;
+      g.cancelScheduledValues(now);g.setTargetAtTime(0,now,tau);
+      cue.src.stop(now+.68);this.cue=cue=null;
+    }
+    if(!key||!this._ok())return;
+    if(!cue){
+      const buf=this.bank[key]?.[0];
+      if(!buf)return;
+      const src=ctx.createBufferSource(),gain=ctx.createGain();
+      src.buffer=buf;
+      src.loop=key!=='crown';
+      gain.gain.value=0;
+      src.connect(gain).connect(this.buses.music);
+      const aux=ctx.createGain();aux.gain.value=key==='crown'?.045:.024;
+      gain.connect(aux).connect(this.revIn);
+      src.onended=()=>{src.disconnect();gain.disconnect();aux.disconnect()};
+      cue=this.cue={src,gain,key};
+      src.start();
+    }
+    const amp=(key==='sundown'?1.46:key==='crown'?2.36:1.96)*duck;
+    if(cue.amp!==amp){
+      const tau=cue.amp!=null?.083:key==='sundown'?.29:key==='freefall'?.128:.024;
+      this._st(cue.gain.gain,amp,tau);cue.amp=amp;
+    }
+  }
   setCombatMusic(level) { this.lv.music = clamp(+level || 0, 0, 1); }
 
   // Lazily build a loop the first time its level becomes non-zero.
@@ -1841,7 +1928,7 @@ export class Audio {
       if (lv.wind > 0.05 && lv.sky < 0.1 && lv.ship < 0.1) {
         const a = Math.random() * TAU, d = 40 + Math.random() * 90, L = this.L;
         const sp = this._spatial({ x: L.x + Math.cos(a) * d, y: L.y + 10, z: L.z + Math.sin(a) * d }, 220, 30);
-        if(sp)this._wild=this._play(Math.random()<.55?'bird':'creak',{bus:'amb',cat:'amb',sp,gain:(this._now()<this._busyUntil?.085:.284)*Math.min(1,lv.wind*2),wet:.49});
+        if(sp)this._wild=this._play(Math.random()<.55?'bird':'creak',{bus:'amb',cat:'amb',sp,gain:(this._now()<this._busyUntil?.043:.197)*Math.min(1,lv.wind*2),wet:.49});
       }
     }
   }

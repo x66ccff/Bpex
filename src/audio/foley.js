@@ -3,10 +3,16 @@
 // one-shot buffers. Procedural layers also work alone on browsers lacking Opus.
 import encoded from './field.ogg';
 import talk from './squad.ogg';
+import music from './score.ogg';
 import {lines} from './lines.js';
 import { clips } from './clips.js';
 
 export const stepTake={sand:'dune',metal:'grate',asphalt:'road',concrete:'slab'};
+// Original instrumental takes cut on their downbeats. Decode the banks in
+// parallel. The 60ms handles feed the codec across each loop boundary.
+export const decodeScore=(context,bank)=>decodeTape(context,bank,music,[
+  ['sundown',.10,10],['freefall',10.26,6],['crown',16.42,6.45]
+]);
 export const decodeFoley=(context,bank)=>decodeTape(context,bank,encoded,clips);
 export const decodeLines=(context,bank)=>decodeTape(context,bank,talk,
   lines.map(([who,k,offset,duration])=>['com'+who+'_'+k,offset,duration]));

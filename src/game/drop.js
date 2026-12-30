@@ -2,9 +2,10 @@
 // bot squad releases and teammate formation.
 import * as THREE from 'three';
 import { G, toast, banner } from './state.js';
+import { settings } from '../core/settings.js';
 import { down, hit, input } from '../core/input.js';
 import { GeoBuilder } from '../world/geo.js';
-import { topAt, raycast } from '../world/collision.js';
+import { topAt, raycast, moveUnit, floorAt, footSurface } from '../world/collision.js';
 import { freeSpot } from './ai.js';
 import { clamp, lerp, damp } from '../core/math.js';
 
@@ -177,29 +178,31 @@ export function updateDrop(dt) {
   G.A?.setShipHum(Math.max(0, 1 - (D.t - D.jumpT) * 0.5));
   if (D.phase === 'dive') {
     const e = (down('KeyD') ? 1 : 0) - (down('KeyA') ? 1 : 0) + input.stick.x;
-    const fw = clamp(1 + 0.45 * ((down('KeyW') ? 1 : 0) - (down('KeyS') ? 1 : 0) - input.stick.y), 0.3, 1.45);
-    const g = topAt(P.x, P.z);
-    const alt = P.y - g;
-    const iF = clamp(1.37 + P.pitch, 0.34, 1.22) * fw;
-    const s = alt >= 11 ? 19 : 7;
-    const cy = Math.cos(P.yaw), sy = Math.sin(P.yaw);
-    P.x += (cy * e * 0.8 - sy * iF) * s * dt;
-    P.z += (-sy * e * 0.8 - cy * iF) * s * dt;
-    const r = Math.hypot(P.x, P.z); if (r > 168) { P.x *= 168 / r; P.z *= 168 / r; }
-    const vy = alt < 8 ? 6 : 10 + Math.max(0, -P.pitch) * 5.5;
-    P.y -= vy * dt;
-    P.diveSpeed = Math.hypot(s * iF, vy);
-    if (g > 10 && P.y < 25 + g - 10 && P.y - g < 12) {
-      // don't land on mesas: nudge to nearest free spot
-      const f = freeSpot(P.x, P.z); P.x = f.x; P.z = f.z;
-    }
+    const fw = D.reentry?.12:clamp(1 + 0.45 * ((down('KeyW') ? 1 : 0) - (down('KeyS') ? 1 : 0) - input.stick.y), 0.3, 1.45);
+    // Use the same swept capsule and step height on both sides of touchdown.
+    // Sampling the surface at the old XZ used to pop the player through a roof.
+    const before=P.y-floorAt(P.x,P.z,P.y);
+    const iF=clamp(1.37+P.pitch,.34,1.22)*fw;
+    const s=D.reentry?4.4:lerp(6.2,19,THREE.MathUtils.smoothstep(before,3,14));
+    const cy=Math.cos(P.yaw),sy=Math.sin(P.yaw);
+    const vy=lerp(4.8,10+Math.max(0,-P.pitch)*5.5,THREE.MathUtils.smoothstep(before,1.2,11));
+    P.vx=(cy*e*.8-sy*iF)*s;P.vz=(-sy*e*.8-cy*iF)*s;
+    P.vy=-vy;P.ground=false;P.blockedX=P.blockedZ=false;
+    moveUnit(P,dt,.4,168);
+    const alt=Math.max(0,P.y-floorAt(P.x,P.z,P.y));
+    D.alt=alt;
+    P.diveSpeed=Math.hypot(P.vx,P.vz,vy);
     G.A?.setSkydive(clamp((P.diveSpeed - 6) / 16, 0, 1));
     // camera
     // Chase the wing leader until the final flare. Keep the camera out of terrain.
     const flight=THREE.MathUtils.smoothstep(alt,3.5,13);
     const since=D.t-D.jumpT;
     const chase=(4.25+Math.min(1,since*.85)*.84)*flight;
-    cam.position.set(P.x, P.y + 1.62, P.z);
+    // Level the view gradually over the braking arc. Look input still
+    // steers the raw dive vector. The last frame is also the first aim pose.
+    const level=THREE.MathUtils.smoothstep(alt,.08,5.65);
+    const aim=lerp(Math.max(-.245,P.pitch*.147),P.pitch,level);
+    cam.position.set(P.x,P.y+1.65-.03*level,P.z);
     _v.set(sy*Math.cos(P.pitch),-Math.sin(P.pitch)+.11,cy*Math.cos(P.pitch)).normalize();
     const space=Math.max(0,raycast(cam.position,_v,chase+.22)-.22);
     cam.position.addScaledVector(_v,space);
@@ -215,21 +218,26 @@ export function updateDrop(dt) {
         if(Math.random()<dt*60)G.FX.glow(_v,c,.18,.14,1);
       }
     }
-    cam.rotation.set(P.pitch, P.yaw, Math.sin(D.t * 1.3) * 0.015 - e * 0.05);
-    cam.fov = damp(cam.fov, 84 + clamp(vy - 10, 0, 8), 3, dt); cam.updateProjectionMatrix();
+    cam.rotation.set(aim,P.yaw,(Math.sin(D.t*1.3)*.015-e*.05)*level);
+    cam.fov=damp(cam.fov,lerp(settings.fov,84+clamp(vy-10,0,8),level),6,dt);
+    cam.updateProjectionMatrix();cam.updateMatrixWorld();
+    D.ready=alt<2.85&&!P.ground;
     // trail for formation mates + speed lines
     if (Math.random() < dt*16) G.FX.trail(_v.set(P.x + (Math.random() - 0.5) * 3, P.y - 2.5, P.z + (Math.random() - 0.5) * 3), [0.75, 0.8, 0.85], 0.4, 0.6);
     // teammates hold formation
     G.my.forEach((u, i) => {
-      if (u === P || !u.air) return;
+      if (u === P || !u.air || D.reentry) return;
       const side = i === 1 ? 1 : -1;
       u.x = damp(u.x, P.x + cy * 4.3 * side - sy * 6.7, 9, dt);
       u.z = damp(u.z, P.z - sy * 4.3 * side - cy * 6.7, 9, dt);
-      u.y = damp(u.y, P.y - 3.25, 9, dt);
+      const local=topAt(u.x,u.z);
+      // Flare separately over slopes, rooftops and any lower arrival deck.
+      const lift=lerp(.276,-3.25,THREE.MathUtils.smoothstep(alt,2.5,13));
+      u.y=Math.max(local+.33,damp(u.y,P.y+lift,9,dt));
       u.yaw = P.yaw;
       skyPose(u, dt, true);
     });
-    if (P.y <= g + 0.05) land();
+    if(P.ground)land();
   }
 }
 
@@ -246,21 +254,30 @@ function jump() {
 
 function land() {
   const D = G.drop, P = G.player;
-  P.air = false; P.landed = true; P.ground = true; P.vy = 0; P.vx = P.vz = 0;
-  P.y = topAt(P.x, P.z);
-  P.pitch = -0.06; P.shake = 0.03;
+  const cam=G.E.camera;
+  P.air=false;P.landed=P.ground=true;P.vy=0;
+  P.vx*=.58;P.vz*=.58;
+  P.pitch=cam.rotation.x;P.roll=cam.rotation.z;P.fovK=cam.fov;
+  P.eye=1.65;P.land=.41;P.shake=.008;P.arrival=G.t;
+  cam.position.set(P.x,P.y+P.eye,P.z);
+  cam.updateMatrixWorld();
+  D.ready=false;
   D.pilot.setVisible(false); D.phase = '';
   G.banner = null;
-  G.A?.landing(); G.A?.setSkydive(0);
+  G.A?.land(.38,footSurface(P)); G.A?.setSkydive(0);G.A?.setShipHum(0);
   G.FX.dust(_v.set(P.x, P.y, P.z), 10);
   if (G.ping) G.ping.until = Math.max(G.ping.until, G.t + 21);
+  if(D.reentry){
+    D.reentry=false;P.revivedAt=G.t;
+    toast('已重返战场  ·  与小队会合',2.2,'ult');return;
+  }
   toast('已着陆  ·  中键标点，按住中键下令', 2.4);
   // teammates drop on their goal near the player
   G.my.forEach((u, i) => {
     if (u === P) return;
-    const side = i === 1 ? 1 : -1;
-    const f = freeSpot(P.x + side * 4, P.z + 3);
-    u.goal = f; u.dropAfter = true;
+    // Stay in the current formation instead of snapping to a new point.
+    const f=freeSpot(u.x,u.z);
+    u.goal=f;u.dropAfter=true;
   });
 }
 
@@ -269,7 +286,7 @@ function skyPose(u, dt, jet) {
   u.char.root.position.set(u.x, u.y, u.z);
   u.char.root.rotation.y = u.yaw;
   u.char.update(dt, { speed: 0, moveAngle: 0, air: true, vy: -12, skydive: u.y - topAt(u.x, u.z) > 9 ? 1 : 0.3, jet, down: false, aimPitch: 0, firing: false, lod: Math.hypot(u.x - G.player.x, u.z - G.player.z, u.y-G.player.y) < (u.char.far?24:29) ? 0 : 1 });
-  if (Math.random() < dt*27) G.FX.trail(_v.set(u.x, u.y + 0.8, u.z), u.team === 0 ? [0.45, 0.75, 0.95] : [0.95, 0.55, 0.35], 0.5, 1.2);
+  if (u.y-topAt(u.x,u.z)>1.26&&Math.random() < dt*27) G.FX.trail(_v.set(u.x, u.y + 0.8, u.z), u.team === 0 ? [0.45, 0.75, 0.95] : [0.95, 0.55, 0.35], 0.5, 1.2);
 }
 
 // airborne bots (enemy squads after release, teammates after the player lands)
@@ -281,10 +298,14 @@ function updateLateBots(dt) {
       if (!u.dropAfter) continue;
       // descend fast to goal
       u.x = damp(u.x, u.goal.x, 3, dt); u.z = damp(u.z, u.goal.z, 3, dt);
-      u.y -= 12 * dt;
-      const g = topAt(u.x, u.z);
-      skyPose(u, dt, true);
-      if (u.y <= g + 0.05) { u.y = g; u.air = false; u.ground = true; u.dropAfter = false; u.fireTimer = 0.96; u.vx = u.vy = u.vz = 0; }
+      const g=topAt(u.x,u.z);
+      u.y=Math.max(g,u.y-dt*Math.min(13,3.7+Math.max(0,u.y-g)*1.04));
+      if(u.y<=g+.025){
+        u.y=g;u.air=u.dropAfter=false;u.ground=true;u.fireTimer=.96;
+        u.vx=u.vy=u.vz=0;u.arrival=G.t;
+        u.char.root.position.set(u.x,u.y,u.z);
+        G.A?.contact(u,footSurface(u),'fall');
+      }else skyPose(u,dt,true);
       continue;
     }
     if (!D || D.t < u.release) continue;
