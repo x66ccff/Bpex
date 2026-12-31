@@ -1,3 +1,4 @@
+import {assemble} from './assemblies.js';
 import * as THREE from 'three';
 const pi=Math.PI;
 const dark=0x262b33,steel=0x4b5967,silver=0x929d9d,cream=0xd9dbd0,ochre=0xe89a14,cold=0x178883;
@@ -7,6 +8,7 @@ function cable(B,points,r,c,m='metal',n=15){
   B.geo(new THREE.TubeGeometry(curve,n,r,8,false),0,0,0,c,m);
 }
 export function lift(W,y,S) {
+  return assemble('tower',()=>{
   // A maintenance jib reaches over the western container. Its base does
   // not extend out into the playable approach between the two sheds.
   const {B,D}=W, H=10.7;
@@ -74,8 +76,10 @@ export function lift(W,y,S) {
   D.quad(B.top,8.533,7.421,.457,0,.611,.191,D.hazard());
   cable(B,[[8.53,7.24,0],[8.53,6.98,0],[8.36,6.81,0],[8.37,6.55,0],[8.67,6.499,0],[8.76,6.72,0]],.068,steel);
   B.pop();
+  });
 }
 export function cooling(W,y,S) {
+  return assemble('tank',()=>{
   const {B,D}=W;
   B.push(17.582,y,16.13);
   for(let j=0;j<2;j++){
@@ -109,5 +113,6 @@ export function cooling(W,y,S) {
   cable(B,[[0,4,.75],[0,4.26,1.38],[.42,4.456,1.48],[2.31,4.422,1.45],[3.662,4.459,1.479],[4.193,4.46,2.191],[4.273,4.46,3.214]],.154,cream,'paint',29);
   S.solid(W,1.973,4.285,1.468,4.125,.31,.295,{kind:'metal',noAO:true});
   B.pop();
+  });
 }
 const iron=i=>i===0?0x188981:0xbdb9a8;

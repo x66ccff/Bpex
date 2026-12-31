@@ -1,3 +1,4 @@
+import {assemble} from './assemblies.js';
 // Working settlements of the Red Sand basin. The plan also drives terrain pads,
 // landing goals, map labels, ground acoustics, interior light probes and loot.
 import * as THREE from 'three';
@@ -29,13 +30,16 @@ function placard(W,label,x,y,z,a,width,bg='#202933'){
   D.quad(B.top,x,y,z,a,width,width*.227,D.text(label,{bg,fg:'#fff4d4',stripe:'#e78023',w:496,h:112,font:'900 83px Bahnschrift,Arial'}));
 }
 function pier(W,x,z,h,w=.43) {
+  return assemble('column',()=>{
   const B=W.B;
   B.box(w,h+.25,w,x,h*.5-.125,z,steel,'metal',{grad:.27});
   B.box(w+.34,.56,w+.34,x,.11,z,0x8b8274,'concrete',{grad:.4});
   B.box(w+.044,.19,w+.04,x,.83,z,safety,'paint');
   S.solid(W,x,-.19,z,w,h+.19,w,{kind:'metal'});
+  });
 }
 function tube(W,x,z,y,length,r,c,along=true){
+  return assemble('beam',()=>{
   const B=W.B;
   B.push(x,y,z,along?0:H);
   B.cyl(r,r,length,0,0,0,c,'paint',{rz:H,seg:12});
@@ -46,8 +50,10 @@ function tube(W,x,z,y,length,r,c,along=true){
     B.cyl(r+.079,r+.079,.05,q,0,0,zinc,'metal',{rz:H,seg:12});
   }
   B.pop();
+  });
 }
 function tank(W,x,z,h,r,c){
+  return assemble('tank',()=>{
   const B=W.B;B.push(x,0,z);
   B.cyl(r+.17,r+.31,.49,0,.12,0,0x847a6e,'concrete',{seg:20});
   B.cyl(r,r,h,0,h*.5,0,0xc4c4b6,'paint',{seg:24,grad:.32});
@@ -70,8 +76,10 @@ function tank(W,x,z,h,r,c){
     S.solid(W,xx,-.18,0,r/3.5,h+.56,wide*2,{kind:'tower'});
   }
   B.pop();
+  });
 }
 function canopy(W,x,z,rot,w,d,c){
+  return assemble('awning',()=>{
   const {B}=W;
   B.push(x,0,z,rot);
   const nx=12,nz=9, g=new THREE.PlaneGeometry(w,d,nx,nz);
@@ -98,10 +106,12 @@ function canopy(W,x,z,rot,w,d,c){
     }
   }
   B.pop();
+  });
 }
 
 
 function hangar(W,x,z,rot,w,d,c,label) {
+  return assemble('hangar',()=>{
   const {B}=W;
   const h=3.9, rise=Math.min(4.8,w*.234), foot=w*.5;
   B.push(x,0,z,rot);
@@ -159,10 +169,12 @@ function hangar(W,x,z,rot,w,d,c,label) {
     S.crate(W,i*(foot-1.6),i*d*.11,.12,1.1,1.66);
   }
   B.pop();
+  });
 }
 
 // Partly collapsed freight trestle, with an opening beneath it and offset spans.
 function trestle(W,x,z,rot,c){
+  return assemble('bridge',()=>{
   const B=W.B;
   B.push(x,0,z,rot);
   for(const side of [-1,1]){
@@ -198,8 +210,10 @@ function trestle(W,x,z,rot,c){
   }
   for(const i of [-1,1])S.cable(W,v(-1.91,4.8,i*2.5),v(1.91,4.1,i*2.5),1.72,.083);
   B.pop();
+  });
 }
 function antenna(W,x,z,c) {
+  return assemble('tower',()=>{
   const B=W.B;B.push(x,0,z);
   B.cyl(3.1,3.6,1.32,0,.52,0,0x938577,'concrete',{seg:12});
   B.cyl(1.64,2.28,8.7,0,5,0,0xd6d3bd,'paint',{seg:16});
@@ -220,10 +234,12 @@ function antenna(W,x,z,c) {
   B.cyl(.29,.72,1.04,0,5.99,0,c,'metal');
   B.sphere(.22,0,6.58,0,0,'glow:ff2a14:8');
   B.pop(); B.pop();
+  });
 }
 
 
 function drill(W,x,z,rot,c) {
+  return assemble('tower',()=>{
   const B=W.B;
   B.push(x,0,z,rot);
   B.box(8.2,.5,5.15,0,.01,0,0x938c7a,'concrete');
@@ -259,6 +275,7 @@ function drill(W,x,z,rot,c) {
   B.cyl(1.12,1.43,1.24,7.36,.59,0,steel,'metal');
   S.solid(W,7.36,0,0,2.04,1.24,2.04,{kind:'tower'});
   B.pop();
+  });
 }
 
 // Place structures directly in axis-aligned world space. The local industrial pieces
@@ -310,6 +327,7 @@ export function buildDistricts(map,create,names) {
       case 5:
         antenna(W,-7,1,c); break;
       case 6:
+        assemble('bridge',()=>{
         for(const a of [1,-1]){
           pier(W,-7+a*5.8,3,6.45,.62);pier(W,-7+a*5.8,5,6.45,.62);
           tube(W,-7,4+a*.57,6.36,18,.45,a>0?c:safety);
@@ -317,6 +335,7 @@ export function buildDistricts(map,create,names) {
         B.box(8.9,1.88,.38,-7,6.04,5.08,steel,'metal');
         placard(W,'NORTH  06',-7,6.02,5.29,0,7.4);
         S.solid(W,-7,5.1,5.08,8.9,1.88,.38,{kind:'metal',noAO:true});
+        });
         break;
       case 7:
         trestle(W,4,2,H,c);break;

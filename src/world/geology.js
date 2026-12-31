@@ -1,3 +1,4 @@
+import {assemble} from './assemblies.js';
 // Rock shelves and alluvial fans. Keep the shoulder of each road walkable.
 import * as THREE from 'three';
 import {heightAt,roadDist,pavedAt} from './terrain.js';
@@ -27,26 +28,30 @@ export function geology(create,footprints){
     // Keep a passage beside large shelves. Close fragments still add
     // texture but lie below ankle height and do not snag an incoming foot.
     const scree=ht>.87&&!freeAt(x,z,.68*Math.max(r,half)+1.14);
-    const model=zone(x,z).geo(rubble[k%6],x,h-.13*r,z,0xd2ac8e,'rock',{sx:r,sy:scree?.37:ht,sz:half,keepColor:true,ry:a,rz:rand.range(-.22,.22)});
-    if(scree)return;
-    if(ht>.87)traceSurface(model);
-    if(ht>.87)addBox(x-r*.67,z-half*.67,x+r*.67,z+half*.67,h-.66*r,h+ht*.438,{kind:'rock',noShot:true});
+    assemble('rock',()=>{
+      const model=zone(x,z).geo(rubble[k%6],x,h-.13*r,z,0xd2ac8e,'rock',{sx:r,sy:scree?.37:ht,sz:half,keepColor:true,ry:a,rz:rand.range(-.22,.22)});
+      traceSurface(model);
+      if(scree)return;
+      if(ht>.87)addBox(x-r*.67,z-half*.67,x+r*.67,z+half*.67,h-.66*r,h+ht*.438,{kind:'rock',noShot:true});
+    });
   }
   for(const [x,z,r,h] of shelves) {
     if(roadDist(x,z)<r+5 || !freeAt(x,z,r+1.55) || pavedAt(x,z))continue;
     const y=heightAt(x,z),rot=rand.range(-.4,.4);
     const B=zone(x,z);
-    const solid=B.geo(mesaGeometry(r,h+.9,x*.137+z,{radial:29,vseg:15,terraces:2+(rand()*3|0),topK:.94,broken:true}),x,y-.85,z,0xfacdad,'rock',{keepColor:true,ry:rot});
-    traceSurface(solid);
-    // Separate the talus, main ledge and narrow cap so players can use the steps.
-    for(let j=0;j<3;j++){
-      const f=[.95,.78,.57][j];
-      const t=[.14,.58,.94][j]*h;
-      for(let i=-2;i<=2;i++){
-        const w=r*f/5,u=2*i*w,extent=r*f*Math.sqrt(1-(.4*i)**2);
-        addBox(x+u-w,z-extent,x+u+w,z+extent,y-.96,y+t,{kind:'rock',noShot:true,noAO:i!==0||j!==0});
+    assemble('rock',()=>{
+      const solid=B.geo(mesaGeometry(r,h+.9,x*.137+z,{radial:29,vseg:15,terraces:2+(rand()*3|0),topK:.94,broken:true}),x,y-.85,z,0xfacdad,'rock',{keepColor:true,ry:rot});
+      traceSurface(solid);
+      // Separate the talus, main ledge and narrow cap so players can use the steps.
+      for(let j=0;j<3;j++){
+        const f=[.95,.78,.57][j];
+        const t=[.14,.58,.94][j]*h;
+        for(let i=-2;i<=2;i++){
+          const w=r*f/5,u=2*i*w,extent=r*f*Math.sqrt(1-(.4*i)**2);
+          addBox(x+u-w,z-extent,x+u+w,z+extent,y-.96,y+t,{kind:'rock',noShot:true,noAO:i!==0||j!==0});
+        }
       }
-    }
+    });
     const n=14+Math.floor(r*3);
     for(let i=0;i<n;i++){
       const a=rand()*6.28,rad=r*rand.range(.95,1.58),sz=r*rand.range(.065,.295);
@@ -61,9 +66,11 @@ export function geology(create,footprints){
     const ok=r>182 || (freeAt(x,z,w*.9) && roadDist(x,z)>6);
     if(!ok)continue;
     const y=heightAt(x,z);
-    const stone=zone(x,z).geo(rubble[i%6],x,y-1.25,z,0xf5d4bc,'rock',{sx:w,sy:w*rand.range(.56,1.12),sz:w*.8,ry:a,keepColor:true});
-    if (r-w<176)traceSurface(stone);
-    if(r<178)addBox(x-w*.72,z-w*.66,x+w*.72,z+w*.66,y-.67*w,y+w*.36,{kind:'rock',noShot:true});
+    assemble('rock',()=>{
+      const stone=zone(x,z).geo(rubble[i%6],x,y-1.25,z,0xf5d4bc,'rock',{sx:w,sy:w*rand.range(.56,1.12),sz:w*.8,ry:a,keepColor:true});
+      if (r-w<176)traceSurface(stone);
+      if(r<178)addBox(x-w*.72,z-w*.66,x+w*.72,z+w*.66,y-.67*w,y+w*.36,{kind:'rock',noShot:true});
+    });
     for(let k=0;k<6;k++)fragment(x+rand.range(-1,1)*w,z+rand.range(-1,1)*w,rand.range(.6,2.8),i+k);
   }
   // Riprap, sparse in the planted streets, dense along weathered banks.
@@ -101,8 +108,11 @@ export function groves(spots){
     }
   }
   spots.trees.push(...roots);
-  for(const {x,y,z,s} of spots.trees){
-    const r=.213*s;
-    addBox(x-r,z-r,x+r,z+r,y-.33,y+3.2*s,{kind:'trunk',noAO:true});
+  for(const plant of spots.trees){
+    const {x,y,z,s}=plant;
+    assemble('tree',()=>{
+      const r=.213*s;
+      plant.frame=addBox(x-r,z-r,x+r,z+r,y-.33,y+3.2*s,{kind:'trunk',noAO:true}).frame;
+    });
   }
 }

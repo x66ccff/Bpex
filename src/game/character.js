@@ -1,5 +1,5 @@
 import {armory} from './equip.js';
-import { contacts,footShade } from './contact.js';
+import { contacts,footShade,fallShade } from './contact.js';
 import { belt,pant,shin,boot } from './strides.js';
 import {torso,shoulder} from './outfit.js';
 import {kitMats,tailored} from './kit.js';
@@ -10,6 +10,7 @@ import {headgear} from './headgear.js';
 // instance owns its own bones. Procedural animation: gait with foot plant (2-bone IK), strafing/backpedal,
 // crouch, jump, skydive + jet flames, knocked-down kneel/crawl, recoil, aim pitch, flinch, death collapse.
 import * as THREE from 'three';
+import { settlePose,settleGun,brace,guideFall } from './tumble.js';
 import { distantBody } from './range.js';
 import { GeoBuilder } from '../world/geo.js';
 import { triplanar } from '../render/materials.js';
@@ -335,11 +336,12 @@ export class CharacterFactory {
       m.customProgramCacheKey=()=>key+'|suit';
       m.onBeforeCompile=(shader,renderer)=>{
         previous.call(m,shader,renderer);
-        shader.vertexShader='attribute float guardSide; varying float vGuard;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+        shader.vertexShader='attribute float guardSide; varying float vGuard; varying vec3 vPanel;\n'+shader.vertexShader.replace('#include <project_vertex>',`
           #include <project_vertex>
+          vPanel=transformed;
           vGuard=guardSide*(.54+.46*smoothstep(.72,1.39,position.y))*smoothstep(.48,5.5,-mvPosition.z);
         `);
-        shader.fragmentShader='varying float vGuard;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
+        shader.fragmentShader='varying float vGuard; varying vec3 vPanel; uniform vec4 uStrike; uniform vec4 uPlate;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
           float rim=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.);
           float shade=1.-smoothstep(.015,.26,max(max(outgoingLight.r,outgoingLight.g),outgoingLight.b));
           outgoingLight+=shade*diffuseColor.rgb*.182;
@@ -347,6 +349,16 @@ export class CharacterFactory {
           vec3 bounce=vGuard<0.?vec3(.026,.509,.681):vec3(1.072,.068,.035);
           float edgeLight=pow(1.-max(dot(normal,normalize(vViewPosition)),0.),1.72);
           outgoingLight+=abs(vGuard)*bounce*(.046+.56*edgeLight)*(.86+.14*normal.y)*(.76+.24*shade);
+          if(uStrike.w<1.){
+            float t=uStrike.w,broken=uPlate.w;
+            vec3 d=vPanel-uStrike.xyz;
+            float r=length(d);
+            float wave=abs(r-(.043+(.262+.144*broken)*sqrt(t)));
+            float arc=1.-smoothstep(.022,.12,wave);
+            float pulse=(.78+.69*broken)*(1.-t)*(1.-.77*t);
+            float fresnel=.046+1.17*edgeLight;
+            outgoingLight+=uPlate.rgb*fresnel*(.24*exp(-r*15.)+arc)*pulse;
+          }
           #include <opaque_fragment>
         `);
       };
@@ -395,6 +407,10 @@ const DOWN = new V3(0, -1, 0);
 const HAND_REST=[new Q().setFromEuler(new THREE.Euler(-1.45,0,-1.25,'XZY')),
                  new Q().setFromEuler(new THREE.Euler(-1.45,0,1.25,'XZY'))];
 const MAGWELL = new V3(-.075,-.11,-.029);
+// A length of webbing under load connects the sling eye to the shoulder.
+const web=new THREE.CylinderGeometry(.018,.018,1,7);
+const cloth=new THREE.MeshStandardMaterial({color:0x242025,roughness:.87});
+const upAxis=new THREE.Vector3(0,1,0);
 const HOLSTER_Q = new Q().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new V3(-.8,-.6,0),new V3(0,0,1),new V3(-.6,.8,0)));
 const qe = (x, y, z, out = _q1) => out.setFromEuler(_e.set(x, y, z, 'YXZ'));
 function worldQuat(o, out) { _m3.extractRotation(o.matrixWorld); return out.setFromRotationMatrix(_m3); }
@@ -430,6 +446,43 @@ function ik2(upper, lower, target, pole, a, b, poleSign, outU, outL) {
   outL.copy(_qU).invert().multiply(_qL);
 }
 
+// Lift a joint out of the supporting surface by swinging its parent,
+// preserving the length and twist of the segment. In a fall the upper
+// segment meets the ground first, then the wrist or heel can roll out.
+function contactJoint(bone,end,height,support,rootY,rest=0,palm=false){
+  const p=_v1.setFromMatrixPosition(bone.matrixWorld);
+  const q=end?_v2.setFromMatrixPosition(end.matrixWorld):_v2.set(0,palm?-.019:-.058,palm?-.124:-.177).applyMatrix4(bone.matrixWorld);
+  const axis=_v3.subVectors(q,p),len=axis.length();
+  if(len<.001)return;
+  axis.multiplyScalar(1/len);
+  const target=_v4;
+  let changed=false;
+  for(let i=0;i<5;i++){
+    const floor=support?support(q.x,q.z,rootY,.028):rootY;
+    let next=floor+height;
+    if(q.y>=next){
+      const weight=i?0:rest;
+      // A heel or wrist hanging over a ledge drops until the joint
+      // reaches its limit. A planted segment stays on its own tread.
+      next=lerp(q.y,Math.max(next,p.y-.774*len),weight);
+    }
+    const move=Math.abs(next-q.y)>.0002;
+    if(move){
+      const y=clamp((next-p.y)/len,-.999,.999);
+      target.subVectors(q,p);target.y=0;
+      if(target.lengthSq()<1e-6)target.z=-1;
+      target.normalize().multiplyScalar(Math.sqrt(1-y*y));target.y=y;
+      q.copy(p).addScaledVector(target,len);
+    }
+    if(!brace(p,q,rootY,len,height*.64)&&!move)break;
+    changed=true;
+  }
+  if(!changed)return;
+  target.subVectors(q,p).normalize();
+  _q1.setFromUnitVectors(axis,target).multiply(worldQuat(bone,_q2));
+  setWorldQuat(bone,_q1);bone.updateMatrixWorld(true);
+}
+
 let _slot = 0;
 class Character {
   constructor(variant, opts = {}) {
@@ -447,8 +500,24 @@ class Character {
     this.restPos = variant.defs.map((d) => d.lpos);
     this.restQ = variant.defs.map((d) => d.lquat);
     this.skeleton = new THREE.Skeleton(bones, variant.inverses);
+    // The three suit materials share compiled programs and textures. Keep
+    // the hit position on this rig so two bots in the same kit stay isolated.
+    this.struck=new THREE.Vector4(0,0,0,1);
+    this.tint=new THREE.Vector4();
     const bind = (parts,visible) => parts.map(p=>{
       const m = new THREE.SkinnedMesh(p.geometry, p.material);
+      if(p.geometry.attributes.guardSide){
+        const base=p.material;
+        const suit=m.material=new THREE.MeshStandardMaterial({
+          roughness:base.roughness,metalness:base.metalness,vertexColors:true
+        });
+        suit.customProgramCacheKey=base.customProgramCacheKey;
+        suit.onBeforeCompile=(s,r)=>{
+          base.onBeforeCompile(s,r);
+          s.uniforms.uStrike={value:this.struck};
+          s.uniforms.uPlate={value:this.tint};
+        };
+      }
       m.bind(this.skeleton, IDENT);
       m.castShadow = p.shadow; m.receiveShadow = p.shadow;
       m.boundingSphere = new THREE.Sphere(new V3(0, 0.9, 0), 1.8);
@@ -460,6 +529,8 @@ class Character {
     this.low=bind(variant.far,false);
     this.far=false;
     this.gear=variant.gear.issue(bones,variant.accent);
+    this.strap=new THREE.Mesh(web,cloth);
+    this.strap.visible=false;bones[CHEST].add(this.strap);
     // animation state
     this.t = Math.random() * 100;
     this.phase = Math.random();
@@ -467,7 +538,7 @@ class Character {
       fall:0,stand:0,slide:0,help:0,aided:0,turn:0,load:0,yaw:0,land:0 };
     this.back = false;
     this.rec = { x: 0, v: 0 };
-    this.fl = { x: 0, v: 0, dir: 1, last: 0 };
+    this.fl={front:1,side:0,dir:1,power:.72,head:0,edge:.31,fold:0,heavy:0,hand:0};
     this.blink=this.t+1.82+Math.random()*2;
     this.fireT = 9; this.flashT = 0; this.flashRoll = 0;
     this.reloadT = 0;
@@ -483,10 +554,18 @@ class Character {
 
   // ------------------------------------------------------------ public API
   muzzleWorld(out = new V3()) { return out.copy(MUZZLE).applyMatrix4(this.bones[GUN].matrixWorld); }
+  portWorld(out,velocity){
+    const m=this.bones[GUN].matrixWorld;
+    velocity.set(1,.37+.33*Math.random(),.26*Math.random()-.11).transformDirection(m).multiplyScalar(2.1+Math.random()*.5);
+    return out.set(.03,.047,-.03).applyMatrix4(m);
+  }
   headWorld(out = new V3()) { return out.set(0, 0.145, 0).applyMatrix4(this.bones[HEAD].matrixWorld); }
   chestWorld(out = new V3()) { return out.set(0, 0.1, 0).applyMatrix4(this.bones[CHEST].matrixWorld); }
   setVisible(v) { this.root.visible = !!v; }
-  dispose() { this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose(); }
+  dispose() {
+    this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose();this.contact.pad?.dispose();
+    for(const m of this.meshes.concat(this.low))if(m.geometry.attributes.guardSide)m.material.dispose();
+  }
 
   // Keep the elbow attached below the eye plane as the torso spins.
   // Re-solve around the world-space wrist so knuckles stay on target.
@@ -556,8 +635,33 @@ class Character {
     this._impactFrame=-1;
   }
 
+  // Decompose a blow in the target's frame. Shoulder torque depends on
+  // the ray's offset from the spine, so front and rear hits twist oppositely.
+  strike(point,tint,broken){
+    // Use posed object space. An arm raised across the face should light
+    // the visor instead of the hip next to it in the bind pose.
+    const p=_v1.copy(point).applyMatrix4(_m2.copy(this.root.matrixWorld).invert());
+    this.struck.set(p.x,p.y,p.z,0);
+    const col=new THREE.Color(tint);
+    this.tint.set(col.r,col.g,col.b,broken?1:0);
+  }
+
+  takeHit(t,from,point,power,head){
+    const x=t.x-from.x,z=t.z-from.z,k=1/(Math.hypot(x,z)||1);
+    const c=Math.cos(t.yaw),s=Math.sin(t.yaw),f=this.fl;
+    f.front=(s*x+c*z)*k;f.side=(c*x-s*z)*k;
+    const spin=point?((point.z-t.z)*x-(point.x-t.x)*z)*k*4.36:-.32;
+    f.edge=clamp(spin,-1,1);
+    f.dir=Math.sign(f.edge||-f.side||1);
+    f.heavy=sstep(.492,1.14,power);
+    f.hand=Math.abs(f.edge)>.185?Math.sign(f.edge):Math.abs(f.side)>.46?-Math.sign(f.side):-1;
+    f.fold=point&&!head?clamp((1.284+t.y-point.y)*4.11,0,1):0;
+    f.power=power/(1+Math.max(0,power-.77)*.64);f.head=head?1:0;
+  }
+
   update(dt, st = {}) {
     this.releaseViewArms();
+    if(this.struck.w<1)this.struck.w+=(this.struck.w?dt:Math.min(.012,dt))/(this.tint.w?.115:.078);
     if (st.firing) this._pendingFire = true;
     this._acc += dt;
     this._frame++;
@@ -573,6 +677,12 @@ class Character {
         m.castShadow=shadow && !m.material.isMeshBasicMaterial;
       }
     }
+    const kit=this.gear;
+    if(st.cut&&!lod&&!kit.blade)kit.armBlade();
+    if(kit.blade){
+      kit.blade.visible=!lod&&!!st.cut;
+      for(let j=0;j<3;j++)kit.pieces[j].visible=!lod&&!st.cut;
+    }
     if (lod >= 2 && (this._frame + this._slot) % 3 !== 0 && !this._pendingFire && !(st.dead && this.deadT < 1)) return;
     const step = Math.min(this._acc, 0.1);
     this._acc = 0;
@@ -581,13 +691,20 @@ class Character {
     this._pendingFire = false;
   }
 
-  _startDeath() {
+  _startDeath(shot,landing) {
     this.deadT = 0;
     this.fromKnee=this.s.down>.48;
     this.deadDir = this.toppled?1:this.fromKnee?-1:Math.random() < 0.6 ? 1 : -1;
     this.deadSide = this.toppled?1:Math.random() < 0.5 ? -1 : 1;
+    this.finalImpact=shot&&!this.toppled&&!this.fromKnee;
+    if(this.finalImpact){
+      this.deadSide=Math.abs(this.fl.side)>.38?Math.sign(this.fl.side):-this.fl.hand;
+      this.deadDir=Math.sign(this.fl.front-.52*this.fl.fold)||1;
+    }
     this.deadH0 = this.bones[HIPS].position.y;
     this.deadYaw0 = this._hipsYaw || 0;
+    guideFall(this,landing);
+    this.splay=Math.sin(this.t*13.16+this.deadYaw0*5.1+this.root.rotation.y*13.641);
     // gun: from current pose (root-local) to lying on the ground beside the body
     const root = this.root;
     root.updateMatrixWorld(true);
@@ -595,7 +712,7 @@ class Character {
     this._gunDropA.multiplyMatrices(_m2, this.bones[GUN].matrixWorld);
     const side = this.deadSide;
     _q1.setFromEuler(_e.set(0, (Math.random() - 0.5) * 1.6 + side * 0.5, PI / 2, 'YXZ'));
-    this._gunDropB.compose(_v1.set(0.38 * side, 0.03, -0.25 * this.deadDir + 0.1), _q1, ONE);
+    this._gunDropB.compose(_v1.set(.679 * side, .043, -.122 * this.deadDir - .059), _q1, ONE);
   }
 
   _animate(dt, st, lod) {
@@ -654,22 +771,34 @@ class Character {
       this._recYaw = (Math.random() - 0.5) * 0.04;
     } else this.fireT += dt;
     this.reloadT = st.reloading ? this.reloadT + dt : 0;
-    const flin = clamp(st.flinch || 0, 0, 1);
-    if (flin > this.fl.last + 0.05) { this.fl.v += 9 * (flin - this.fl.last + 0.3); this.fl.dir = Math.random() < 0.5 ? -1 : 1; }
-    this.fl.last = flin;
-    // springs (recoil, flinch)
-    for (const [sp, k, c] of [[this.rec, 520, 30], [this.fl, 260, 18]]) {
-      const n = Math.max(1, Math.ceil(dt / 0.008)), h = dt / n;
-      for (let i = 0; i < n; i++) { sp.v += (-k * sp.x - c * sp.v) * h; sp.x += sp.v * h; }
-    }
-    const rec = this.rec.x, fl = this.fl.x + flin * 0.15;
-    if (st.dead) { if (this.deadT < 0) this._startDeath(); this.deadT += dt; } else this.deadT = -1;
+    const n=Math.max(1,Math.ceil(dt/.008)),h=dt/n,r=this.rec;
+    for(let i=0;i<n;i++){r.v+=(-520*r.x-30*r.v)*h;r.x+=r.v*h}
+    const rec=r.x;
+    // Only the upper-body impulse briefly holds at full extension. The
+    // player's input, shot cadence and locomotion keep moving. Hit tests follow the posed suit.
+    const f=this.fl,elapsed=(1-clamp(st.flinch||0,0,1))*.25;
+    const pulse=elapsed<.25?(.48+.52*sstep(0,.026,elapsed))*(1-sstep(.044,.146,elapsed))
+      -.154*sstep(.124,.177,elapsed)*(1-sstep(.177,.249,elapsed)):0;
+    const force=pulse*f.power*(1-.54*S.down)*(1-(st.pair?.blend||0));
+    // The struck shoulder gives first. The stock and support hand lag, then
+    // the trunk takes the load. Readable from the shooter's point of view
+    // without applying a lateral impulse to the movement capsule.
+    const jolt=force*(.23+.77*f.heavy)*(1-f.fold*.62);
+    const buckleArm=f.hand*(1-.79*Math.abs(f.side))*(1-.36*f.head);
+    const drag=elapsed<.25?f.power*(.171+.829*f.heavy)*(1-.67*S.down)*(1-(st.pair?.blend||0))*
+      sstep(.013,.074,elapsed)*(1-sstep(.084,.209,elapsed)):0;
+    const fl=force*(f.front*(1-.67*f.fold)-.69*f.fold);
+    const tilt=force*(-f.side*.282+.092*f.edge)+buckleArm*(jolt*.153+drag*.086);
+    const torque=force*(f.edge*.393-f.side*.144)+buckleArm*(jolt*.185+drag*.048);
+    const nod=force*(.44+.56*f.head)+.3*f.head*f.power*Number(elapsed<.04)*(1-sstep(0,.04,elapsed));
+    if (st.dead) { if (this.deadT < 0) this._startDeath(st.flinch>.64,st.landing); this.deadT=st.collapse??(this.deadT+dt); } else this.deadT = -1;
     const dT = this.deadT;
+    const stun=dT>=0&&this.finalImpact?(sstep(0,.094,dT)*(1-sstep(.124,.41,dT)))*(.59+.41*f.heavy):0;
     const wDead = dT < 0 ? 0 : sstep(0, 0.3, dT);
     const wantSprint = v > 6.65 && !st.focus && this.fireT > 0.6 && !st.crouch && !st.down && !st.reloading && !inAir ? 1 : 0;
     S.sprint += (wantSprint - S.sprint) * kf(6);
     const sky = S.sky, down = S.down*(1-(pose?.rise||0)), crouch = S.crouch, air = S.air * (1 - sky);
-    const sling=st.down?sstep(.047,.508,S.fall):S.stand?1-sstep(.186,.787,S.stand):down;
+    const sling=st.down?sstep(.07,.47,S.fall):S.stand?1-sstep(.186,.787,S.stand):down;
     const hw=Math.max(sky,sling,help,pose?.sling||0)*(1-wDead);
     const hold=(1-sky)*(1-Math.max(weight,sling))*(1-wDead);
     const ready=!st.portrait && !st.reloading && !st.down && (st.focus||this.fireT<.63);
@@ -730,10 +859,15 @@ class Character {
     let hz=stride*.026*Math.sin(hyaw)+.038*Math.sin(cycle*2)*runW*wL*hold-.032*S.load;
     hx=lerp(hx,-.038*sideHit*(1-S.crawl)+.057*limp,down)+sideHit*(.072*buckle+.034*impact);
     hz=lerp(hz,.093+.015*heave+.023*crawl*Math.sin(2*TAU*ph),down)+.073*buckle-.056*impact;
+    // A lagging weight transfer follows the shoulder impulse, most visible
+    // on low shots. Keep the support foot locked and springs independent.
+    const brace=elapsed<.24?f.power*sstep(.008,.061,elapsed)*(1-sstep(.058,.171,elapsed))*hold:0;
+    hy-=brace*(.011+.105*f.fold)+drag*.033;hx+=brace*f.side*.032-drag*buckleArm*.014;hz+=brace*f.front*.028;
+    hx-=brace*f.fold*f.hand*.055;
     const fwdComp=-mz;
     let lean=.05+wL*(.064+.17*runW)*fwdComp+.132*S.sprint+.255*crouch+
       .12*S.load+.071*air+.102*S.land;
-    lean+=.114*sideStep*wL*(1-slide)-.447*blast+tossW*(-.193*wind+.397*cast);
+    lean+=brace*f.fold*.078+.114*sideStep*wL*(1-slide)-.447*blast+tossW*(-.193*wind+.397*cast);
     hipsYaw+=tossW*(-.27*wind+.57*cast);
     lean=lerp(lean,-.172,slide);
     lean=lerp(lean,.465+.042*Math.sin(t*6.38),help);
@@ -750,15 +884,28 @@ class Character {
     }
     let hipsRX=-lean;
     if (dT >= 0) {
-      const eD = sstep(0, 0.4, dT), eF = Math.pow(clamp((dT - 0.1) / 0.6, 0, 1), 2);
-      const dd = this.deadDir;
-      hy = lerp(this.deadH0, this.fromKnee?.371:.56, eD);
-      hy = lerp(hy, 0.17, eF);
-      if (dT > 0.7) hy += 0.035 * Math.exp(-(dT - 0.7) * 9) * Math.abs(Math.sin((dT - 0.7) * 22));
-      hz = 0.75 * eF * dd;
-      hipsRX = lerp(this.fromKnee?-1:-.25 * eD, dd * 1.5, eF);
-      hipsYaw = lerp(this.deadYaw0, this.deadYaw0 + this.deadSide * 0.25, eF);
-      roll = this.deadSide * 0.12 * eF;
+      const side=this.deadSide,dd=this.deadDir;
+      const sit=sstep(.037,.422,dT),land=sstep(.281,.596,dT);
+      const fall=clamp((dT-.057)/.551,0,1)**1.89;
+      const shock=Math.max(0,dT-.594),settle=Math.sin(shock*32)*Math.exp(-shock*16);
+      const catchLeg=Math.sin(Math.PI*sstep(.107,.603,dT));
+      hy=lerp(this.deadH0,this.fromKnee?.369:.581,sit);
+      hy=lerp(hy,.173,land)+.073*Math.max(0,settle);
+      hx+=side*(.172*land+.112*catchLeg);
+      hz=(this.fromKnee?.07:0)*(1-land)+dd*(.664*land+.076*catchLeg);
+      hipsRX=lerp(this.fromKnee?-1:-.327*catchLeg,dd*1.532,fall)-dd*.152*settle;
+      hipsYaw=this.deadYaw0+side*(.54*land+.233*catchLeg);
+      roll=side*(.183*land+.317*catchLeg+.143*settle);
+      if(stun>0){
+        // Let the upper body rotate before the hips meet the floor. The
+        // contact solver still owns the landing, including steps and slopes.
+        hy-=stun*.061;
+        hx+=side*stun*.106;
+        hz+=dd*stun*.097;
+        hipsRX+=dd*stun*(.32+.213*air);
+        hipsYaw+=side*.348*stun;
+        roll-=side*(.262+.139*air)*stun;
+      }
       if(this.toppled){
         const land=sstep(0,.28,dT);
         hx=-.271-.074*land;hy=lerp(this.deadH0,.174,land)+.017*Math.sin(27*dT)*Math.exp(-9*dT);
@@ -775,25 +922,27 @@ class Character {
     const follow=(.116*thrust+.043*stride)*(.83+.61*runW)*(1-.74*sight);
     const counter = (blade-hipsYaw+follow+.134*S.turn*hold)*aimOn*(1-down*.59)
       +.208*sideHit*buckle-.134*limp-.164*help+tossW*(-.44*wind+.88*cast)-.087*blast;
+    const cut=st.cut,travel=cut?cut.side*(2*sstep(.058,.281,cut.age)-1)*cut.load:0;
     const pitchUse = S.pitch * aimOn * (1 - weight*.94);
     const breath = Math.sin(t * 1.9) * .016 * (1 + runW) + .017*heave*down;
     const leanComp = (lean - 0.04) * 0.31 * hold * (1 - S.sprint) * (1 - crouch * 0.4);
     const deadSlump = dT >= 0 ? sstep(0, 0.5, dT) : 0;
-    qe(pitchUse * 0.25 + breath * .4 - down*.259 - .14*slide + sky * 0.1 + deadSlump * -0.15 * this.deadDir,
-      counter * 0.45, fl * 0.08 * this.fl.dir - roll * .55 * hold+.077*limp+.073*help, b[SPINE].quaternion);
-    qe(pitchUse * 0.3 + breath + leanComp + rec * 0.03 + fl * .22 - down*.197 - slide*.137 + sky * 0.15,
-      counter * 0.55 + fl * 0.15 * this.fl.dir + (this._recYaw || 0) * rec, -roll*.38*hold+.039*stride+.035*quiet*Math.cos(t*1.08)-sideHit*.09*impact, b[CHEST].quaternion);
+    qe(fl*.079+pitchUse * 0.25 + breath * .4 - down*.259 - .14*slide + sky * 0.1 + deadSlump*(-.049-.101*down)*this.deadDir,
+      counter*.45+torque*.31, tilt*.52 - roll * .55 * hold+.077*limp+.073*help, b[SPINE].quaternion);
+    qe(pitchUse * 0.3 + breath + leanComp + rec * 0.03 + fl * .183 - force*f.fold*.099 - down*.197 - slide*.137 + sky * 0.15,
+      counter*.55-.56*travel+torque*.69+(this._recYaw||0)*rec, tilt*.48-roll*.38*hold+.039*stride+.035*quiet*Math.cos(t*1.08)-sideHit*.09*impact, b[CHEST].quaternion);
     qe(down*(.402-.137*impact)+sky*.2,-.11*limp,.1*limp, b[NECK].quaternion);
     if(pose){
       b[SPINE].quaternion.slerp(qe(-.08,pose.shoulder*.37,-roll*.26,_q1),pose.blend);
       b[CHEST].quaternion.slerp(qe(pose.chest,pose.shoulder*.63,-roll*.41,_q1),pose.blend);
       b[NECK].quaternion.slerp(qe(.06,0,0,_q1),pose.blend);
     }
-    const shrug = Math.sin(t * 1.6) * .012+.058*thrust-.054*stride;
-    qe(0,-rec*.02-.345*sight-.23*down-.18*help,-shrug-.201*sight+down*.176,b[CLAV_L].quaternion);
-    qe(0,-.06*hold-rec*.04+.19*sight+.23*down+.18*help,shrug+.324*sight-down*.176,b[CLAV_R].quaternion);
+    const shrug = force*.132+jolt*.063+Math.sin(t * 1.6) * .012+.058*thrust-.054*stride;
+    qe(0,-rec*.02-.345*sight-.23*down-.18*help,-shrug-.173*force*f.edge-.113*jolt*buckleArm-.201*sight+down*.176,b[CLAV_L].quaternion);
+    qe(0,-.06*hold-rec*.04+.19*sight+.23*down+.18*help,shrug-.173*force*f.edge-.113*jolt*buckleArm+.324*sight-down*.176,b[CLAV_R].quaternion);
 
     root.updateMatrixWorld(true);
+    if(st.landing)settlePose(this,st.landing);
     worldQuat(root, _qRoot);
 
     // ---------------- head (aim-stabilised, blended with FK)
@@ -802,9 +951,9 @@ class Character {
       qe(down*(.531+.12*heave+.158*S.crawl+.226*S.aided-.154*impact) + sky * 0.95 + (dT >= 0 ? 0.15 : 0), dT >= 0 ? this.deadSide * 0.8 * wDead : down*(.242*Math.sin(t*1.45)+.146*sideHit-.162*limp),
         dT >= 0 ? this.deadSide * 0.2 * wDead : 0, _q2);
       if (wAim > 0.001) {
-        _q3.copy(_qRoot).multiply(qe(S.pitch*.85+fl*.3-.081*runW*hold-.064*S.load+.021*c2*wL-.17*help,
-          quiet*(.133*Math.sin(t*.95)+.083*Math.sin(t*1.58))+.15*S.turn*(1-sight)+.024*thrust,
-          .044*stride+.093*S.turn-.07*help, _q4));
+        _q3.copy(_qRoot).multiply(qe(S.pitch*.85+fl*.12+nod*(f.front*.313-.152*f.fold)-.081*runW*hold-.064*S.load+.021*c2*wL-.17*help,
+          torque*(.6+f.head*.71)+quiet*(.133*Math.sin(t*.95)+.083*Math.sin(t*1.58))+.15*S.turn*(1-sight)+.024*thrust,
+          tilt+nod*.129*f.edge+.044*stride+.093*S.turn-.07*help, _q4));
         worldQuat(b[NECK], _q4).invert().multiply(_q3);
         _q2.slerp(_q4, wAim);
       }
@@ -849,7 +998,7 @@ class Character {
       _v3.add(_v4.set(-0.03, -0.04, 0.05).multiplyScalar(S.reload));
       _q2.copy(_qRoot).multiply(qe(S.pitch * 0.65, 0, 0, _q4));
       gunPos.copy(_v3).applyQuaternion(_q2).add(_v2);
-      gunQ.copy(_qRoot).multiply(qe(S.pitch + rec * 0.07 + swayP + fl * 0.1, swayY + (this._recYaw || 0) * rec, 0, _q4));
+      gunQ.copy(_qRoot).multiply(qe(S.pitch + rec * 0.07 + swayP + fl*.244-force*(.149+.128*f.fold),swayY+(this._recYaw||0)*rec+torque*(.696-.17*f.head)+drag*buckleArm*.083,tilt-.192*force+drag*buckleArm*.221,_q4));
       if (sight>.001) {
         // Match the iron sight plane to the leading eye. Shorten the reach if
         // a backwards step would take the fore-end beyond the wrist.
@@ -861,6 +1010,10 @@ class Character {
         const length=_v4.length();
         if(length>.549)_v3.addScaledVector(_v4,.549/length-1);
         gunPos.lerp(_v3,sight);
+      }
+      if(drag>0){
+        gunQ.multiply(qe(-drag*.139,0,-drag*buckleArm*.075,_q4));
+        gunPos.addScaledVector(_v4.set(-.029*buckleArm,-.084,.052).applyQuaternion(_qRoot),drag);
       }
       if(!st.portrait)gunQ.multiply(qe(-.127*(1-sight),.154*(1-sight),-.024,_q4));
       if (S.sprint > 0.001) { _q2.copy(_qRoot).multiply(qe(-.428+.15*thrust+.059*c2,.803+.18*swing,.39-.182*thrust, _q4)); gunQ.slerp(_q2, S.sprint); }
@@ -885,22 +1038,33 @@ class Character {
       if(hw>.001) {
         // Swing the muzzle down, keep the rifle outside the right shoulder
         // as it clears the helmet, then engage the pack mount.
-        _v4.set(.019,.122,this.variant.rig.holsterZ).applyMatrix4(chestM);
+        _v4.set(.029,.099,this.variant.rig.holsterZ-.018).applyMatrix4(chestM);
         worldQuat(b[CHEST],_q2).multiply(HOLSTER_Q);
         const arc=Math.sin(hw*PI);
         gunPos.lerp(_v4,hw);
-        gunPos.addScaledVector(_v5.set(.374,-.151,-.018).applyQuaternion(_qRoot),arc);
+        gunPos.addScaledVector(_v5.set(.257,-.141,-.019).applyQuaternion(_qRoot),arc);
         gunQ.slerp(_q2,hw);
-        _q4.copy(_qRoot).multiply(qe(-1.17,-.525,.405,_q1));
+        _q4.copy(_qRoot).multiply(qe(-1.09,-.478,.532,_q1));
         gunQ.slerp(_q4,arc*.878);
       }
       if (dT >= 0) {
-        const g = clamp(dT / 0.5, 0, 1), gg = g * g;
+        const g=clamp((dT-.032)/.478,0,1),gg=g*g;
         _m2.multiplyMatrices(root.matrixWorld, this._gunDropA).decompose(_v5, _q2, _v6);
         _m2.multiplyMatrices(root.matrixWorld, this._gunDropB).decompose(_v4, _q4, _v6);
+        if(st.landing)settleGun(_v4,_q4,root.position);
         gunPos.copy(_v5).lerp(_v4, gg);
-        gunPos.y += Math.sin(g * PI) * 0.06;
-        gunQ.copy(_q2).slerp(_q4, g);
+        gunPos.y+=Math.sin(g*PI)*.097+.071*Math.abs(Math.sin(29*Math.max(0,dT-.51)))*Math.exp(-9*Math.max(0,dT-.51));
+        gunPos.addScaledVector(_v3.set(.138*this.deadSide,-.119,.072*this.deadDir).applyQuaternion(_qRoot),stun);
+        gunQ.copy(_q2).slerp(_q4, Math.min(1,g*1.184));
+        gunQ.multiply(qe(-stun*.331,.42*this.deadSide*stun,.215*stun,_q1));
+      }
+      if(cut){
+        const w=cut.load,raise=Math.sin(Math.PI*sstep(.01,.361,cut.age));
+        const slope=[-.23,.34,-.531,-.013][cut.style];
+        gunPos.set(.182*(1-w)+travel*.30,.084*raise-.143*travel*slope*cut.side-.039,-.389-.233*raise)
+          .applyQuaternion(_qRoot).add(_v2.setFromMatrixPosition(chestM));
+        gunQ.copy(_qRoot).multiply(qe(-.59-raise*.868+travel*slope*cut.side,
+          -travel*1.29,travel*.136,_q4));
       }
       const gb = b[GUN];
       _m2.copy(chestM).invert();
@@ -908,6 +1072,16 @@ class Character {
       worldQuat(b[CHEST], _q2).invert();
       gb.quaternion.copy(_q2).multiply(gunQ);
       gb.updateMatrixWorld(true);
+      const slingMesh=this.strap;
+      slingMesh.visible=!lod&&hw>.055&&dT<0&&!pose&&!sky;
+      if(slingMesh.visible){
+        const a=_v4.set(.172,.134,.006);
+        const b=_v5.set(.011,.04,-.042).applyMatrix4(gb.matrix);
+        slingMesh.position.lerpVectors(a,b,.5);
+        const v=b.sub(a);
+        slingMesh.scale.y=v.length();
+        slingMesh.quaternion.setFromUnitVectors(upAxis,v.normalize());
+      }
     }
 
     // ---------------- arms
@@ -921,7 +1095,7 @@ class Character {
         const L = side < 0;
         const ua = b[L ? UARM_L : UARM_R], la = b[L ? LARM_L : LARM_R], hd = b[L ? HAND_L : HAND_R];
         // FK pose (directions in chest frame)
-        const handHold=(1-sky)*(1-wDead)*(1-sstep(L?.041:.136,L?.419:.71,Math.max(sling,help)));
+        const handHold=(1-sky)*(1-wDead)*(1-sstep(L?.061:.457,L?.409:.803,Math.max(sling,help)));
         const wFK = 1 - handHold;
         if (wFK > 0.001) {
           _v2.set(0, 0, 0); _v3.set(0, 0, 0);
@@ -936,9 +1110,11 @@ class Character {
             else { _v2.addScaledVector(_v4.set(0.15, -0.85, -0.5 - cr * 0.4 * cyc), down); _v3.addScaledVector(_v4.set(0.05, -0.95, -0.3 - cr * 0.3), down); }
           }
           if (wDead > 0.001) {
-            const z = 0.2 * this.deadDir;
-            _v2.addScaledVector(_v4.set(side * 0.75, -0.62, z), wDead * 1.5);
-            _v3.addScaledVector(_v4.set(side * 0.4, -0.88, z + 0.1), wDead * 1.5);
+            const farArm=side===this.deadSide;
+            const flail=Math.sin(PI*sstep(.143,.72,dT));
+            const z=this.deadDir*(.078-.164*flail);
+            _v2.addScaledVector(_v4.set(side*(.72+.41*flail-.109*this.splay),farArm?-.527-.082*this.splay:-.75,z),wDead*1.84);
+            _v3.addScaledVector(_v4.set(side*(farArm?.886:.238+.153*this.splay),farArm?.412-.197*this.splay:-.846,z-.073),wDead*1.96);
           }
           if (_v2.lengthSq() < 1e-6) _v2.set(0, -1, 0);
           if (_v3.lengthSq() < 1e-6) _v3.set(0, -1, 0);
@@ -948,7 +1124,7 @@ class Character {
         }
         if (handHold > 0.001) {
           // grip targets
-          const socket=this.variant.gear.sockets[L?1:0];
+          const socket=(cut?this.gear.grips:this.variant.gear.sockets)[L?1:0];
           const hq=_q2.copy(gunQ).multiply(socket.quaternion);
           _v5.copy(socket.position).applyMatrix4(gunM);
           if (L && S.reload>.01 && st.reloading) {
@@ -996,6 +1172,7 @@ class Character {
         // Open, independently planted palms. Opposite hand and knee reach
         // together. Only the unloaded hand is allowed to lift or swing.
         let support=Math.max(help,sstep(.056+(side===sideHit?.11:0),.716,down))*(1-wDead)*(1-sky);
+        if(!L&&st.down)support*=sstep(.438,.829,sling);
         if(!lod){
           const open=support>.4||(!L&&toss>.507&&toss<.8);
           this.gear.pieces[L?4:3].visible=!open;
@@ -1043,7 +1220,7 @@ class Character {
 
     // ---------------- legs
     {
-      const legFK = Math.max(clamp(air + sky, 0, 1), dT >= 0 ? sstep(0.12, 0.5, dT) : 0);
+      const legFK = Math.max(clamp(air + sky, 0, 1), dT >= 0 ? sstep(.244,.608,dT) : 0);
       const cy = Math.cos(hyaw), sy = Math.sin(hyaw);
       const lat = lerp(.125, .162, crouch);
       const cross=-Math.sin(S.ma-hyaw),skate=Math.abs(cross);
@@ -1090,6 +1267,7 @@ class Character {
           tx=lerp(tx,gX,wL);tz=lerp(tz,gZ,wL);ty=lerp(ty,gy,wL);pitch=lerp(pitch,gp,wL);
         }
         let poleOut = lerp(.12+.134*sideStep*wL, .363, crouch), poleY = 0, kneeLock=0;
+        if(side===-f.hand)poleOut+=brace*f.fold*.62;
         if(slide>.001){
           const sx=L?-.191:.255,sz=L?-.746:-.146;
           tx=lerp(tx,sx*cy+sz*sy,slide);
@@ -1158,8 +1336,13 @@ class Character {
           }
           if (dT >= 0) {
             const w = sstep(0.12, 0.5, dT) * 1.5, dd = this.deadDir;
-            if (dd > 0) { _v4.addScaledVector(_v6.set(side * 0.15 + 0.05, -0.95, L ? -0.3 : -0.1), w); _v5.addScaledVector(_v6.set(side * 0.08, -0.95, L ? 0.35 : 0.1), w); }
-            else { _v4.addScaledVector(_v6.set(side * 0.18, -0.97, 0.12), w); _v5.addScaledVector(_v6.set(side * 0.05, -0.9, L ? 0.3 : 0.05), w); }
+            const bend=side===this.deadSide,flex=Math.sin(PI*sstep(.138,.691,dT));
+            if(air>.01){
+              _v4.z-=(bend?1.18:.29)*stun*air;
+              _v5.z+=(bend?.31:1.31)*stun*air;
+            }
+            _v4.addScaledVector(_v6.set(side*(bend?.479+.143*this.splay:.168),-.97,-(dd>0?(bend?.684:.197)+.36*flex:.032)),w);
+            _v5.addScaledVector(_v6.set(side*(bend?-.143:.187),-.95,(bend?.482:.097)+flex*.744),w);
           }
           if (_v4.lengthSq() < 1e-6) _v4.set(0, -1, 0);
           if (_v5.lengthSq() < 1e-6) _v5.set(0, -1, 0);
@@ -1178,7 +1361,26 @@ class Character {
       }
     }
 
-    footShade(this,lod===0&&!st.portrait&&!st.air&&!st.dead,weight);
+    if(st.dead){
+      const y=root.position.y, prone=this.deadDir<0;
+      // Let gravity finish the roll after impact. The trailing heel hits
+      // later. Keep only the leading knee flexed when lying on the back.
+      const rest=st.air?0:sstep(.571,.817,dT);
+      for(const j of [THIGH_L,THIGH_R]){
+        const bent=(j===THIGH_L?-1:1)===this.deadSide;
+        const drop=bent&&!st.air?sstep(.637,.873,dT):rest;
+        contactJoint(b[j],b[j+1],.112,st.floor,y,(prone?.852:bent?.239:.71)*drop);
+        contactJoint(b[j+1],b[j+2],.103,st.floor,y,drop);
+        contactJoint(b[j+2],null,.021,st.floor,y,prone?.62*drop:0);
+      }
+      for(const j of [UARM_L,UARM_R]){
+        contactJoint(b[j],b[j+1],.095,st.floor,y,.68*rest);
+        contactJoint(b[j+1],b[j+2],.077,st.floor,y,.89*rest);
+        contactJoint(b[j+2],null,.044,st.floor,y,rest*.662,true);
+      }
+    }
+    if(lod===0&&st.landing&&dT>.38)fallShade(this,st.floor);
+    else footShade(this,lod===0&&!st.portrait&&!st.air&&!st.dead,weight);
     // ---------------- jets, muzzle flash, antenna
     {
       const jw = S.jet;

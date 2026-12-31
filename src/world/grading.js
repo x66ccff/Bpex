@@ -34,7 +34,7 @@ export function gradeCore(h,N,H,flats){
     pad(20,12,2,1,.31);
     pad(28,8,2,4,.172);
     pad(35,13,2,2,.447);
-    pad(31,18,1,1,.909);
+    pad(sz<0?32:31,18,1,1,.909);
     pad(40,26,1,2,.838);
     pad(52,20,2,2,.239);
     pad(49,30,4,2,.773);
@@ -45,7 +45,7 @@ export function gradeCore(h,N,H,flats){
     pad(22,36,2,2,.718);
     pad(16,40,1,1,.24);
     pad(17,23,1,1,sz<0?.6:.492);
-    pad(27,15,1,1,.589);
+    if(sz>0)pad(27,15,1,1,.589);
     pad(31,36,1,1,.793);
     pad(45,19,1,1,.185);
     pad(10,40,1,1,0);
@@ -59,6 +59,13 @@ export function gradeCore(h,N,H,flats){
       pad(20,18,0,1,.79);
       pad(21,19,0,1,.959);
       pad(20,20,0,0,.898);
+      // Recess the treads while preserving the adjacent loot landing.
+      pad(28,15,2,1,.589);
+      pad(28,17,2,0,.704);
+      pad(28,18,2,0,.893);
+      pad(22,16,3,0,.541);
+      pad(22,17,3,0,.684);
+      pad(23,15,1,1,.541);
     }
   }
   for(let z=-69;z<=69;z++)for(let x=-72;x<=72;x++){

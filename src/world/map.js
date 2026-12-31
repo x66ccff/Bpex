@@ -1,3 +1,7 @@
+import {track,assemble,linkFrames,frames} from './assemblies.js';
+import {decks,roofs} from './access.js';
+import {groundDamage} from './debris.js';
+import {loadingDock} from './dock.js';
 import {buildLifts,lifts} from './access.js';
 import {relayDeck} from './apron.js';
 import {lift,cooling} from './yard.js';
@@ -46,6 +50,7 @@ export function planMap() {
 export function buildMap(E, onProgress = () => {}) {
   const M = E.M, scene = E.scene;
   const R = makeRng(4242);
+  track(MAP.pads,MAP.rooms,MAP.vents,MAP.beacons,decks,roofs,lifts);
   planMap();
   const terrain = buildTerrain(M);
   scene.add(terrain);
@@ -57,13 +62,12 @@ export function buildMap(E, onProgress = () => {}) {
   // ---- central relay + plaza ----
   {
     const W = newW();
-    const y = heightAt(0, 0);
-    W.B.box(30, 0.5, 30, 0, y - 0.18, 0, 0x8e8a82, 'concrete');
-    W.B.box(30.4, 0.12, 0.25, 0, y + 0.08, 15.1, 0x5a5650, 'concrete');
-    for (const s of [-1, 1]) for (let i = -3; i <= 3; i++) W.B.box(0.5, 0.02, 3, i * 4, y + 0.08, s * 11, 0xe0d8c0, 'paint');
-    addBox(-15,-15,15,15,y-.42,y+.07,{kind:'floor',noAO:true});
+    // Bake the plaza into the same substrate as its roads. A concrete
+    // slab mesh here would conceal the crater and block movement inside it.
+    const y=heightAt(0,0)-.07;
+    hardstand(0,0,30,30);
     S.relay(W, y);
-    relayDeck(W,y);
+    assemble(frames.at(-1),()=>relayDeck(W,y));
     for (const [x, z, ry] of [[-11, 9, 0], [11, -9, 0], [-12, -10, PI / 2], [12, 10, PI / 2]]) S.barrier(W, x, z, y + 0.07, ry);
     S.crate(W, 3, 9, y + 0.07, 1.4, 2); S.crate(W, -3.5, -9.5, y + 0.07, 1.6, 2.2); S.barrels(W, 9.5, 4, y + 0.07, 3); S.barrels(W, -9, -4, y + 0.07, 2);
     MAP.loot.push({ x: 4, y: y + 0.07, z: -4 }, { x: -4, y: y + 0.07, z: 4 });
@@ -89,6 +93,7 @@ export function buildMap(E, onProgress = () => {}) {
     QUAD_BUILDINGS.forEach(([x, z, w, d, h], i) => {
       S.building(W, x * e, z * t, heightAt(x * e, z * t), w, d, i===0 ? h : (i===1 ? [7.5,4.8,8.1,5.4] : [4.6,7.2,5.9,8.4])[n-1], { accent, wall, num: n * 10 + i, doors: i === 1 ? ['E', 'W'] : ['S', 'N'], linkSide:i===2&&t===-1?(e===-1?"E":"W"):null, logo: i === 0 });
     });
+    if(t<0)loadingDock(W,e,accent);
     S.facility(W,28*e,heightAt(28*e,24*t)+6.8,24*t,n-1,accent);
     for (const [x, z, ax] of QUAD_CONTAINERS) S.container(W, x * e, z * t, heightAt(x * e, z * t), ax);
     // stacked container next to the big building for verticality
@@ -106,7 +111,7 @@ export function buildMap(E, onProgress = () => {}) {
     }
     S.tower(W, 58 * e, 17 * t, heightAt(58 * e, 17 * t), 12, { accent, label: 'RELAY ' + n });
     for (const [at, z] of QUAD_LOOT) {
-      const x=n===4&&at===17?18.156:at;
+      const x=t<0&&at===27 ? 23 : n===4&&at===17 ? 18.156 : at;
       MAP.loot.push({ x:x*e, y:heightAt(x*e,z*t), z:z*t });
     }
     S.jumpPad(W, 22 * e, 36 * t, heightAt(22 * e, 36 * t));
@@ -115,7 +120,8 @@ export function buildMap(E, onProgress = () => {}) {
     // extra cover
     S.barrier(W, 20 * e, 12 * t, heightAt(20 * e, 12 * t), 0);
     S.barrier(W, 40 * e, 26 * t, heightAt(40 * e, 26 * t), PI / 2);
-    S.barrels(W, 31 * e, 18 * t, heightAt(31 * e, 18 * t), 3);
+    const drums=(t<0?32:31)*e;
+    S.barrels(W, drums, 18*t, heightAt(drums,18*t), 3);
     S.barrels(W, 16 * e, 40 * t, heightAt(16 * e, 40 * t), 2);
     // cables from relay to quadrant towers
     const relayTop = new THREE.Vector3(7 * e, heightAt(0, 0) + 21, 0);
@@ -163,8 +169,10 @@ export function buildMap(E, onProgress = () => {}) {
     for (const [x, z, s, h] of ROCKS) {
       if(overlaps(x,z,s*.6)||roadDist(x,z)<s*.6+4.44) continue;
       const g = mesaGeometry(s * 0.62, h, x * 0.37 + z, { radial: 28, vseg: 16, terraces: 3 });
-      traceSurface(W.B.geo(g, x, heightAt(x,z),z,0xffffff,'rock',{keepColor:true,ry:x+z}));
-      addBox(x - s / 2, z - s / 2, x + s / 2, z + s / 2, heightAt(x, z) - 1, heightAt(x, z) + h, { kind: 'rock',noShot:true });
+      assemble('rock',()=>{
+        traceSurface(W.B.geo(g, x, heightAt(x,z),z,0xffffff,'rock',{keepColor:true,ry:x+z}));
+        addBox(x - s / 2, z - s / 2, x + s / 2, z + s / 2, heightAt(x, z) - 1, heightAt(x, z) + h, { kind: 'rock',noShot:true });
+      });
       footprint(x, z, s * 0.7);
     }
     const W2 = newW();
@@ -174,8 +182,10 @@ export function buildMap(E, onProgress = () => {}) {
       if (overlaps(x,z,9)||roadDist(x,z)<12) continue;
       const h = R.range(14, 33), rad = R.range(5.2, 7.2);
       const g = mesaGeometry(rad, h, k * 1.7 + 0.3, { radial: 44, vseg: 28 });
-      traceSurface((k%2?W:W2).B.geo(g,x,minH(x,z,rad*1.17)-.6,z,0xffffff,'rock',{keepColor:true,ry:k}));
-      addBox(x - rad * 0.95, z - rad * 0.95, x + rad * 0.95, z + rad * 0.95, heightAt(x, z) - 1, heightAt(x, z) + h, { kind: 'rock',noShot:true });
+      assemble('rock',()=>{
+        traceSurface((k%2?W:W2).B.geo(g,x,minH(x,z,rad*1.17)-.6,z,0xffffff,'rock',{keepColor:true,ry:k}));
+        addBox(x - rad * 0.95, z - rad * 0.95, x + rad * 0.95, z + rad * 0.95, heightAt(x, z) - 1, heightAt(x, z) + h, { kind: 'rock',noShot:true });
+      });
       footprint(x, z, rad + 2);
     }
     // boulders
@@ -185,9 +195,11 @@ export function buildMap(E, onProgress = () => {}) {
       if (hypot(x, z) > 172 || overlaps(x, z, 2) || roadDist(x, z) < 5) continue;
       const s = Math.pow(R(), 2.2) * 2.2 + 0.35;
       const WW = x > 0 ? W : W2;
-      const model=WW.B.geo(bgeo[i % 5], x, minH(x,z,s*.52), z, 0xffffff, 'rock', { keepColor: true, ry: R() * 6, sx: s, sy: s * R.range(0.7, 1.2), sz: s * R.range(0.8, 1.3) });
-      if(s>1)traceSurface(model);
-      if (s > 1.0) addBox(x - s * 0.8, z - s * 0.8, x + s * 0.8, z + s * 0.8, heightAt(x, z) - 0.5, heightAt(x, z) + s * 0.55, { kind: 'rock',noShot:true, noAO: true });
+      assemble('rock',()=>{
+        const model=WW.B.geo(bgeo[i % 5], x, minH(x,z,s*.52), z, 0xffffff, 'rock', { keepColor: true, ry: R() * 6, sx: s, sy: s * R.range(0.7, 1.2), sz: s * R.range(0.8, 1.3) });
+        traceSurface(model);
+        if (s > 1.0) addBox(x - s * 0.8, z - s * 0.8, x + s * 0.8, z + s * 0.8, heightAt(x, z) - 0.5, heightAt(x, z) + s * 0.55, { kind: 'rock',noShot:true, noAO: true });
+      });
     }
   }
   geology(newW,MAP.footprints);
@@ -285,6 +297,7 @@ export function buildMap(E, onProgress = () => {}) {
     bakeTerrainAO(terrain, boxes, spots);
     const veg = buildVegetation(E, spots);
     scene.add(veg);
+    MAP.groundDamage=groundDamage(scene,terrain,[stone,veg.children[0],veg.children[1]]);
     MAP.windMats.push(...veg.userData.windMats);
     const motes = buildDustMotes(260);
     scene.add(motes);
@@ -299,6 +312,8 @@ export function buildMap(E, onProgress = () => {}) {
   scene.add(D.build());
   for (const r of MAP.rotors) scene.add(r);
 
+  linkFrames();
+  MAP.frames=frames;
   MAP.terrain = terrain;
   onProgress(1);
   return MAP;

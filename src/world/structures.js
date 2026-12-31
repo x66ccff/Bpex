@@ -1,8 +1,10 @@
+import {jersey} from './jersey.js';
+import {caseSkin,frame,assemble} from './assemblies.js';
 import {coreCargo,registry,portColor} from './freight.js';
 // Bpex architecture kit: enterable buildings, containers, crates, towers, relay,
 // turbines, billboards, masts, pads, poles. Everything merges into the static world builder.
 import * as THREE from 'three';
-import { addBox } from './collision.js';
+import { addBox,traceSurface,floorAt,query } from './collision.js';
 import {decks,roofs} from './access.js';
 import { rng } from '../core/math.js';
 
@@ -30,8 +32,10 @@ const local2world = (W, x, y, z) => _v.set(x, y, z).applyMatrix4(W.B.top).clone(
 // Enterable building
 // ---------------------------------------------------------------------------------------------
 export function building(W, x, z, y, w, d, h, o = {}) {
+  return assemble('house',()=>{
   const { B, D } = W;
   const rot = o.rot || 0, accent = o.accent ?? PAL.rust, wall = o.wall ?? PAL.offwhite, num = o.num ?? 1;
+  frame.accent=accent;
   const floors = o.floors || (h >= 6.4 ? 2 : 1);
   const doorSides = o.doors || ['S', 'N'];
   const T = 0.3; // wall thickness
@@ -203,9 +207,32 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   // floor slab
   B.box(w - 0.2, 0.2, d - 0.2, 0, 0.05, 0, 0x7a766f, 'concrete');
   // interior wall darkening skin (inner faces)
-  // roof
-  B.box(w, 0.36, d, 0, h - 0.18, 0, PAL.interior, 'concrete');
-  B.box(w - 0.3, 0.06, d - 0.3, 0, h + 0.03, 0, 0x6f6c66, 'asphalt');
+  // Outer roof sections retain their actual meshes through the impact.
+  // Adjacent faces meet on the intact roof so the silhouette is unchanged.
+  frame.slabs=[];
+  const ax=Math.min(4.362,w*.384),az=Math.min(3.51,d*.348);
+  for(const i of [-1,0,1])for(const j of [-1,0,1]){
+    const width=i?ax:w-ax*2,b=j?az:d-az*2,Z=j*(d-b)/2;
+    const xo=i*(w-width)/2;
+    const corner=i&&j?[]:null;
+    if(corner)frame.slabs.push(corner);
+    for(const side of corner?[-1,1]:[0]){
+      const edge=side===i?i:0,offset=width*side*.25;
+      const l=side?width*.5:width,X=xo+offset;
+      const slab=side&&{kind:'wreck',ranges:[],objects:[],rests:[],bits:[],boxes:[],bounds:new THREE.Box3(),
+        start:local2world(W,X,h-.18,Z),l,b,i,j,offset,accent};
+      const take=g=>{if(slab)g.frame=slab};
+      take(B.box(l,.36,b,X,h-.18,Z,PAL.interior,'concrete'));
+      take(B.box(l-Math.abs(edge)*.15,.06,b-Math.abs(j)*.15,X-edge*.075,h+.03,Z-j*.075,0x6f6c66,'asphalt'));
+      if(slab){
+        corner.push(slab);
+        take(B.box(l,.38,.213,X,h-.162,j*(d*.5-.105),accent,'metal'));
+        if(edge)take(B.box(.214,.366,b-.14,i*(w*.5-.127),h-.14,Z,accent,'paint'));
+        take(B.box(l-.037,.035,.164,X,h+.063,Z+j*(b*.5-.21),accent,'paint'));
+        take(B.box(l-.13,.082,.106,X,h-.384,Z-j*.292,PAL.steel,'metal'));
+      }
+    }
+  }
   solid(W, 0, h - 0.36, 0, w, 0.36, d, { kind: 'roof' });
   for (let i=0;i<floors;i++) {
     const floor = i*H1, ceiling = i===floors-1 ? h : H1;
@@ -402,6 +429,7 @@ export function building(W, x, z, y, w, d, h, o = {}) {
   const lootPts = interiorPts;
   W.loot.push(...lootPts.map((p) => ({ x: p.x, y: p.y, z: p.z, indoor: true })));
   return { lootPts };
+  });
 }
 
 export function acUnit(W, x, y, z, ry = 0) {
@@ -424,13 +452,14 @@ export function acUnit(W, x, y, z, ry = 0) {
 // ---------------------------------------------------------------------------------------------
 const CONT_COLORS = [0xa8432a, 0x2f6f8a, 0xc58f2e, 0x4f6b4a, 0x8a2f2f, 0x5a7a7c, 0xd2cfc5, 0x34506e];
 export function container(W, x, z, y, alongX = true, color = null, o = {}) {
+  return assemble('container',()=>{
   const { B, D } = W;
   const L = 7.2, Wd = 2.8, H = 2.9;
   if(W.district!=null)color=portColor(W.district);
   color = color ?? CONT_COLORS[(Math.abs(Math.round(x * 7 + z * 13))) % CONT_COLORS.length];
   B.push(x, y, z, alongX ? 0 : PI / 2);
   // body (corrugated)
-  B.box(L - 0.2, H - 0.22, Wd - 0.1, 0, H / 2, 0, color, 'corrugated', { vary: 0.08 });
+  caseSkin(B,L-.2,H-.22,Wd-.1,0,H/2,0,color,'corrugated',{grad:.24});
   // frame
   const fr = new THREE.Color(color).multiplyScalar(0.55).getHex();
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) B.box(0.16, H, 0.16, sx * (L / 2 - 0.08), H / 2, sz * (Wd / 2 - 0.08), fr, 'paint');
@@ -460,12 +489,14 @@ export function container(W, x, z, y, alongX = true, color = null, o = {}) {
   B.pop();
   if (!o.noSolid) solid(W, x, y, z, alongX ? L : Wd, H, alongX ? Wd : L, { kind: 'container' });
   return H;
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
 // Supply crate (metal-framed) and barrels, barriers
 // ---------------------------------------------------------------------------------------------
 export function crate(W, x, z, y, h = 1.4, s = 2.0, ry = 0) {
+  return assemble('crate',()=>{
   const { B } = W;
   if(W.district!=null) {
     coreCargo(W,x,z,y,h,s,ry);
@@ -474,7 +505,7 @@ export function crate(W, x, z, y, h = 1.4, s = 2.0, ry = 0) {
   }
   const col = [0x5b6a5a, 0x4c5b66, 0x6e6455, 0x5f5248][Math.abs(Math.round(x * 3 + z)) % 4];
   B.push(x, y, z, ry);
-  B.box(s - 0.12, h - 0.12, s - 0.12, 0, h / 2, 0, col, 'paint', { vary: 0.1 });
+  caseSkin(B,s-.12,h-.12,s-.12,0,h*.5,0,col,'paint',{grad:.39});
   const e = 0.12, fc = 0x2b2f32;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) B.box(e, h, e, sx * (s / 2 - e / 2), h / 2, sz * (s / 2 - e / 2), fc, 'metal', { bevel: 0.02 });
   for (const yy of [e / 2, h - e / 2]) {
@@ -502,36 +533,85 @@ export function crate(W, x, z, y, h = 1.4, s = 2.0, ry = 0) {
   for (const sx of [-0.4, 0.4]) B.box(0.3, 0.06, 0.08, sx * s * 0.6, h + 0.02, 0, 0x8b8f92, 'metal');
   B.pop();
   solid(W, x, y, z, s, h, s, { kind: 'crate' });
+  });
 }
-export function barrels(W, x, z, y, n = 3) {
-  const { B } = W;
-  const cols = [0x2b5d8c, 0xb03a26, 0xc7962c, 0x4d6a4b];
-  for (let i = 0; i < n; i++) {
-    const a = (i / n) * PI * 2 + x, r = n > 1 ? 0.42 : 0;
-    const bx = x + Math.cos(a) * r, bz = z + Math.sin(a) * r, c = cols[Math.abs(i + Math.round(x)) % cols.length];
-    B.cyl(0.3, 0.3, 0.92, bx, y + 0.46, bz, c, 'paint', { seg: 18, vary: 0.1 });
-    for (const yy of [0.18, 0.46, 0.74]) B.torus(0.3, 0.018, bx, y + yy, bz, new THREE.Color(c).multiplyScalar(0.7).getHex(), 'paint', { rx: PI / 2 });
-    solid(W,bx,y,bz,.52,.93,.52,{kind:'barrel',ghost:true,shot:true,noAO:true});
-    B.cyl(0.27, 0.27, 0.02, bx, y + 0.925, bz, 0x2a2a2a, 'metal', { seg: 18 });
+export function barrels(W,x,z,y,n=3){
+  const {B}=W;
+  const colors=[0x2b5d8c,0xb03a26,0xc7962c,0x4d6a4b];
+  // Reserve room around the whole cluster. The edge of an apron or step
+  // may be above the terrain height returned at the centre of the group.
+  const ox=x,oz=z;
+  let score=Infinity;
+  search:for(const radius of [0,.38,.79,1.19,1.61,2.03]){
+    for(let j=0;j<(radius?12:1);j++){
+      const a=PI*j/6,px=ox+radius*Math.cos(a),pz=oz+radius*Math.sin(a);
+      let rough=0;
+      for(let k=0;k<n;k++){
+        const yaw=2*PI*k/n+ox,d=n>1?.42:0;
+        const xx=px+Math.cos(yaw)*d,zz=pz+Math.sin(yaw)*d;
+        const h=floorAt(xx,zz,y-.124,.022);
+        if(query(xx-.396,zz-.396,xx+.396,zz+.396).some(b=>!b.ghost&&b.y1>h+.048&&b.y0<h+1.14&&
+           b.maxX>xx-.396&&b.minX<xx+.396&&b.maxZ>zz-.396&&b.minZ<zz+.396)){rough+=8;continue}
+        for(const i of [0,1,2,3]){
+          const test=floorAt(xx+.31*Math.cos(i*PI/2),zz+.31*Math.sin(i*PI/2),h-.062,.012);
+          rough=Math.max(rough,Math.abs(test-h));
+        }
+      }
+      const cost=radius*.128+rough;
+      if(cost<score){score=cost;x=px;z=pz}
+      if(!radius&&rough<.079)break search;
+    }
   }
-  solid(W,x,y,z,1.4,.95,1.4,{kind:'prop',noShot:true});
+  for(let i=0;i<n;i++)assemble('drum',()=>{
+    const a=i/n*2*PI+ox,dist=n>1?.42:0;
+    const c=colors[Math.abs(i+Math.round(ox))%colors.length];
+    const edge=new THREE.Color(c).multiplyScalar(.46).getHex();
+    const bx=x+Math.cos(a)*dist,bz=z+Math.sin(a)*dist;
+    frame.drum={color:c};
+    const at=floorAt(bx,bz,y-.124,.022);
+    B.push(bx,at,bz,a);
+    const wall=new THREE.CylinderGeometry(.3,.3,.914,24,8,true);
+    B.add(wall,'paint',c,0,.461,0,{vary:.074,grad:.33});
+    // Inner wall remains visible through the open rim when the cap comes off.
+    const inner=new THREE.CylinderGeometry(.283,.283,.879,24,6,true);
+    const ix=inner.index.array;
+    for(let j=0;j<ix.length;j+=3){const v=ix[j];ix[j]=ix[j+2];ix[j+2]=v}
+    inner.computeVertexNormals();
+    B.add(inner,'metal',0x303033,0,.47,0,{grad:.65});
+    B.cyl(.303,.303,.044,0,.026,0,0x3c4146,'metal',{seg:20});
+    for(const yy of [.052,.218,.69,.902]){
+      B.torus(.301,.014,0,yy,0,yy>.87?0x626462:edge,'metal',{rx:PI*.5});
+    }
+    for(const sign of [-1,1]){
+      B.cyl(.302,.302,.039,0,.459+sign*.157,0,edge,'paint',{seg:24,open:true});
+      B.push(0,.451,0,sign===1?0:PI);
+      B.box(.17,.179,.019,0,0,.292,0xe3ded1,'paint',{grad:.245});
+      B.box(.146,.027,.009,0,.066,.304,0x202732,'paint');
+      B.box(.067,.067,.009,-.018,-.014,.304,0xd38016,'paint',{rz:PI/4});
+      B.box(.011,.038,.008,-.018,-.006,.311,0x262420,'metal');
+      for(let j=0;j<4;j++)B.box(.025,.007,.007,.052,.017-j*.018,.303,0x383c43,'paint');
+      B.pop();
+    }
+    B.cyl(.302,.307,.025,0,.92,0,0x373c40,'metal',{seg:24});
+    B.cyl(.277,.28,.011,0,.938,0,c,'paint',{seg:24});
+    B.cyl(.047,.057,.029,.166,.956,-.084,0x7d7770,'metal',{seg:8});
+    B.cyl(.028,.028,.02,.166,.97,-.084,0x252c31,'metal',{seg:8});
+    B.pop();
+    solid(W,bx,at,bz,.546,.949,.546,{kind:'barrel'});
+  });
 }
-const JERSEY = [[-0.3, 0], [0.3, 0], [0.3, 0.08], [0.12, 0.3], [0.09, 0.82], [-0.09, 0.82], [-0.12, 0.3], [-0.3, 0.08]];
-export function barrier(W, x, z, y, ry = 0, L = 3) {
-  const { B, D } = W;
-  B.push(x, y, z, ry);
-  B.extrude(JERSEY, L, 0, 0, 0, 0xc4bdb0, 'concrete', { ry: PI / 2, bevel: 0.02 });
-  D.quad(B.top, 0, 0.55, 0.11, -0.12, L * 0.9, 0.18, D.hazard(512, 48), 0xffffff, -0.12);
-  D.quad(B.top, 0, 0.55, -0.11, PI + 0.12, L * 0.9, 0.18, D.hazard(512, 48), 0xffffff, -0.12);
+export function barrier(W,x,z,y,ry=0,L=3){
+  const {B}=W;
+  B.push(x,y,z,ry);
+  jersey(B,L,(cx,w)=>solid(W,cx,0,0,w,.82,.59,{kind:'barrier',noShot:true}));
   B.pop();
-  const along = Math.abs(Math.sin(ry)) < 0.5;
-  solid(W, x, y, z, along ? L : 0.6, 0.82, along ? 0.6 : L, { kind: 'barrier' });
 }
 
 // ---------------------------------------------------------------------------------------------
 // Comm tower / silo
 // ---------------------------------------------------------------------------------------------
 export function tower(W, x, z, y, h, o = {}) {
+  return assemble('tower',()=>{
   const { B, D } = W;
   const accent = o.accent ?? PAL.rust;
   B.push(x, y, z);
@@ -565,12 +645,14 @@ export function tower(W, x, z, y, h, o = {}) {
   solid(W,x,y+.99,z,3.42,h-.99,3.42,{kind:'tower'});
   // platform is walkable (reachable via jump pads): thin collision ring approximated by a slab
   solid(W, x, y + h - 0.34, z, 4.8, 0.2, 4.8, { kind: 'platform', noAO: true });
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
 // Central relay — hero landmark: twin lattice towers, bridge with BPEX sign, cables
 // ---------------------------------------------------------------------------------------------
 export function relay(W, y) {
+  return assemble('relay',()=>{
   const { B, D } = W;
   const H = 20;
   for (const sx of [-1, 1]) {
@@ -641,19 +723,24 @@ export function relay(W, y) {
   }
   B.pop();
   solid(W, 0, by - 0.15, 0, 10.4, 0.3, 2.6, { kind: 'bridge', noAO: true });
+  });
 }
 
 // sagging cable as thin tube
 export function cable(W, a, b, sag = 2, r = 0.035, color = 0x1b1d1f) {
+  return assemble('wire',()=>{
+  frame.ends=[a,b];
   const pts = [];
   for (let i = 0; i <= 16; i++) { const t = i / 16; const p = a.clone().lerp(b, t); p.y -= Math.sin(t * PI) * sag; pts.push(p); }
-  for (let i = 0; i < 16; i++) W.B.rod(pts[i], pts[i + 1], r, color, 'metal', 5);
+  for (let i = 0; i < 16; i++) traceSurface(W.B.rod(pts[i], pts[i + 1], r, color, 'metal', 5),'metal');
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
 // Wind turbine — returns rotor object for animation
 // ---------------------------------------------------------------------------------------------
 export function turbine(W, x, z, y, h, M, GeoBuilderCls) {
+  return assemble('tower',()=>{
   const { B } = W;
   B.push(x, y, z);
   B.box(4, 1.2, 4, 0, 0, 0, PAL.concreteDark, 'concrete', { bevel: 0.1 });
@@ -674,12 +761,14 @@ export function turbine(W, x, z, y, h, M, GeoBuilderCls) {
   const rotor = R.build();
   rotor.position.set(x, y + h + 0.9, z + 1.85);
   return rotor;
+  });
 }
 
 // ---------------------------------------------------------------------------------------------
 // Billboard scaffold with big '07' chevron banner
 // ---------------------------------------------------------------------------------------------
 export function billboard(W, x, z, y, ry, index=0) {
+  return assemble('billboard',()=>{
   const { B, D } = W;
   B.push(x, y, z, ry);
   const Hb = 15;
@@ -704,10 +793,12 @@ export function billboard(W, x, z, y, ry, index=0) {
   for (const sx of [-4, 0, 4]) { B.box(0.4, 0.25, 0.5, sx, Hb + 4.4, 0.5, PAL.darkSteel, 'metal'); B.box(0.3, 0.05, 0.3, sx, Hb + 4.28, 0.6, 0, 'glow:fff0d0:6'); }
   B.pop();
 
+  });
 }
 
 // floodlight mast
 export function mast(W, x, z, y, h = 42) {
+  return assemble('tower',()=>{
   const { B } = W;
   B.push(x, y, z);
   B.box(2.4, 1, 2.4, 0, 0, 0, PAL.concreteDark, 'concrete', { bevel: 0.08 });
@@ -726,10 +817,12 @@ export function mast(W, x, z, y, h = 42) {
   solid(W,x,y-.5,z,2.4,1,2.4,{kind:'base'});
   solid(W,x,y+.5,z,2.05,h-.5,2.05,{kind:'pole',noShot:true,noAO:true});
   solid(W,x,y+h-.3,z,3.6,1.8,.4,{kind:'metal',noAO:true});
+  });
 }
 
 // launch pad (jump pad)
 export function jumpPad(W, x, z, y) {
+  return assemble('pad',()=>{
   const { B } = W;
   B.push(x, y, z);
   B.cyl(1.95, 2.1, 0.3, 0, 0.1, 0, PAL.darkSteel, 'metal', { seg: 32 });
@@ -739,22 +832,28 @@ export function jumpPad(W, x, z, y) {
   for (let i = 0; i < 6; i++) { const a = (i / 6) * PI * 2; B.box(0.5, 0.05, 0.12, Math.cos(a) * 1.15, 0.3, Math.sin(a) * 1.15, 0, 'glow:39d4ff:3', { ry: -a }); }
   for (let i = 0; i < 4; i++) { const a = (i / 4) * PI * 2 + PI / 4; B.box(0.3, 0.5, 0.3, Math.cos(a) * 2.05, 0.25, Math.sin(a) * 2.05, PAL.yellow, 'paint', { ry: -a, bevel: 0.04 }); }
   B.pop();
+  addBox(x-1.46,z-1.46,x+1.46,z+1.46,y,y+.312,{kind:'metal',ghost:true,shot:true,noAO:true});
   W.pads.push({ x, y: y + 0.3, z });
+  });
 }
 
 // power pole along roads
 export function pole(W, x, z, y, ry) {
+  return assemble('pole',()=>{
   const { B } = W;
   B.push(x, y, z, ry);
   B.cyl(0.13, 0.17, 9, 0, 4.5, 0, 0x5a4a3a, 'paint', { seg: 8 });
   B.box(2.2, 0.14, 0.14, 0, 8.4, 0, 0x4a3d30, 'paint');
   for (const s of [-0.9, 0, 0.9]) B.cyl(0.05, 0.05, 0.22, s, 8.6, 0, 0xd8d2c4, 'paint', { seg: 6 });
   B.pop();
+  addBox(x-.109,z-.109,x+.109,z+.109,y,y+8.61,{kind:'metal',ghost:true,shot:true,noAO:true});
   return [-0.9, 0, 0.9].map((s) => new THREE.Vector3(x + Math.cos(ry) * s, y + 8.62, z - Math.sin(ry) * s));
+  });
 }
 
 // Roof silhouettes double as navigation cues for the four industrial districts.
 export function facility(W,x,y,z,kind,accent){
+  return assemble(roofs.find(s=>s.x===x&&s.z===z)?.frame||'facility',()=>{
   const {B}=W, steel=0x263440, white=0xe1e4db, amber=0xff9f10;
   B.push(x,y,z);
   const deck=(w,d,h,px,pz,col)=>{
@@ -823,15 +922,17 @@ export function facility(W,x,y,z,kind,accent){
     }
   }
   B.pop();
+  });
 }
 
 // North rim solar collector. All supports and vanes stay outside the walkable circle.
 export function collector({B}) {
+  return assemble('facility',()=>{
   const steel=0x1c3440, orange=0xe75521, ivory=0xe9e6d5;
   B.push(79,0,-171,-.43);
   for (const side of [-1,1]) {
     const x=side*22;
-    B.box(11,60,11,x,22,0,steel,'metal',{bevel:.7,seg:1});
+    traceSurface(B.box(11,60,11,x,22,0,steel,'metal',{bevel:.7,seg:1}),'metal');
     B.box(7,48,12,x,22,0,ivory,'paint',{bevel:.4,seg:1});
     B.box(4,27,.5,x,24,6,orange,'paint');
     for(let j=0;j<9;j++) B.box(9,1,12.6,x,4+4*j,0,steel,'metal');
@@ -848,12 +949,12 @@ export function collector({B}) {
     B.rod(new THREE.Vector3(0,54,0),new THREE.Vector3(side*20,54,0),.7,steel);
   }
   B.push(0,54,0,0,-.24);
-  for(const z of [-2,2]) B.torus(27,1.3,0,0,z,steel);
+  for(const z of [-2,2]) traceSurface(B.torus(27,1.3,0,0,z,steel),'metal');
   B.torus(23,.43,0,0,2,0,'glow:59eaff:4');
   for(let i=0;i<36;i++){
     B.push(0,0,0,0,0,i*PI/18);
     const col=i%9<3?orange:ivory;
-    B.box(4.54,4.3,5.8,0,26.4,0,col,'paint',{bevel:.22,seg:1});
+    traceSurface(B.box(4.54,4.3,5.8,0,26.4,0,col,'paint',{bevel:.22,seg:1}),'metal');
     B.box(3.7,1.2,.62,0,26.9,2.96,steel,'metal');
     if(i%3===0){
       B.box(1.7,7,6.8,0,26.7,0,steel,'metal');
@@ -866,10 +967,12 @@ export function collector({B}) {
   for (const [r,d,c] of [[5,3,steel],[3.6,4,orange],[2.6,5,ivory]]) B.cyl(r,r,d,0,0,0,c,'paint',{rx:PI/2});
   B.cyl(1.75,1.75,5.4,0,0,0,0,'glow:65efff:8',{rx:PI/2});
   B.pop(); B.pop();
+  });
 }
 
 // Cross the north road on a service deck. Both approaches clear the traffic lane.
 export function northSpan(W){
+  return assemble('bridge',()=>{
   const {B,D}=W, h=5.34;
   const steel=0x28333b, trim=0xb6c5bd, paint=0xb8451a, yellow=0xe1a12c;
   const beam=(a,b,r=.055,c=steel)=>B.rod(new THREE.Vector3(...a),new THREE.Vector3(...b),r,c,'metal',8);
@@ -942,4 +1045,5 @@ export function northSpan(W){
     }
   }
   B.pop();
+  });
 }

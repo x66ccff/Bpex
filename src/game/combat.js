@@ -50,7 +50,7 @@ export function advanceArmor(u, points, drop = false) {
 
 // --- damage ---
 export function damage(t, amount, attacker, o = {}) {
-  if (!t.alive || t.air || G.mode !== 'play') return 0;
+  if (G.clinch || !t.alive || t.air || G.mode !== 'play') return 0;
   if (attacker && !enemies(attacker, t) && !o.self) return 0;
   // Storm ticks have no attacker. Damage still applies during both actions.
   // Only combat cancels a finish. Knock and elimination own hard stops.
@@ -71,6 +71,18 @@ export function damage(t, amount, attacker, o = {}) {
     t.shield -= sh;
     t.hp -= amount - sh;
   }
+  const crack=sh>0&&!t.shield;
+  // A finishing round carries its full impulse even if only a sliver of
+  // health remained. Score and the displayed damage always use "dealt".
+  const power=Math.min(1.21,.307+Math.sqrt(o.impact?amount:dealt)*.07+(crack?.225:0)+(o.head?.194:0));
+  // Drive the armour shader, debris and sound from the same rounded
+  // damage, even on a mixed body/head shotgun burst at falloff range.
+  if(o.impact){
+    const tint=sh?TIERS[tierOf(t.shieldMax)].color:null;
+    if(sh)G.FX.shieldHit(o.point,tint,crack,attacker===G.player?attacker:null,t,attacker);
+    else G.FX.fleshHit(o.point,t,attacker,o.head,power);
+    if(sh)t.char?.strike(o.point,tint,crack);
+  }
   if(attacker?.team===0&&t.team!==0)focusCall(attacker,t,t.hp+amount-sh,sh>0&&!t.shield);
   t.lastHit = G.t; t.hitBy = attacker;
   const P = G.player;
@@ -90,7 +102,9 @@ export function damage(t, amount, attacker, o = {}) {
     }
   } else if (attacker === P) {
     const tierColor = t.down ? '#ff4a3a' : sh > 0 ? TIERS[tierOf(t.shieldMax)].color : o.head ? '#ffd04c' : '#ffffff';
-    G.hit = { t: G.t, color: o.head ? '#ffd04c' : sh > 0 ? TIERS[tierOf(t.shieldMax)].color : '#ffffff', kill: false, head: !!o.head };
+    // Keep the strongest confirmation if a pellet fan hits several targets.
+    const marker={t:G.t,color:o.head?'#ffd04c':tierColor,head:!!o.head,power,crack};
+    if(G.hit.t!==G.t||(!G.hit.kill&&power>G.hit.power))G.hit=marker;
     // A single burst can break armor and hit flesh. Its running total only
     // counts effective damage, with a separate pool after a knock.
     let num=G.dmgNums.find(d=>d.target===t&&d.down===t.down&&G.t-d.t<1.05);
@@ -103,14 +117,16 @@ export function damage(t, amount, attacker, o = {}) {
     if(sh>0&&!t.shield){num.crack=G.t;num.armor=tierColor;}
     num.x = t.x; num.y = t.y + (t.down ? 1 : 2.08); num.z = t.z;
     if (G.dmgNums.length > 24) G.dmgNums.shift();
-    G.A?.hit(o.head ? (sh > 0 ? 'headShield' : 'head') : sh > 0 ? 'shield' : 'body');
+    G.A?.hit(o.head?(sh?'headShield':'head'):sh?'shield':'body',o.coverage);
     if (sh > 0 && t.shield <= 0) {
       P.fracture={t:G.t,color:TIERS[tierOf(t.shieldMax)].color};
       G.A?.shieldBreak(); toast(`已击破 ${t.name} 的护盾`, 1.1, 'break'); }
   }
   if (t.team===0 && !t.down && t.hp>0) underFire(t,attacker,sh>0&&!t.shield);
-  // visual hit feedback on the victim
-  if (t.char) t.flinch = 1;
+  if(t.char&&attacker){
+    t.char.takeHit(t,o.origin||attacker,o.point,power,o.head);
+    t.flinch=1;
+  }
   if (t.hp > 0) return amount;
   // ---- lethal ----
   if (!t.down) {
@@ -143,7 +159,10 @@ export function knock(t, attacker) {
     banner('你已被击倒', '等待队友救援 · 可缓慢爬行', 3, '#e8452a');
   }
   downCall(t,attacker);
-  if (attacker === P && t !== P) { G.hit.kill = true; G.hit.t = G.t; G.A?.knock(); toast(`击倒  ${t.name}`, 1.6, 'knock'); }
+  if(attacker===P&&t!==P){
+    if(!G.hit.dead||G.hit.t!==G.t)G.hit={t:G.t,kill:true,color:'#ffad57',power:1};
+    G.A?.knock();toast(`击倒  ${t.name}`,1.6,'knock');
+  }
   // whole squad down -> eliminate all
   if(!squadAlive(t.team))eliminate(t,attacker);
 }
@@ -163,7 +182,7 @@ function retire(t,killer) {
   const P = G.player;
   killfeed(killer && killer !== t ? killer.name : '信号圈', t.name, killer === P, 'kill', killer ? unitColor(killer) : '#ff8a3c', unitColor(t));
   if (killer === P && t !== P) {
-    G.hit = { t: G.t, color: '#ff4030', kill: true, head: false };
+    G.hit={t:G.t,color:'#ff4d39',kill:true,dead:true,power:1.15};
     const gain = Math.min(30, Math.max(0, P.shieldMax-P.shield));
     P.shield += gain;
     G.A?.kill(!squadAlive(t.team));
@@ -174,7 +193,7 @@ function retire(t,killer) {
 }
 
 export function eliminate(t,killer) {
-  if(!t.alive)return;
+  if(!t.alive||G.clinch)return;
   const team=t.team;
   retire(t,killer);
   // Finish the entire squad before the result reads placings. The last
@@ -193,7 +212,11 @@ export function eliminate(t,killer) {
     for(const u of G.my)if(u.ai){u.ai.brain=0;u.ai.route=null}
   }
   cleared(killer,team);
-  if(squadsLeft()===1)G.endMatch?.(true);
+  if(squadsLeft()===1&&G.mode==='play'){
+    G.clinch={at:G.t,age:0};
+    G.ui.map=G.ui.inv=false;G.ui.wheel=G.ui.healWheel=null;
+    G.A?.lastShot();
+  }
 }
 
 export function updateRescues() {
@@ -236,7 +259,7 @@ export function rayUnit(o, d, u, maxDist) {
 // hitscan against world + units; returns {dist, unit, head, point, normal, surface}
 export function hitscan(o, d, max, shooter) {
   const wd = raycast(o, d, max);
-  const res = { box:hitInfo.box,dist: wd, unit: null, head: false, point: new THREE.Vector3(), normal: hitInfo.normal.clone(), surface: hitInfo.terrain ? 'sand' : hitInfo.box ? (hitInfo.box.kind === 'rock' ? 'rock' : ['container','crate','tower','metal','barrel','platform','bridge','tread','pole'].includes(hitInfo.box.kind) ? 'metal' : 'concrete') : null };
+  const res = { box:hitInfo.box,dist: wd, unit: null, head: false, point: new THREE.Vector3(), normal: hitInfo.normal.clone(), surface: hitInfo.terrain ? 'sand' : hitInfo.box ? (hitInfo.box.kind === 'rock' ? 'rock' : hitInfo.box.frame?.mat==='steel'||['container','crate','loot','tower','metal','barrel','platform','bridge','tread','pole'].includes(hitInfo.box.kind) ? 'metal' : 'concrete') : null };
   for (const u of G.units) {
     if (u === shooter || !u.alive || u.air) continue;
     if (shooter && !enemies(shooter, u)) continue;
@@ -269,13 +292,31 @@ function launch(origin, dir, a=G.player.yaw, speed=23) {
 export function throwGrenade(u, origin, dir) {
   releaseFrag(u,launch(origin,dir,u.yaw));
 }
-function releaseFrag(u,g){
-  const end={...g};
+// The launcher uses the same 60 Hz flight integrator and damage path as
+// a hand-thrown frag. A contact fuse replaces the bounce timer.
+const shellDir=new THREE.Vector3();
+export function bombard(u,origin,dir,enemy=false){
+  const v=41;
+  const g={x:origin.x,y:origin.y,z:origin.z,vx:dir.x*v,vy:dir.y*v+.54,vz:dir.z*v,
+    ticks:150,elapsed:0,cannon:true,owner:u};
+  const end={...g,predict:true};
+  while(end.ticks)advance(end);
+  if(enemy){
+    if(Math.hypot(u.x-end.x,u.z-end.z)<8.8)return false;
+    for(const m of G.squads[u.team])if(m!==u&&m.alive&&Math.hypot(m.x-end.x,m.z-end.z)<6.45)return false;
+  }
+  releaseFrag(u,g,end);
+  G.A?.mortar(u===G.player?null:u);
+  return true;
+}
+function releaseFrag(u,g,forecast){
+  const end=forecast||{...g};
   while(end.ticks)advance(end);
   g.end=end;
   g.owner = u; g.mesh = G.makeGrenadeMesh?.();
   if (g.mesh) G.E.scene.add(g.mesh);
   G.grenades.push(g);
+  if(g.cannon)return;
   G.A?.grenadeThrow(u===G.player?null:u);
   fragCall(g);
 }
@@ -288,7 +329,24 @@ function advance(g) {
   if (sp > 0.01) {
     _o.set(g.x, g.y, g.z); _d.set(g.vx, g.vy, g.vz).divideScalar(sp);
     const step = sp * dt;
-    const h = raycast(_o, _d, step + 0.06);
+    let h = raycast(_o, _d, step + 0.06);
+    if(h<step+.06){
+      const part=hitInfo.box?.frame;
+      g.contact=part?.mat||null;g.site=part?.kind;
+    }
+    if(g.cannon){
+      if(!g.predict)for(const unit of G.units){
+        if(!unit.alive||unit.air||!enemies(unit,g.owner)||Math.abs(unit.x-g.x)>1.9||
+             Math.abs(unit.z-g.z)>1.9||Math.abs(unit.y+.9-g.y)>2.36)continue;
+        const contact=rayUnit(_o,_d,unit,h);
+        if(contact)h=Math.min(h,contact.d);
+      }
+      if(h<step+.06){
+        const k=Math.max(0,h-.082);
+        g.x+=k*_d.x;g.y+=k*_d.y;g.z+=k*_d.z;g.ticks=0;
+        return true;
+      }
+    }
     if (h < step + 0.06) {
       const n = hitInfo.normal;
       g.x += _d.x * Math.max(0, h - 0.06); g.y += _d.y * Math.max(0, h - 0.06); g.z += _d.z * Math.max(0, h - 0.06);
@@ -299,7 +357,7 @@ function advance(g) {
     } else { g.x += g.vx * dt; g.y += g.vy * dt; g.z += g.vz * dt; }
   }
   const gy = ground(g.x, g.z) + 0.08;
-  if (g.y < gy) { impact ||= g.vy < -2; g.y = gy; g.vy = Math.abs(g.vy) * 0.35; g.vx *= 0.6; g.vz *= 0.6; }
+  if (g.y < gy) { if(g.cannon)g.ticks=0; impact ||= g.vy < -2; g.y = gy; g.vy = Math.abs(g.vy) * 0.35; g.vx *= 0.6; g.vz *= 0.6; }
   return impact;
 }
 export function predictGrenade(arc, origin, dir) {
@@ -375,7 +433,12 @@ export function updateGrenades(dt) {
     const g = G.grenades[i];
     g.elapsed += dt;
     while (g.elapsed >= TICK && g.ticks) {
-      if (advance(g)) G.A?.grenadeBounce(g);
+      if (advance(g)&&!g.cannon) G.A?.grenadeBounce(g);
+      if(g.cannon){
+        shellDir.set(g.x,g.y,g.z);
+        G.FX.glow(shellDir,[5.47,1.97,.27],.184,.055);
+        if(g.ticks%2===0)G.FX.trail(shellDir,[.537,.482,.401],.171,.341);
+      }
       g.elapsed -= TICK;
     }
     if (g.mesh) { g.mesh.position.set(g.x, g.y, g.z); g.mesh.rotation.x += dt * 9; g.mesh.rotation.z += dt * 5; }
@@ -392,6 +455,7 @@ export function updateGrenades(dt) {
 }
 function explode(g) {
   G.FX?.explosion(_p.set(g.x, g.y, g.z));
+  g.contact ||= pavedAt(g.x,g.z)?'cement':'sand';
   G.A?.explosion(g);
   const P = G.player;
   const dd = Math.hypot(P.x - g.x, P.y + 1 - g.y, P.z - g.z);
@@ -408,9 +472,11 @@ function explode(g) {
       // don't split the pair with an impulse and lose an active rescue.
       if(!u.action||u.action.finish){
       const mag=Math.max(.36,Math.hypot(dx,dz));
-      u.vx=u.vx*.47+dx/mag*14.8*weight;
-      u.vz=u.vz*.47+dz/mag*14.8*weight;
-      u.vy=Math.max(u.vy,2.42+9.86*weight);
+      const brace=u===g.owner&&u.ground&&!u.down;
+      const shove=(brace?(u.crouch?8.2:12.49):14.8)*weight;
+      u.vx=u.vx*.47+dx/mag*shove;
+      u.vz=u.vz*.47+dz/mag*shove;
+      u.vy=Math.max(u.vy,(2.42+9.86*weight)*(brace?.874:1));
       u.ground=false;u.blastAt=G.t;u.impulse=weight;
       if(u.ai){u.ai.slideT=0;u.ai.throwing=null;u.ai.route=null;}
       }
@@ -422,6 +488,8 @@ function explode(g) {
         }}
     }
     if (u === g.owner) damage(u, Math.ceil((1 - d / 8) * 56), u, { self: true });
-    else if (enemies(u, g.owner)) damage(u, Math.ceil((1 - d / 8) * 125), g.owner);
+    else if (enemies(u, g.owner)) damage(u, Math.ceil((1 - d / 8) * 125),g.owner,{origin:g});
   }
+  G.MAP.groundDamage.blast(g);
+  G.fracture.blast(g);
 }

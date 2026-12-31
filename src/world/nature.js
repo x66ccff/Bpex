@@ -330,6 +330,7 @@ export function buildVegetation(E, spots) {
       q.setFromEuler(new THREE.Euler(0, t.r, 0)); s.setScalar(t.s);
       m.compose(p.set(t.x, t.y, t.z), q, s);
       trunks.setMatrixAt(i, m); canopy.setMatrixAt(i, m);
+      t.frame.tree={i,trunks,canopy,base:m.clone(),point:p.clone()};
       canopy.setColorAt(i, c.setHSL(t.x<-70&&t.z<0&&t.h>.42?.041+t.h*.033:.15+t.h*.12,t.x<-70?.72:.43,.45+t.h*.17));
     });
     trunks.castShadow = trunks.receiveShadow = true;

@@ -48,15 +48,30 @@ function cuff(r,A,w){
     const ring=new THREE.CylinderGeometry(1,1,1,16);
     const dark=new THREE.MeshStandardMaterial({color:0x243543,roughness:.36,metalness:.68});
     const green=new THREE.MeshBasicMaterial({color:0x50ffd4,toneMapped:false});
-    for(const y of [0,.046,-.046]){
+    for(const y of [0,.037,-.037]){
       const o=new THREE.Mesh(ring,y?green:dark);
-      o.scale.set(.084,y?.012:.089,.084);o.position.y=y;kit.add(o);
+      o.scale.set(y?.075:.074,y?.004:.077,y?.075:.074);o.position.y=y;kit.add(o);
     }
     for(const a of [0,Math.PI/2]){
-      const o=new THREE.Mesh(new THREE.BoxGeometry(.052,.014,.172),green);
+      const o=new THREE.Mesh(new THREE.BoxGeometry(.039,.011,.163),green);
       o.rotation.z=a;kit.add(o);
     }
-    kit.position.y=-.162;
+    // A retaining rail and three charge segments follow the wrist.
+    const pad=new THREE.BoxGeometry(.054,.052,.014);
+    const steel=new THREE.MeshStandardMaterial({color:0x89b6c6,metalness:.54,roughness:.34});
+    for(let i=0;i<8;i++){
+      const a=i*Math.PI/4;
+      const slot=new THREE.Mesh(pad,i%2?dark:steel);
+      slot.rotation.y=a;slot.position.set(.075*Math.sin(a),0,.075*Math.cos(a));
+      if(i%4===0)slot.scale.set(.93,.9,.48);
+      kit.add(slot);
+    }
+    const mark=new THREE.BoxGeometry(.014,.028,.004);
+    for(let i=-1;i<2;i++){
+      const bar=new THREE.Mesh(mark,green);
+      bar.position.set(-.085,0,.017*i);bar.rotation.y=-Math.PI/2;kit.add(bar)
+    }
+    kit.position.y=-.122;
   }
   if(!kit.parent)A.bones[12].add(kit);
   kit.scale.setScalar(w);
@@ -96,21 +111,24 @@ function pullUp(r,A,B,dt,cue){
   B.boot(true,-.282+.128*feet,.094+.037*push,-.424+.37*feet,blend,.29*seated,.18,.77);
   B.boot(false,.21,.12-.032*feet,-.368+.64*knee-.16*feet,blend,.14*seated-.86*push,.115,.57,-.82*push);
   at(left,A,7);at(right,B,11);
-  hand.lerpVectors(left,right,.54-.09*back);
-  hand.y-=.125-.076*load+.111*feet;
-  hand.addScaledVector(ray.set(Math.cos(a.yaw),0,-Math.sin(a.yaw)),.072-.074*push);
-  A.reach(true,hand,grip,.56-.406*back,t<.53||t>2.53,.117);
+  hand.lerpVectors(left,right,.506-.051*back);
+  hand.y-=.094-.057*load+.118*feet;
+  hand.addScaledVector(ray.set(Math.cos(a.yaw),0,-Math.sin(a.yaw)),.028-.087*push);
+  A.reach(true,hand,grip,.518-.372*back,t<.615||t>2.518,.166);
   at(point,A,9,.025,-.034,-.045);
-  point.lerp(at(v,A,8,0,-.157,0),.68*arc(t,.676,2.697));
-  B.reach(false,point,grip,.586,t<.633||t>2.588,.17);
+  point.lerp(at(v,A,8,0,-.157,0),.549*arc(t,.676,2.697));
+  B.reach(false,point,grip,.465,t<.633||t>2.506,.21);
   // The second hand catches the upper arm; it never mirrors the casualty.
-  at(palm,B,12,.005,-.146,-.007);
-  palm.lerp(at(v,A,9,.017,-.027,.012),.282);
-  palm.y+=.061-.041*load;
-  A.reach(false,palm,s(.473,1.07)*(1-s(2.34,2.763)),.446,t<.88||t>2.447,.149);
+  at(palm,B,12,.008,-.152,-.013);
+  palm.lerp(at(v,A,9,.017,-.027,.012),.206);
+  const peel=s(2.163,2.592),out=arc(t,2.156,2.668);
+  // The supporting palm rolls off to the outside before the first grip opens.
+  palm.addScaledVector(ray.set(Math.cos(a.yaw),0,-Math.sin(a.yaw)),.048+.175*out);
+  palm.y+=.061-.036*load+.064*out;
+  A.reach(false,palm,s(.485,.989)*(1-peel),.248+.197*load-.28*peel,t<.857||t>2.269,.185);
   local(point,B,-.462+.181*feet,.069+.893*feet+.216*knee,.148-.484*knee);
   B.reach(true,point,blend*(1-release),-.215+.594*knee,true,.32);
-  if(t>2.224){
+  if(t>2.312){
     for(const o of [A,B])for(const side of [-1,1]){
       local(point,o,side*.315,1.012,-.246);
       o.reach(side<0,point,s(2.456,2.851),-.093,true);
@@ -292,29 +310,31 @@ function combatFX(r,A,B,cue,kick,load,rise){
   }else r.tip=null;
   for(let i=0;i<strikes.length;i++){
     const atTime=strikes[i],side=i%2?1:-1,last=i===12;
-    if(cue(atTime-(i<2?.183:.089)))sound(r,'handRush',i<2?.731:i%2?.285:.319,i<2?.63:i%2?1.28:.963,0,-side*.34);
+    if(cue(atTime-(i<2?.183:.089)))sound(r,'handRush',i<2?.731:i%2?.249:.292,i<2?.63:i%2?1.28:.963,0,-side*.34);
     if(!cue(atTime))continue;
     const strength=last?1:i<2?.79:i===11?.72:i%3?.523:.622;
     const rate=last?.712:i<2?.816:i%4===1?1.09:.928+i%3*.078;
     const pan=(r.b===G.player?-1:1)*side*.189;
     const stress=i===4||i===8||i===11,heavy=last||i<2||stress;
-    sound(r,'strike',strength*(heavy?.89:.743),rate*(heavy?.84:1.05),0,pan);
+    const bodyHit=i===3||i===6||i===8;
+    sound(r,'strike',strength*(heavy?.912:bodyHit?.61:.79),rate*(heavy?.84:1.048),0,pan);
+    if(bodyHit)sound(r,'bodyStrike',strength*.684,rate*.92,.009,pan);
     if(heavy)sound(r,'armorThud',strength*.55,rate*.838,.021,pan);
     if(i<2||last)sound(r,'punch',strength*.81,rate,0,pan);
     if(i<2)sound(r,'strike',.678,.603,.021,pan);
-    if(i===3||i===6||i===8)sound(r,'armorThud',.361,.713,.012,pan);
-    else if(i>1&&!last)sound(r,'punch',i===11?.417:.241,1.18,.011,pan);
+    if(bodyHit)sound(r,'armorThud',.317,.724,.026,pan);
+    else if(i>1&&!last)sound(r,'punch',i===11?.417:.246,1.146,.011,pan);
     if(stress||i<2)sound(r,'plateClack',strength*.339,rate+.119,.037,pan);
-    if(i===6||i===9)sound(r,'webbing',.251,.863,.052,-pan);
+    if(i===6||i===9)sound(r,'webbing',.172,.79,.045,-pan);
     at(center,B,i===3||i===6||i===8?3:5,0,.034,-.136);
-    fx.light(center,color,last?5.76:strength*.925,last?.145:.073,2.7);
+    fx.light(center,color,last?(r.b===G.player?3.48:5.21):strength*.976,last?.134:.081,2.7);
     if(last){
-      fx.shieldHit(center,color,true);fx.glow(center,hdr,.328,.121,.31);
+      fx.shieldHit(center,color,true);fx.glow(center,hdr,r.b===G.player?.236:.323,.111,.29);
       fx.dust(point.set(r.b.x,r.b.y,r.b.z),7);
       sound(r,'plateFracture',.78,.852,.032);sound(r,'split',.46,1.13,.062);
       if(r.local&&G.A?._ok())G.A._busyUntil=G.A._now()+1.85;
     }else{
-      fx.glow(center,hdr,.125*strength,.087,.54);
+      fx.glow(center,hdr,.133*strength,.095,.569);
       for(let j=0;j<4;j++){
         point.copy(center);point.x+=.297*Math.cos(i+j*1.55);
         point.y+=.199*Math.sin(i+j*1.71);point.z+=.129*Math.sin(j*2.132);
@@ -389,7 +409,7 @@ export function pairedCamera(r,dt){
   const home=point.set(p.x,p.y+(t<.75?(p.down?.62:1.645):1.645),p.z);
   cam.position.lerp(home,1-u);
   if(!lead&&t<.326)cam.position.copy(c);
-  cam.rotation.set(lerp(r.pitch,clamp(x,-1.353,1.391),u),lerp(r.yaw,r.yaw+angDiff(r.yaw,yaw),u)+angDiff(yaw,y)*u,z*u,'YXZ');
+  cam.rotation.set(lerp(!lead&&t<.326?Math.max(f?.43:.568,r.pitch):r.pitch,clamp(x,-1.353,1.391),u),lerp(r.yaw,r.yaw+angDiff(r.yaw,yaw),u)+angDiff(yaw,y)*u,z*u,'YXZ');
   r.baseFov??=cam.fov;
   cam.fov=lerp(r.baseFov,(f?88:86)+Math.abs(bank)*13+impulse*2,u);
   cam.updateProjectionMatrix();cam.updateMatrixWorld(true);

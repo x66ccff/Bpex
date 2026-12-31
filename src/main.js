@@ -1,3 +1,5 @@
+import {breakables} from './world/fracture.js';
+import {recoveryCase} from './game/recovery.js';
 import {podium} from './render/podium.js';
 import { Portrait } from './render/portrait.js';
 // Bpex — main bootstrap, lobby showcase, match lifecycle & frame loop.
@@ -21,7 +23,7 @@ import { FX } from './game/fx.js';
 import { G, toast, banner } from './game/state.js';
 import { LEGENDS, equipped, ENEMY_NAMES } from './game/defs.js';
 import { makeUnit, squadsLeft, updateGrenades } from './game/combat.js';
-import { initPlayer,updateCamera,updatePlayer,placePing,betweenMags } from './game/player.js';
+import { initPlayer,placeFlash,updateCamera,updatePlayer,placePing,betweenMags } from './game/player.js';
 import { initDrop, updateDrop } from './game/drop.js';
 import { initRing, updateRing } from './game/ring.js';
 import { buildLoot, resetLoot, openLoot, spawnDeathBox, updateLoot } from './game/loot.js';
@@ -52,6 +54,7 @@ function setMode(m) {
   if (m === 'menu') {
     exitLock();
     G.E.drawVM = false;
+    G.clinch=null;G.E.camera.zoom=1;G.E.camera.updateProjectionMatrix();
     resetSupplies();
     G.E.inLobby = true;
     if (G.ringMesh) G.ringMesh.visible = false;
@@ -88,6 +91,10 @@ function startMatch() {
     const E = G.E;
     E.renderer.setRenderTarget(E.post.scene);
     E.renderer.compile(G.drop.pilot.root, E.camera, E.scene);
+    if(!E.packed){
+      E.renderer.compile(recoveryCase(E.M,1).mesh,E.camera,E.scene);
+      E.packed=true;
+    }
     G.VM.visible=true;
     G.VM.update(.016,{gun:0,ammo:30,cap:30,grounded:true,lookDX:0,lookDY:0,strafe:0,nearWall:0,time:0});
     E.renderer.render(E.vmScene,E.vmCamera);
@@ -101,7 +108,7 @@ function startMatch() {
 }
 
 function setupMatch() {
-  G.t=0;G.personalKiller=G.watch=G.pair=null;G.actions=[];G.restoreView=false; resetComms();
+  G.t=0;G.clinch=null;G.personalKiller=G.watch=G.pair=null;G.actions=[];G.restoreView=false; resetComms();
   G.legend = settings.hero | 0;
   G.difficulty = settings.difficulty | 0;
   G.opposition=newOpposition(G.difficulty);
@@ -116,6 +123,8 @@ function setupMatch() {
   for (const g of G.grenades) g.mesh?.removeFromParent();
   G.grenades = [];G.nextIncoming=12;
   resetLoot();resetSupplies();
+  G.MAP.groundDamage.reset();
+  G.fracture.reset();
   G.FX.reset();
   G.A.indoors = false; G.A.reflectors = null; G.A.roomMix=0; G.A.front=G.A.headroom=12;
 
@@ -137,7 +146,7 @@ function setupMatch() {
       c = null;
     }
     if (!c) {
-      c = G.CF.create({ legend, palette, ally });
+      c = G.CF.create({legend,palette,ally,muzzleFlash:false});
       c._legend = legend; c._palette = palette; c._ally = ally;
       G.E.scene.add(c.root);
       botPool[poolIdx] = c;
@@ -190,14 +199,17 @@ function setupMatch() {
 }
 
 function endMatch(win, killer) {
-  if(G.mode!=='play')return;
+  if(G.mode!=='play'||G.clinch&&!win)return;
+  G.E.camera.zoom=1;G.E.camera.updateProjectionMatrix();
+  const decided=G.clinch?.at??G.t;
+  G.clinch=null;
   clearPairs();
   const P = G.player;
   const rank = win ? 1 : Math.min(20, squadsLeft() + (G.my.some((u) => u.alive) ? 0 : 1));
   if (win) settings.wins = (settings.wins || 0) + 1;
   settings.best = Math.max(settings.best || 0, P.kills);
   saveSettings();
-  G.result = { win, rank, killer: G.personalKiller||(killer && killer !== P ? killer.name : null), squadKiller:killer?.name, kills: P.kills, knocks: P.knocks || 0, damage: P.damage, time: G.t, squad: G.my };
+  G.result = { win, rank, killer: G.personalKiller||(killer && killer !== P ? killer.name : null), squadKiller:killer?.name, kills: P.kills, knocks: P.knocks || 0, damage: P.damage, time: decided, squad: G.my };
   G.A?.reset();G.E.drawVM=false;
   ui.showEnd(G.result);
   if(win){
@@ -210,13 +222,13 @@ function endMatch(win, killer) {
 function handleVMEvents(events) {
   const P = G.player, A = G.A;
   if (!A || !events || !events.length) return;
-  const kind = P.gun === 0 ? 'ar' : 'sg';
+  const kind = P.gun===0?'ar':P.ordnance?'rail':'sg';
   for (const ev of events) {
     if (ev === 'magOut') A.reload(kind, 'out');
     else if (ev === 'magIn') A.reload(kind, 'in');
     else if (ev === 'bolt') A.reload(kind, 'bolt');
-    else if (ev === 'shell') A.reload('sg', 'shell');
-    else if (ev === 'lever' && P.reload >= 0) A.reload('sg', 'pump');
+    else if (ev === 'shell') A.reload(kind, 'shell');
+    else if(ev==='chamber')A.reload(kind,'pump');
   }
 }
 
@@ -227,13 +239,14 @@ function updatePost(dt) {
     pp.shock=0; pp.damage = pp.lowHealth = pp.ads = pp.flash = pp.outside = pp.boost = pp.scan = pp.down = 0;
     return;
   }
-  if(G.watch){pp.shock=pp.damage=pp.lowHealth=pp.ads=pp.flash=pp.outside=pp.boost=pp.down=pp.scan=pp.surge=0;return}
+  if(G.watch){pp.tactical=pp.ultimate=null;pp.shock=pp.damage=pp.lowHealth=pp.ads=pp.flash=pp.outside=pp.boost=pp.down=pp.scan=pp.surge=0;return}
   const age=G.t-(P.concussionAt??-10);
   pp.shock=age<2.42?(P.concussion||0)*Math.min(1,age*18)*Math.max(0,1-age/2.42)**1.62:0;
   pp.damage = Math.min(1, P.hurt || 0);
   pp.lowHealth = P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0;
   pp.ads = P.ads || 0;
   pp.flash = P.fired ? (P.gun?.056:.035) : Math.max(0, pp.flash - dt * 1.16);
+  if(G.clinch)pp.flash=Math.max(pp.flash,.173*THREE.MathUtils.smoothstep(G.clinch.age,.895,1));
   pp.outside = P.outside ? 1 : 0;
   pp.boost = Math.min(1, (P.boost || 0) * 4.5);
   pp.scan = G.reveal.scanUntil > G.t || G.reveal.ultUntil > G.t ? 1 : 0;
@@ -340,17 +353,23 @@ async function boot() {
   await new Promise((r) => setTimeout(r, 16));
   buildLoot(G.MAP.loot);
   buildNav();
+  G.fracture=breakables(G);
   G.HUD.captureMap(E);
 
   ui.setProgress(0.84, '装配第一人称武器与传奇角色骨骼...');
   await new Promise((r) => setTimeout(r, 16));
   G.VM = new ViewModel(E);
+  G.CF = new CharacterFactory(E,G.VM);
+  G.VM.forge();
+  G.VM.launcher(G.VM.guns[1]);
+  for(const gun of G.VM.guns)G.VM.fitOrdnance(gun);
   // Prime weapon shaders in the same HDR target as the first frame after landing.
   E.renderer.setRenderTarget(E.post.scene);
+  G.VM.blade.visible=true;
   E.renderer.compile(E.vmScene,E.vmCamera);
+  G.VM.blade.visible=false;
   E.renderer.render(E.vmScene,E.vmCamera);
   E.renderer.setRenderTarget(null);
-  G.CF = new CharacterFactory(E,G.VM);
   portrait = new Portrait(E, G.CF);
   G.HUD.faces=portrait.thumbnails(E);
 
@@ -411,8 +430,19 @@ async function boot() {
   let last = performance.now();
   function frame(now) {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
-    last = now;
+    const elapsed=Math.max(.0001,(now-last)/1000);
+    let dt=Math.min(.05,elapsed);
+    last=now;
+    // One second of unscaled foreground time. The actual shot, death,
+    // debris, chamber and camera all keep running on the same slow clock.
+    const final=G.mode==='play'&&G.clinch;
+    if(final){
+      final.age+=elapsed;
+      if(final.age>=1-1e-6){
+        endMatch(true);
+        dt=0;
+      }else dt*=.115+.622*THREE.MathUtils.smoothstep(final.age,.085,.916);
+    }
     G.rt += dt; G.dt = dt;
 
     // world ambience animations
@@ -436,18 +466,20 @@ async function boot() {
       updateOpposition(G,dt);
       for (const b of G.bots) updateBot(b, dt);
       updateGrenades(dt);
+      G.fracture.tick(dt);
       updateLoot(dt);
-      updateSupplies(dt);
-      updateRing(dt);
-      updateRescues();
+      if(!G.clinch){
+        updateSupplies(dt);
+        updateRing(dt);
+        updateRescues();
+      }
       if(G.actions.length)updatePairs(dt,revive,eliminate);
       if(G.restoreView){
         G.restoreView=false;
         if(P.alive&&!P.air&&!P.action){P.eye=P.down?.62:1.65;updateCamera(P,dt)}
       }
       spectate(dt);
-      updateComms();
-      G.FX.update(dt, G.bots, E.camera.position, G.MAP.vents);
+      if(!G.clinch)updateComms();
 
       // ViewModel
       const showVM=G.mode==='play'&&P.alive&&!P.action&&(!P.air||G.drop?.ready)&&!P.down;
@@ -458,10 +490,10 @@ async function boot() {
         const crouch = down('ControlLeft') || P.crouchT;
         const sprint = P.slide<=0 && !P.fired && G.rt-P.lastFire>.25 && (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
         const ev = G.VM.update(dt, {
-          gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, cast:P.cast, ads:P.ads, speed: P.speed, vertical:P.vy, sprint, grounded: P.ground, crouch,
+          gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, kit:P.kit,cut:P.cut,cast:P.cast, ads:P.ads, speed: P.speed, vertical:P.vy, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
           strafe:P.strafe, nearWall:P.nearWall, cable:P.ride, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
-          lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick,
+          lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick, returnAngle:P.pitchReturn,
           mode: P.semi ? 'semi' : 'auto',
           reload: P.reload >= 0 ? 1 - P.reload / P.reloadTotal : -1,
           swap: P.swap,
@@ -481,6 +513,16 @@ async function boot() {
     // used the aim camera. Input yaw/pitch and recoil recovery are untouched.
     if(G.mode==='play'&&G.player){
       const p=G.player,t=G.t-(p.helmetAt??-9);
+      if(!G.watch&&p.cut){
+        const c=p.cut,u=c.age,h=c.side;
+        const press=Math.sin(Math.min(1,u/.289)*Math.PI);
+        const j=G.t-(c.strike??c.solid??-4),v=Math.exp(-15*j);
+        const kick=(Math.sin(j*75+.89)+.29*Math.sin(j*158))*v;
+        E.camera.rotateX(.031*kick-.009*press);
+        E.camera.rotateZ(h*(.047*kick+.042*press*Math.cos(u*12.5)));
+        E.camera.rotateY(h*(.018*kick+.021*press*Math.cos(u*12.5)));
+        E.camera.updateMatrixWorld();
+      }
       if(!G.watch&&t<.42){
         const kick=Math.exp(-10.6*t)*(Math.sin(33*t)+.236*Math.cos(71*t));
         E.camera.rotateX(.047*kick);
@@ -488,6 +530,13 @@ async function boot() {
         E.camera.rotateZ(.073*p.helmetSide*Math.exp(-11.2*t)*Math.sin(25*t+.33));
         E.camera.updateMatrixWorld();
       }
+      if(G.clinch){
+        const cam=E.camera;
+        cam.zoom=1+.077*THREE.MathUtils.smoothstep(G.clinch.age,.049,1);
+        cam.updateProjectionMatrix();
+      }
+      if(p.flashOrigin)placeFlash(p);
+      G.FX.update(dt, G.bots, E.camera.position, G.MAP.vents);
     }
     if(G.mode==='victory'&&G.celebrate===0)podium(portrait,G.result,0,.001);
     updatePost(dt);

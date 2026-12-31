@@ -1,3 +1,4 @@
+import {frame,batch} from './assemblies.js';
 // GeoBuilder: accumulate primitive parts with transforms and vertex colors, then merge
 // into one mesh per material. The workhorse for buildings, props, weapons and characters.
 import * as THREE from 'three';
@@ -45,6 +46,7 @@ export class GeoBuilder {
 
   add(geo, mat, color, x = 0, y = 0, z = 0, o = {}) {
     const g = prep(geo,o.keepColor,o.keepUV);
+    if(frame)g.frame=frame;
     _e.set(o.rx || 0, o.ry || 0, o.rz || 0, o.order || 'YXZ'); _q.setFromEuler(_e);
     _m.compose(_p.set(x, y, z), _q, _s.set(o.sx ?? 1, o.sy ?? 1, o.sz ?? 1));
     if (o.q) _m.compose(_p.set(x, y, z), o.q, _s.set(o.sx ?? 1, o.sy ?? 1, o.sz ?? 1));
@@ -136,6 +138,7 @@ export class GeoBuilder {
       const material = typeof mat === 'string' ? this.resolve(mat) : mat;
       // merge in chunks to stay within index limits comfortably
       const merged = mergeGeometries(geos, false);
+      batch(merged,geos,material);
       merged.computeBoundingSphere();
       merged.computeBoundingBox();
       const mesh = new THREE.Mesh(merged, material);

@@ -1,6 +1,7 @@
 // Audio test bench: buttons for every sound + continuous-layer sliders + offline self-test.
 // Build: node build.mjs --entry src/test/audio_test.js --out test_audio.html
 import { Audio } from '../audio/audio.js';
+import { WEAPONS } from '../game/defs.js';
 
 const A = new Audio();
 window.A = A;
@@ -8,7 +9,8 @@ window.A = A;
 const ui = document.getElementById('ui');
 const css = document.createElement('style');
 css.textContent = `
-#ui{position:fixed;inset:0;overflow:auto;padding:14px 18px;color:#d8dde3;font:13px/1.4 system-ui,sans-serif;background:#0b0d10;z-index:10}
+#view,#hud,#load{display:none}
+#ui{pointer-events:auto;position:fixed;inset:0;overflow:auto;padding:14px 18px;color:#d8dde3;font:13px/1.4 system-ui,sans-serif;background:#0b0d10;z-index:10}
 #ui h1{font-size:18px;margin:0 0 8px;color:#ff4a3d;letter-spacing:.05em}
 #ui h2{font-size:12px;margin:14px 0 6px;color:#8a97a6;text-transform:uppercase;letter-spacing:.12em}
 #ui button{background:#1a2027;color:#e6e9ec;border:1px solid #2c3540;border-radius:4px;padding:5px 9px;margin:2px;cursor:pointer;font:12px system-ui}
@@ -24,10 +26,10 @@ document.head.appendChild(css);
 const el = (tag, props = {}, parent = ui) => { const e = Object.assign(document.createElement(tag), props); parent.appendChild(e); return e; };
 const log = (...a) => { const s = a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '); console.log(s); out.textContent = s + '\n' + out.textContent; };
 
-el('h1', { textContent: 'Bpex — audio bench' });
+el('h1', { textContent: 'BPEX   /   射击与声音实验室' });
 const top = el('div', { className: 'row' });
-el('button', { id: 'init', textContent: 'INIT AUDIO', onclick: () => { A.init().then(() => log('bank ready', A.stats())); log('init', A.ctx?.state); } }, top);
-el('button', { id: 'selftest', textContent: 'Offline self-test', onclick: async () => log('selfTest', await A.selfTest()) }, top);
+el('button', { id: 'init', textContent: '开启声音', onclick: () => { A.init().then(() => log('bank ready', A.stats())); log('init', A.ctx?.state); } }, top);
+el('button', { id: 'selftest', textContent: '离线自测', onclick: async () => log('selfTest', await A.selfTest()) }, top);
 el('button', { textContent: 'Stats', onclick: () => log(A.stats()) }, top);
 const vol = el('label', { innerHTML: 'Volume <input type=range min=0 max=1 step=.01 value=.8>' }, top);
 vol.querySelector('input').oninput = (e) => A.setVolume(+e.target.value);
@@ -40,7 +42,47 @@ let yaw = 0;
 // position helper: angle 0 = straight ahead (-Z), positive = to the left (like yaw)
 const at = (dist, deg = 0) => { const a = (deg * Math.PI) / 180 + yaw; return { x: -Math.sin(a) * dist, y: 1.6, z: -Math.cos(a) * dist }; };
 
+// Sequences use the same calls, weapon cadence and hit aggregation as play.
+let serial=0;
+const line=(events,ms,step)=>{
+  const id=++serial;
+  events.forEach((event,i)=>setTimeout(()=>{
+    if(serial===id)step(event,i);
+  },ms*i));
+};
+const rifle=pattern=>line([...pattern],1000*WEAPONS[0].delay,(event,i)=>{
+  A.gunshot('ar',null,'concrete',29-i);
+  if(event!=='-')A.hit(event==='s'||event==='x'?'shield':event==='h'?'head':'body');
+  if(event==='x')A.shieldBreak();
+  if(event==='k')A.knock();
+});
+function shotgun(type,coverage=1,crack=false,result=0){
+  A.gunshot('sg',null,'metal',7);
+  if(type)A.hit(type,coverage);
+  if(crack)A.shieldBreak();
+  if(result===1)A.knock();
+  if(result>1)A.kill(result===3);
+}
+const labels=['仅命中','击倒','淘汰','灭队'];
 const groups = {
+  '实战听辨  /  六连发': [
+    ['打空',()=>rifle('------')],['全中',()=>rifle('bbbbbb')],
+    ['中间三发命中',()=>rifle('--bbb-')],['先甲后肉',()=>rifle('ssxb-b')],
+    ['碎甲后击倒',()=>rifle('ssxbbk')],['末弹头部命中',()=>rifle('ssxbbh')],
+    ['停止接下来的射击',()=>{serial++}],
+  ],
+  '霰弹枪  /  三次射击对照': [
+    ['打空 → 两颗 → 九颗',()=>line([0,2,9],1250,n=>shotgun(n?'body':null,n/9))],
+    ['身体 → 头部 → 护甲',()=>line(['body','head','shield'],1250,k=>shotgun(k,.88))],
+    ['碎甲 → 碎甲击倒 → 碎甲淘汰',()=>line([0,1,2],1390,k=>shotgun('headShield',.89,true,k))],
+    ['击倒 → 淘汰 → 灭队',()=>line([0,1,2],1400,n=>n?A.kill(n===2):A.knock())],
+  ],
+  '空投武器': [
+    ['熔芯 · 连射',()=>line(Array.from({length:10},(_,i)=>41-i),68,count=>{
+      A.gunshot('ar',null,'concrete',count,true);A.heavyShot(0,count);
+    })],
+    ['断层 · 单发',()=>{A.gunshot('sg',null,'metal',7,true);A.heavyShot(1,7)}],
+  ],
   'Player weapons': [
     ['AR shot', () => A.gunshot('ar')], ['SG shot', () => A.gunshot('sg')], ['Dry fire', () => A.dryFire()],
     ['Swap', () => A.swap()], ['Inspect', () => A.inspect()], ['Melee miss', () => A.melee(false)], ['Melee hit', () => A.melee(true)],
@@ -86,10 +128,28 @@ const groups = {
     ['Match start', () => A.matchStart()], ['Victory', () => A.victory()], ['Defeat', () => A.defeat()],
   ],
 };
+el('h2',{textContent:'盲听   /   碎甲之后发生了什么？'});
+const quiz=el('div',{className:'row'});
+let answer=-1,ready=false,points=0,count=0;
+const ask=async()=>{
+  const id=++serial;answer=Math.floor(4*Math.random());ready=false;
+  result.textContent='准备声音…';
+  await A.init();
+  if(id!==serial)return;
+  shotgun('headShield',.89,true,answer);
+  ready=true;result.textContent='请选择听到的结果';
+};
+el('button',{textContent:'随机播放',onclick:ask},quiz);
+labels.forEach((name,k)=>el('button',{textContent:name,onclick:()=>{
+  if(!ready)return;
+  ready=false;count++;if(k===answer)points++;
+  result.textContent=(k===answer?'正确 · ':'答案是 ')+labels[answer]+'    '+points+' / '+count;
+}},quiz));
+const result=el('span',{textContent:'先播放，再选答案。建议从小音量开始。'},quiz);
 for (const [g, items] of Object.entries(groups)) {
   el('h2', { textContent: g });
   const row = el('div', { className: 'row' });
-  for (const [label, fn] of items) el('button', { textContent: label, onclick: () => { A.init(); fn(); }, onmouseenter: () => A.uiHover() }, row);
+  for (const [label, fn] of items) el('button', { textContent: label, onclick: async () => { ready=false;const id=++serial;await A.init();if(id===serial)fn(); } }, row);
 }
 
 // full-auto hold button
@@ -102,8 +162,8 @@ const holdBtn = (label, fn, rate) => el('button', {
   onmouseup: () => clearInterval(auto), onmouseleave: () => clearInterval(auto),
 }, fa);
 holdBtn('AR 12 rps', () => A.gunshot('ar'), 12);
-holdBtn('AR + hits', () => { A.gunshot('ar'); setTimeout(() => A.hit(Math.random() < 0.2 ? 'head' : Math.random() < 0.5 ? 'shield' : 'body'), 60); }, 12);
-holdBtn('SG 1.2 rps', () => { A.gunshot('sg'); setTimeout(() => A.hit('shield'), 50); }, 1.2);
+holdBtn('AR + hits', () => { A.gunshot('ar'); A.hit(Math.random()<.2?'head':Math.random()<.5?'shield':'body'); }, 12);
+holdBtn('SG 1.2 rps', () => { A.gunshot('sg'); A.hit('shield',.75); }, 1.2);
 
 // continuous layers
 el('h2', { textContent: 'Continuous layers' });
@@ -130,6 +190,8 @@ requestAnimationFrame(frame);
 const P = { x: 20, y: 1, z: -30 };
 const CALLS = [
   ['setVolume', 0.8], ['setEnabled', true], ['setListener', 0, 1.6, 0, 0.3], ['update', 0.016],
+  ['gunshot','ar',null,'asphalt',33,true],['heavyShot',0,32],['gunshot','sg',null,'metal',6,true],['heavyShot',1,6],
+  ['gunshot','sg'],['hit','headShield',.86],['kill',true],['concussion',.54],['helmet',1],
   ['gunshot', 'ar'], ['gunshot', 'sg'], ['gunshot', 'ar', P], ['gunshot', 'sg', { x: 100, y: 0, z: 150 }], ['gunshot', 'ar', { x: 1000, y: 0, z: 0 }],
   ['dryFire'], ['swap'], ['inspect'], ['melee', true], ['melee', false],
   ['reload', 'ar', 'out'], ['reload', 'ar', 'in'], ['reload', 'ar', 'bolt'], ['reload', 'sg', 'shell'], ['reload', 'sg', 'pump'], ['reload', 'sg', 'out'], ['reload', 'x', 'bogus'],

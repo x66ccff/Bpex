@@ -23,14 +23,18 @@ export const WEAPONS = [
 
 // Two feed systems from an orbital crate, using the rifle and pump controls.
 export const ORDNANCE = [
-  {...WEAPONS[0],name:'熔芯',id:'VX-42',type:'转管机枪',cap:42,delay:.068,reload:2.04,dmg:24,
+  {...WEAPONS[0],name:'熔芯',id:'VX-42',type:'转管机枪',cap:100,delay:.068,reload:2.04,dmg:24,
     spread:.017,ads:.00183,color:'#ff6a43',head:1.54,ammo:'穿甲',
     recoil:{...WEAPONS[0].recoil,v:.0055,h:.0021,recover:6.8}},
-  {...WEAPONS[1],name:'断层',id:'PX-08',type:'磁轨重炮',delay:.855,dmg:110,pellets:1,
+  {...WEAPONS[1],name:'断层',id:'PX-08',type:'磁轨重炮',cap:100,reload:1.77,delay:.855,dmg:110,pellets:1,
     spread:.008,ads:.00047,color:'#ffc369',head:2.11,ammo:'钨芯',range:245,
     recoil:{...WEAPONS[1].recoil,v:.059,h:.006}},
+  {...WEAPONS[1],name:'震岳',id:'GL-60',type:'榴弹炮',cap:1,delay:1.34,dmg:125,pellets:0,loose:true,
+    color:'#ffb54f',ammo:'高爆',range:86,recoil:{...WEAPONS[1].recoil,v:.082,h:.008}},
+  {...WEAPONS[1],name:'赤霄',id:'LS-12',type:'激光重剑',cap:1,delay:.721,dmg:200,pellets:0,loose:true,
+    color:'#ff434b',ammo:'光刃',range:2.64,recoil:{...WEAPONS[1].recoil,v:0,h:0}},
 ];
-export const equipped=(p,i=p.gun)=>(p.ordnance?ORDNANCE:WEAPONS)[i];
+export const equipped=(p,i=p.gun)=>p.ordnance?ORDNANCE[i?(p.kit||1):0]:WEAPONS[i];
 
 export const MEDS = [
   { key: 'cells', name: '小电', full: '护盾电池', time: 1.3, hp: 0, sh: 25, color: '#38c8ff' },

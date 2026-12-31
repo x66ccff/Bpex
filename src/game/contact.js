@@ -8,8 +8,8 @@ export function contacts(){
   const mat=new THREE.ShaderMaterial({
     uniforms:{left:{value:new THREE.Vector4()},right:{value:new THREE.Vector4()},knee:{value:new THREE.Vector3()},kneeR:{value:new THREE.Vector3()},palmL:{value:new THREE.Vector3()},palmR:{value:new THREE.Vector3()},body:{value:1}},
     transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-.45,polygonOffsetUnits:-2,
-    vertexShader:`varying vec2 q;
-      void main(){q=position.xz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    vertexShader:`varying vec2 q;uniform float body;
+      void main(){q=body<0.?uv:position.xz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
     fragmentShader:`varying vec2 q;
       uniform vec4 left,right;
       uniform vec3 knee,kneeR,palmL,palmR;
@@ -26,6 +26,7 @@ export function contacts(){
       }
       void main(){
 
+        if(body<0.){gl_FragColor=vec4(.008,.008,.014,q.x*q.y*(.38+.62*q.y));return;}
         float a=.24*exp(-dot(q,q)*6.2)*body;
         a+=.74*(foot(left)+foot(right))+.66*(contact(knee,69.)+contact(kneeR,69.));
         if(body>1.01)a+=.71*(contact(palmL,111.)+contact(palmR,111.));
@@ -53,6 +54,7 @@ function sole(bone,out){
 }
 export function footShade(o,vis,t){
   const m=o.contact;m.visible=vis;if(!vis)return;
+  m.geometry=floor;
   const u=m.material.uniforms;
   inv.copy(o.root.matrixWorld).invert();
   sole(o.bones[16],u.left.value);sole(o.bones[19],u.right.value);
@@ -62,4 +64,43 @@ export function footShade(o,vis,t){
     joint(o.bones[13],u.palmR.value,t,.059,-.068);
   }
   u.body.value=1+.42*t;
+}
+
+// A single contact patch for each load-bearing joint, with a separate
+// height at its rim. Cut the mesh at a ledge instead of shading empty air.
+const pads=[[1,.417,.208],[2,.354,.22],[3,.433,.258],[5,.266,.201],
+  [8,.167,.097],[12,.167,.097],[9,.14,.072],[13,.14,.072],
+  [15,.207,.116],[18,.207,.116],[16,.212,.132],[19,.212,.132],[20,.19,.053]];
+const ring=Array.from({length:9},(_,i)=>[Math.sin(i*Math.PI/4),Math.cos(i*Math.PI/4)]);
+function sheet(){
+  const g=new THREE.BufferGeometry(),tri=[];
+  for(let j=0;j<pads.length;j++)for(let k=0;k<8;k++)tri.push(j*10,j*10+k+1,j*10+k+2);
+  g.setIndex(tri);
+  for(const [key,n] of [['position',3],['uv',2]]){
+    g.setAttribute(key,new THREE.BufferAttribute(new Float32Array(pads.length*10*n),n).setUsage(THREE.DynamicDrawUsage));
+  }
+  g.boundingSphere=new THREE.Sphere(new THREE.Vector3(),2.29);
+  return g;
+}
+export function fallShade(o,support){
+  const m=o.contact,p=o.root.position;
+  m.geometry=m.pad??=sheet();m.visible=true;
+  m.material.uniforms.body.value=-1;
+  const {position,uv}=m.geometry.attributes;
+  inv.copy(o.root.matrixWorld).invert();
+  for(let i=0;i<pads.length;i++){
+    const [j,r,h]=pads[i],a=o.bones[j].matrixWorld.elements;
+    const x=a[12],z=a[14],y=support(x,z,p.y);
+    const alpha=.812*Math.exp(-7.41*Math.max(0,a[13]-y-h));
+    const start=i*10;
+    for(let k=0;k<10;k++){
+      const xx=k?x+ring[k-1][0]*r:x,zz=k?z+ring[k-1][1]*r:z;
+      let fy=k&&alpha>.016?support(xx,zz,p.y):y;
+      if(Math.abs(fy-y)>Math.min(.145,r*.507))fy=y;
+      v.set(xx,fy,zz).applyMatrix4(inv);
+      position.setXYZ(start+k,v.x,v.y,v.z);
+      uv.setXY(start+k,alpha,k?0:1);
+    }
+  }
+  position.needsUpdate=uv.needsUpdate=true;
 }

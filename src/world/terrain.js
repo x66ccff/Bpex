@@ -106,10 +106,13 @@ export function buildTerrain(M, size=640, seg=408) {
     if(i>=crop && j>=crop && i<=seg-crop && j<=seg-crop)elevations[(j-crop)*COUNT+i-crop]=y;
   }
   gradeCore(elevations,COUNT,HALF,flats);
+  const plaza=heightAt(0,0)+.07;
+  for(let j=-15;j<=15;j++)for(let i=-15;i<=15;i++)elevations[(j+HALF)*COUNT+i+HALF]=plaza;
   for(let j=0;j<COUNT;j++)for(let i=0;i<COUNT;i++)
     pos.setY((j+crop)*(seg+1)+i+crop,elevations[j*COUNT+i]);
   // Use normals of the triangles actually drawn. Additional high frequency relief is in the splat.
   geo.computeVertexNormals();
+  const soil=excavate(geo,seg,crop);
   geo.deleteAttribute('uv');
   geo.computeBoundingSphere();
 
@@ -127,11 +130,11 @@ export function buildTerrain(M, size=640, seg=408) {
   mat.onBeforeCompile = (s) => {
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWP; varying vec3 vWN;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(position, 1.)).xyz; vWN = normal;');
+      .replace('#include <common>', '#include <common>\nattribute vec3 burn; varying vec3 wound; varying vec3 vWP; varying vec3 vWN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWP = (modelMatrix * vec4(position, 1.)).xyz; vWN = normal;wound=burn;');
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vWP; varying vec3 vWN;
+        varying vec3 wound; varying vec3 vWP; varying vec3 vWN;
         uniform sampler2D tSandA, tSandN, tSandO, tRockA, tRockN, tRockO, tPave, tPaveN, tCuts, tYard, tAO; uniform float uAOScale;
         vec3 tA; vec3 tO; vec3 tNw;
         float th(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -238,6 +241,11 @@ export function buildTerrain(M, size=640, seg=408) {
           float seal=clamp(.96+.48*grit-.57*breaks-.29*tar+.42*(erode-.44),.12,1.)*yardWet;
           path=mix(path,vec3(.966,.457,.043),apron.g*seal);
           path=mix(path,vec3(.846,.847,.776),apron.b*seal);
+          if(max(abs(p.x),abs(p.y))<15.){
+            float paint=(1.-smoothstep(.21,.27,abs(mod(p.x+2.,4.)-2.)))*(1.-smoothstep(1.41,1.5,abs(abs(p.y)-11.)));
+            path=concrete*(1.+paint*.867*step(abs(p.x),13.))*(.943-.28*breaks);
+            paved=1.;
+          }
           float mixRoad=paved*(1.-dust*(.81-.51*yardWet));
           sa=mix(sa,path*(1.+grit*.7*gravelNear),mixRoad);
           sn=normalize(mix(sn,vec3(rough*.66+splits*.29*gravelNear,1.),mixRoad));
@@ -269,6 +277,36 @@ export function buildTerrain(M, size=640, seg=408) {
           float ao = texture2D(tAO, vWP.xz * uAOScale + .5).r;
           tO.r *= ao;
           tA *= mix(.42, 1., ao);
+          if(wound.z>.002){
+            float scorch=wound.z;
+            vec2 w=wound.xy;
+            float radial=length(w);
+            float turns=atan(w.y,w.x+.00001)/6.283185;
+            float cut=tn(p*3.13);
+            float noise=grit*.12+.18*(cut-.5)+.112*splits.x;
+            float crack=abs(fract(turns*11.+radial*.412+noise*.798+.347*tn(p*1.72)+.093*tn(p*9.))-.5);
+            float ray=smoothstep(.009,.034,crack)*smoothstep(.07,.14,crack);
+            float soil=smoothstep(.03,.23,scorch)*(1.-smoothstep(.57,.9,scorch));
+            float ash=smoothstep(.36,.96,scorch+.18*(cut-.5)+noise);
+            float fractured=1.-smoothstep(.004,.022,crack+noise*.091);
+            float chips=tn(p*13.1);
+            float wreck=smoothstep(.12,.36,scorch+noise+.142*(1.-ray)*paved);
+            vec3 fresh=mix(vec3(.511,.285,.123),vec3(.188,.129,.092),paved);
+            fresh*=.898+splits.y*.42+grit*.68+.21*chips;
+            vec3 edge=vec3(.762,.598,.431)*(.77+grit);
+            fresh=mix(fresh,edge,.39*smoothstep(.712,.96,cut+.32*grit));
+            float wAsh=.052+.042*(1.-paved);
+            vec3 carbon=vec3(wAsh,wAsh*.702,wAsh*.47)*(.66+.31*splits.x+chips*.61+.31*grit);
+            tA=mix(tA,fresh,wreck*.91*(1.-.33*ash));
+            tA*=1.-.182*soil;
+            tA=mix(tA,carbon,(.714+.232*paved)*ash);
+            float sandFan=soil*(1.-paved)*smoothstep(.32,.867,cut*.73+erode*.51+splits.y*.227);
+            tA=mix(tA,vec3(.77,.477,.231)*(.87+.37*grit),sandFan*.56);
+            tA*=1.-.84*paved*fractured*soil;
+            tA*=1.+.33*(1.-ray)*wound.z*paved;
+            tO.g=mix(tO.g,.964,min(1.,ash+soil));
+            tNw=normalize(tNw+.59*scorch*vec3(splits.x,0.,splits.y));
+          }
           diffuseColor.rgb *= tA;
         }`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(tO.g * 1.05, .3, 1.);')
@@ -280,7 +318,7 @@ export function buildTerrain(M, size=640, seg=408) {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   mesh.castShadow = true;
-  mesh.name = 'terrain';
+  mesh.name = 'terrain';mesh.userData.soil=soil;
   return mesh;
 }
 
@@ -361,4 +399,63 @@ export function bakeTerrainAO(mesh, boxes, spots) {
   mesh.material.userData.terrain.tYard.value=yardsTex;
   mesh.material.userData.terrain.tAO.value = tex;
   mesh.material.userData.terrain.uAOScale.value = 1 / S;
+}
+
+// Blasts edit the same mesh samples used by movement, sweeps and shots.
+function excavate(geo,seg,crop){
+  const {position:pos,normal:nor}=geo.attributes,row=seg+1;
+  const pristine=elevations.slice(),normals=nor.array.slice();
+  const burn=new THREE.BufferAttribute(new Float32Array(pos.count*3),3);
+  geo.setAttribute('burn',burn);
+  for(const a of [pos,nor,burn])a.setUsage(THREE.DynamicDrawUsage);
+  let changed=false;
+  const upload=(a,start,count)=>{a.addUpdateRange(start*a.itemSize,count*a.itemSize);a.needsUpdate=true};
+  return {
+    reset(){
+      if(!changed)return;
+      changed=false;
+      elevations.set(pristine);nor.array.set(normals);burn.array.fill(0);
+      for(let j=0;j<COUNT;j++)for(let i=0;i<COUNT;i++)
+        pos.setY((j+crop)*row+i+crop,elevations[j*COUNT+i]);
+      for(const a of [pos,nor,burn]){a.clearUpdateRanges();a.needsUpdate=true}
+    },
+    blast({x,y,z}){
+      const h=y-heightAt(x,z);
+      if(h>2.34||h<-.72||Math.abs(x)>177.49||Math.abs(z)>177.49)return 0;
+      const compact=pavedAt(x,z),power=1-smooth(.36,2.34,h);
+      const r=(compact?2.41:3.09)*(.59+.41*power);
+      const m=Math.ceil(r*1.41),cx=Math.round(x)+HALF,cz=Math.round(z)+HALF;
+      const depth=power*(compact?.574:.961);
+      for(let j=cz-m;j<=cz+m;j++){
+        for(let i=cx-m;i<=cx+m;i++){
+          const k=j*COUNT+i,u=(j+crop)*row+i+crop;
+          const dx=i-HALF-x,dz=j-HALF-z;
+          const a=Math.atan2(dz,dx), rough=Math.sin(7*a+cx)*.036+Math.sin(4*a-cz)*.046;
+          const d=Math.hypot(dx,dz)/r*(1+rough);
+          if(d>1.34)continue;
+          const basin=1-smooth(.043,.964,d);
+          const lip=smooth(.626,.936,d)*(1-smooth(.943,1.284,d))*(.143+rough);
+          const v=(lip-basin)*depth,old=elevations[k]-pristine[k];
+          const cut=v>0?old<-.02?old:Math.max(old,v):Math.min(old+v*.317,v);
+          elevations[k]=pristine[k]+clamp(cut,compact?-.887:-1.36,.173);
+          pos.setY(u,elevations[k]);
+          const hot=power*(1-smooth(.067,1.37,d));
+          if(hot>burn.getZ(u))burn.setXYZ(u,dx/r,dz/r,hot);
+        }
+        const from=(j+crop)*row+cx-m+crop;
+        upload(pos,from,2*m+1);upload(burn,from,2*m+1);
+      }
+      for(let j=cz-m-1;j<=cz+m+1;j++){
+        for(let i=cx-m-1;i<=cx+m+1;i++){
+          const k=j*COUNT+i,u=(j+crop)*row+i+crop;
+          const dx=elevations[k-1]-elevations[k+1], dz=elevations[k-COUNT]-elevations[k+COUNT];
+          const inv=1/Math.hypot(dx,2,dz);
+          nor.setXYZ(u,dx*inv,2*inv,dz*inv);
+        }
+        upload(nor,(j+crop)*row+cx-m-1+crop,2*m+3);
+      }
+      changed=true;
+      return r;
+    }
+  }
 }

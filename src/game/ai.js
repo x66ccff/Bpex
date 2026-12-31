@@ -1,12 +1,13 @@
+import {cleave,cutStep} from './sabre.js';
 import {finishTarget,beginPair} from './interaction.js';
 // Bot AI: navigation grid + A*, target selection, movement, combat, revives, squad behaviour.
 import * as THREE from 'three';
 import { opponentRate,drawSkill } from './opposition.js';
 import { G, radio } from './state.js';
 import {contact,rescueCall,reloading} from './comms.js';
-import { DIFF, LEGENDS, WEAPONS, TIERS, RING_DPS, tierOf } from './defs.js';
+import { DIFF, LEGENDS, WEAPONS, ORDNANCE, RING_DPS } from './defs.js';
 import { boxes, ground, footSurface, moveUnit, lineOfSight, freeAt, raycast, hitInfo } from '../world/collision.js';
-import { damage, alive, enemies, revive, unitColor,botGrenade } from './combat.js';
+import { damage, bombard, alive, enemies, revive, unitColor,botGrenade } from './combat.js';
 import { clamp, angDiff } from '../core/math.js';
 
 import {hook,rideLift} from './hoist.js';
@@ -133,6 +134,8 @@ function pickGoal(u) {
         if(deck(goal)!==level||!freeAt(goal.x,goal.z,.45,goal.y))goal={x:P.x,y:P.y,z:P.z};
       }
     }
+  } else if(ai.dropGoal&&!ai.dropGoal.pod.open&&inRing(ai.dropGoal.x,ai.dropGoal.z,2)){
+    ai.hold=true;goal=ai.dropGoal;
   } else if(u.objective&&!u.objective.open&&G.t-u.objective.eta<20&&inRing(u.objective.x,u.objective.z,7)){
     const a=2.094*G.squads[u.team].indexOf(u);
     goal={x:u.objective.x+Math.sin(a)*6.4,z:u.objective.z+Math.cos(a)*6.4,kind:'supply'};
@@ -235,7 +238,7 @@ function brain(u) {
   if (best && !ai.reviving && (!ai.guarding || u.hp<34) && lowArmor && (u.team !== 0 || !ping || ping.kind === 3) && G.t > ai.coverUntil) {
     let cbest = null, cd = 18*tempo;
     for (const b of boxes) {
-      if (b.ghost || b.y1 - b.y0 < 1.35 || b.kind === 'floor') continue;
+      if (b.broken||b.ghost || b.y1 - b.y0 < 1.35 || b.kind === 'floor') continue;
       const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
       if (Math.hypot(cx - u.x, cz - u.z) > 14*tempo) continue;
       const ex = cx - best.x, ez = cz - best.z, el = Math.hypot(ex, ez) || 1;
@@ -274,11 +277,9 @@ function brain(u) {
 
 export function updateBot(u, dt) {
   const ai = u.ai, P = G.player;
-  if (!u.alive) {
-    if (u.char && u.char.deadT<.812) u.char.update(dt,{dead:true,speed:0,lod:u.char.far?1:0});
-    else u.char?.setVisible(false);
-    return;
-  }
+  // updateLoot owns the short fall and handoff to a recovery case.
+  if(u.cut)cutStep(u);
+  if(!u.alive)return;
   if (u.air||u.action) return; // drop or paired interaction positions these units
   const eye=G.watch?.unit||P,distP=Math.hypot(u.x-eye.x,u.z-eye.z);
   const far = distP > 80;
@@ -326,7 +327,7 @@ export function updateBot(u, dt) {
   const tgt = ai.target && !(ai.target.down&&ai.target.action) && ai.target.alive && !ai.target.air ? ai.target : null;
   let goal = ai.goal || { x: u.x, z: u.z };
   const takingCover = !ai.reviving && ai.cover && G.t < ai.coverUntil && inRing(ai.cover.x,ai.cover.z);
-  const angling=!ai.reviving&&!takingCover&&ai.flank&&ai.flank.until>G.t&&ai.flank.target===tgt&&alive(tgt);
+  const angling=!ai.reviving&&!ai.dropGoal&&!takingCover&&ai.flank&&ai.flank.until>G.t&&ai.flank.target===tgt&&alive(tgt);
   if(takingCover)goal=ai.cover;
   else if(angling)goal=ai.flank;
   const gd=Math.hypot(goal.x-u.x,goal.z-u.z,(goal.y??u.y)-u.y);
@@ -350,6 +351,9 @@ export function updateBot(u, dt) {
       const next=ai.route.at(-2)||goal;
       if(wp.rail&&gap<.39&&Math.abs(u.y-wp.y)<.59&&hook(u,wp.rail))return;
       if(wp.stair){
+        if(wp.vault&&u.ground&&gap<1.73&&wp.y>u.y+.45){
+          u.vy=Math.sqrt(46*(wp.y-u.y+.34));u.ground=false;
+        }
         if(wp.rail||gap>.137||Math.abs(u.y-wp.y)>.54){turning=precise=true;break}
       }else if(gap>1.26||gap>.322&&!lane(u.x,u.z,next.x,next.z,.422)){
         turning=gap<2.34;break;
@@ -365,11 +369,23 @@ export function updateBot(u, dt) {
     dx = (tgt.x - u.x) * radial / Math.max(d, 1) * 5 + (tgt.z - u.z) / Math.max(d, 1) * ai.strafe * 3.9;
     dz = (tgt.z - u.z) * radial / Math.max(d, 1) * 5 - (tgt.x - u.x) / Math.max(d, 1) * ai.strafe * 3.9;
   }
+  // A heavy blade has to remain in the pocket through its wind-up.
+  // Once the downswing starts, keep the committed line; a dodge can beat it.
+  const fence=tgt&&u.ordnance&&u.kit===3&&!ai.reviving&&!ai.throwing&&!ai.transmit&&
+    !ai.healT&&!ai.reload&&!u.ride&&!outside&&Math.abs(u.y-tgt.y)<1.2&&
+    (u.cut||Math.hypot(u.x-tgt.x,u.z-tgt.z)<4.95&&u.fireTimer<.63)&&
+    lineOfSight(u.x,u.y+1.18,u.z,tgt.x,tgt.y+(tgt.down?.6:1.11),tgt.z);
+  if(fence){
+    const a=tgt.x-u.x,b=tgt.z-u.z,h=Math.hypot(a,b);
+    const reach=Math.max(0,h-1.49)/Math.max(.001,h);
+    dx=a*reach;dz=b*reach;ai.slideT=0;
+    if(u.cut&&G.t-u.cut.at>.096)dx=dz=0;
+  }
   if(helping){
     dx=dz=0;ai.crouchT=.3;ai.slideT=0;ai.healT=0;
   }
   if(P.alive&&u.team===0&&!mustMove&&!helping&&distP<2.6) { dx += u.x - P.x; dz += u.z - P.z; }
-  botGrenade(u,tgt);
+  if(!fence)botGrenade(u,tgt);
   if(ai.throwing){dx=dz=0;ai.slideT=0;}
   // A squad should spread across the firing line without sprinting through
   // partners. Pass steering through moveUnit, including when dodging a grenade.
@@ -418,11 +434,12 @@ export function updateBot(u, dt) {
     if (distP < 50) G.FX?.dust(_v.set(u.x, u.y, u.z), 3, [0.66, 0.5, 0.36], 1.6);
   }
   // Evasive jump when cracked or dodging in close duel
-  if (!ai.reviving && !ai.throwing && u.ground && !healing && tgt && recentlyHit && ai.dodgeCd <= 0 && ai.slideT <= 0 && Math.random() < dt * 2.8) {
+  if (!fence&&!ai.reviving && !ai.throwing && u.ground && !healing && tgt && recentlyHit && ai.dodgeCd <= 0 && ai.slideT <= 0 && Math.random() < dt * 2.8) {
     u.vy = 8.4; u.ground = false; ai.dodgeCd = 2.4 + Math.random() * 2.0; ai.strafe *= -1;
   }
   let speed = l < 0.05 || G.t-(u.revivedAt??-2)<.38 ? 0 : ai.reviving && gd<3 ? Math.max(.8,(gd-.71)*2.82) : healing ? 2.6 : u.team === 0 ? (mustMove ? 9.5 : 5.8) * boost : outside ? 7.8 : tgt ? 4.8 : 5.4;
-  if(precise)speed=Math.min(speed,4.57,.66+l*6.4);
+  if(fence)speed=Math.min(5.6,l*6.63);
+  else if(precise)speed=Math.min(speed,4.57,.66+l*6.4);
   else if(turning)speed=Math.min(speed,2.41+l*3.1);
   if (ai.slideT > 0) {
     const dec = Math.exp(-0.9 * dt); u.vx *= dec; u.vz *= dec;
@@ -455,7 +472,7 @@ export function updateBot(u, dt) {
   // facing
   const look=helping?ai.reviving:tgt;
   const faceX = look ? look.x - u.x : u.vx, faceZ = look ? look.z - u.z : u.vz;
-  if (Math.hypot(faceX, faceZ) > 0.05) { const want = Math.atan2(-faceX, -faceZ); const limit=tgt?8.8:5.75;u.yaw+=clamp(angDiff(u.yaw,want)*(1-Math.exp(-11*dt)),-limit*dt,limit*dt); }
+  if (Math.hypot(faceX, faceZ) > 0.05) { const want = Math.atan2(-faceX, -faceZ); const limit=u.cut&&u.cut.age>.068?1.49:tgt?8.8:5.75;u.yaw+=clamp(angDiff(u.yaw,want)*(1-Math.exp(-11*dt)),-limit*dt,limit*dt); }
   // Proactive out-of-combat / behind-cover healing (HP + Shield, like real players!)
   const inCover = ai.cover && G.t < ai.coverUntil && Math.hypot(u.x - ai.cover.x, u.z - ai.cover.z) < 2.4;
   const safe = (!tgt && G.t - u.lastHit > 2.8) || inCover;
@@ -492,7 +509,7 @@ export function updateBot(u, dt) {
     ai.reload = Math.max(0, prev-dt);
     if (prev > .66 && ai.reload <= .66) G.A?.botReload(u,'in');
     if (prev > .25 && ai.reload <= .25) G.A?.botReload(u,'bolt');
-    if (!ai.reload) ai.mag=u.ordnance?42:WEAPONS[0].cap;
+    if (!ai.reload) ai.mag=u.ordnance?ORDNANCE[0].cap:WEAPONS[0].cap;
   } else if (!ai.healT && !ai.reviving && (ai.mag<=0 || (safe && !tgt && ai.mag<12 && G.t-u.lastShot>1.4))) {
     ai.reload = 1.7;
     if(u.team===0)reloading(u);
@@ -500,7 +517,7 @@ export function updateBot(u, dt) {
   }
   if (tgt && !ai.transmit && !ai.throwing && ai.mag>0 && !ai.reload && ai.healT <= 0 && u.fireTimer <= 0 && G.t >= 9 && !(ai.reviving && Math.hypot(ai.reviving.x - u.x, ai.reviving.z - u.z) < 3.4)) {
     const ty = tgt.y + (tgt === P ? P.eye * 0.76 : tgt.down ? 0.4 : 1.2);
-    if (lineOfSight(u.x, u.y + 1.42, u.z, tgt.x, ty, tgt.z)) { fired = true; shoot(u, tgt, ty, distP); }
+    if (lineOfSight(u.x, u.y + 1.42, u.z, tgt.x, ty, tgt.z)) { shoot(u,tgt,ty,distP);fired=!u.cut; }
   }
   animate(u, dt, distP, fired, helping?null:tgt);
 }
@@ -515,15 +532,32 @@ function shoot(u, tgt, ty, distP) {
   const hitRoll = Math.random() < Math.min(.948,hitP);
   const muzzle = _a.set(u.x, u.y + 1.42, u.z);
   if (u.char && distP < 80) u.char.muzzleWorld(muzzle);
+  if(u.ordnance&&u.kit===3&&d<2.52&&Math.abs(angDiff(u.yaw,Math.atan2(u.x-tgt.x,u.z-tgt.z)))<.77){
+    cleave(u);u.fireTimer=1.13;return;
+  }
+  if(u.ordnance&&u.kit===2&&d>11&&d<44&&G.t>=(ai.shellNext||0)){
+    // Aim ahead and above the target. Never fire through a wall, a nearby
+    // door frame, or into an ally's footprint.
+    const fly=d/41;
+    const aim=_b.set(tgt.x+(tgt.vx||0)*fly*.57,tgt.y+.51+9.5*fly*fly-.54*fly,tgt.z+(tgt.vz||0)*fly*.57);
+    aim.x+=(Math.random()-.5)*2.96;aim.z+=(Math.random()-.5)*2.96;
+    ai.shellNext=G.t+1;
+    if(bombard(u,muzzle,_v.subVectors(aim,muzzle).normalize(),true)){
+      u.fireTimer=1.48;u.firedT=u.lastShot=G.t;ai.shellNext=G.t+4.53+Math.random()*1.32;
+      if(distP<80){u.reportEnd=aim.clone();u.cannonFlash=true}
+      return;
+    }
+  }
   const head=hitRoll&&vsPlayer&&!P.down&&d<43&&Math.random()<(P.slide>0?.053:.136);
   const aim = _b.set(tgt.x,head?tgt.y+tgt.eye+.027:ty,tgt.z);
   if (!hitRoll) aim.add(_v.set((Math.random() - 0.5) * 4, Math.random() * 2.6 - 1, (Math.random() - 0.5) * 4));
   const dir = _v.subVectors(aim, muzzle); const len = dir.length(); dir.divideScalar(len);
-  const wd = raycast(muzzle, dir, len + 30);
+  const wd = raycast(muzzle, dir, len + 30),blocker=hitInfo.box;
   const end = muzzle.clone().addScaledVector(dir, Math.min(wd, hitRoll ? len : len + 30));
   if (distP < 80) {
-    G.FX.tracer(muzzle, end, u.team === 0 ? 0x9ff0ff : 0xff7a3a, 0.03, 0.09, 6);
-    G.FX.muzzle(muzzle, dir, u.team === 0 ? [0.6, 0.9, 1] : [1, 0.6, 0.3], 0.7);
+    // Hits use the pose at trigger time. Draw only after the moving
+    // shooter's recoil, stride and current world transform have resolved.
+    u.reportEnd=end;
     G.A?.gunshot('ar', { x: u.x, y: u.y + 1.4, z: u.z });
     if (!hitRoll && wd > len - 1) {
       // near miss whiz past the player
@@ -536,11 +570,11 @@ function shoot(u, tgt, ty, distP) {
     }
     if (!hitRoll && wd < len + 29) G.FX.impact(end,hitInfo.normal,hitInfo.terrain?'sand':['container','crate','metal','tower'].includes(hitInfo.box?.kind)?'metal':'concrete',false,wd,false,hitInfo.box);
   } else if (distP < 250) G.A?.gunshot('ar', { x: u.x, y: u.y + 1.4, z: u.z });
+  if(blocker&&wd<(hitRoll?len-.05:len+29))G.fracture.strike(blocker,end,u.ordnance?15:11,dir);
   u.lastShot = G.t;
   if (hitRoll && wd >= len - 0.05) {
     const dmg=vsPlayer?DIFF.dmgVsPlayer[diff]:u.ordnance?15:11;
-    if (!vsPlayer && distP < 80) { if (tgt.shield > 0 && !tgt.down) G.FX.shieldHit(end, TIERS[tierOf(tgt.shieldMax)].color, dmg>=tgt.shield); else G.FX.fleshHit(end); }
-    damage(tgt,dmg,u,{head});
+    damage(tgt,dmg,u,{head,point:end,impact:!vsPlayer&&distP<80});
   }
   ai.mag--;
   if (--ai.burst <= 0) { ai.burst = Math.floor(3 + Math.random() * 4); u.fireTimer = ai.guarding ? .32+Math.random()*.33 : .68+Math.random()*.63; }
@@ -553,7 +587,7 @@ function animate(u, dt, distP, fired, tgt) {
   if (!c) return;
   const vis = distP < 150;
   c.setVisible(vis);
-  if (!vis) return;
+  if(!vis){u.flinch=0;return}
   c.root.position.set(u.x, u.y, u.z);
   c.root.rotation.y = u.yaw;
   const moveAng = u.speed > 0.3 ? angDiff(u.yaw, u.down?u.yaw:(u.travelYaw??Math.atan2(-u.vx,-u.vz))) : 0;
@@ -568,11 +602,20 @@ function animate(u, dt, distP, fired, tgt) {
     c.bones[13].add(c.frag);c.frag.position.set(0,-.042,-.077);
   }
   if(c.frag)c.frag.visible=distP<30&&toss>.104&&toss<.531;
-  c.update(dt, { toss,winch:u.ride?.w,blast:u.ground?0:Math.max(0,1-(G.t-(u.blastAt??-8))/.86)*(u.impulse||0),focus:!!tgt&&!u.ai.throwing, hitSide:u.hitSide, aided:!!u.reviver, helping:u.ai.reviving?.reviver===u, slide:u.ai.slideT>0, speed: u.speed, moveAngle: moveAng, crouch: u.ai?.healT > 0 || u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
+  const cut=u.cut&&!u.down&&!u.ride&&!u.action?u.cut:null;
+  if(cut)cut.load=Math.min(1,(G.t-cut.at)/.13,Math.max(0,(.635-cut.age)/.31));
+  c.update(dt, { cut,toss,winch:u.ride?.w,blast:u.ground?0:Math.max(0,1-(G.t-(u.blastAt??-8))/.86)*(u.impulse||0),focus:!!tgt&&!u.ai.throwing, hitSide:u.hitSide, aided:!!u.reviver, helping:u.ai.reviving?.reviver===u, slide:u.ai.slideT>0, speed: u.speed, moveAngle: moveAng, crouch: u.ai?.healT > 0 || u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
   if(u.ride?.grab&&distP<39){
     const a=u.ride,l=a.l;
     _v.set(l.base.x-l.nx*.369-l.nz*.084,a.holdY,l.base.z-l.nz*.369+l.nx*.084);
     c.reach(true,_v,a.grab,.48,false,.129);
+  }
+  if(fired&&u.reportEnd){
+    const end=u.reportEnd,friend=u.team===0;
+    c.muzzleWorld(_a);
+    if(!u.cannonFlash)G.FX.tracer(_a,end,friend?0x9ff0ff:0xff7a3a,.027,.074,5.42);
+    G.FX.muzzle(_a,_b.subVectors(end,_a).normalize(),friend?[.76,.877,1]:[1,.61,.29],u.cannonFlash?1.26:u.ordnance?.95:.78,c,distP);
+    u.cannonFlash=false;u.reportEnd=null;
   }
   if(distP<35&&u.ground){
     const plant=(phase<.5)!==(c.phase<.5);

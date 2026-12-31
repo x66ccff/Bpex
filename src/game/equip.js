@@ -44,6 +44,9 @@ function firearm(vm,g,part){
   const inv=g.root.matrixWorld.clone().invert(),M=new THREE.Matrix4();
   const shift=new THREE.Vector3(),rot=new THREE.Quaternion(),scale=new THREE.Vector3();
   function walk(node){
+    // A muzzle socket carries the first-person effect, not solid hardware.
+    // Its transparent strips would otherwise be baked into every squad rifle.
+    if(node===g.muzzle||node===vm.flash)return;
     if(node!==part&&(node===g.mag||node===g.ch))return;
     if(node.isMesh){
       const mat=node.material,geo=node.geometry;
@@ -100,7 +103,13 @@ export function armory(vm){
         return obj;
       });
       let clenched=false;
-      return {pieces,mag:pieces[1],bolt:pieces[2],clench(use){
+      return {pieces,mag:pieces[1],bolt:pieces[2],armBlade(){
+        const item=this.blade=vm.blade.clone();
+        for(const m of item.children.slice())if(m.isLight)m.removeFromParent();
+        this.grips=[vm.blade.r,vm.blade.l];
+        bones[20].add(item);
+        return item;
+      },clench(use){
         if(clenched===use)return;
         clenched=use;
         for(let i=0;i<2;i++){

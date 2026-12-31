@@ -32,7 +32,7 @@ export function beginPair(a,b,finish=false) {
   const local=a===G.player||b===G.player;
   const r={a,b,local,finish,span:finish?6:3,start:G.t,prev:-1,time:0,
     dir:Math.atan2(a.x-b.x,a.z-b.z),cue:Math.random()<.5?30:31,
-    shout:finish&&a.team===0&&G.t-(G.comms?.calls['com'+a.legend+'_54']??-18)>17};
+    shout:finish&&(a.team===0||a.legend===0)&&G.t-(G.comms?.calls['com'+a.legend+'_54']??-18)>17};
   a.action=b.action=r;G.actions.push(r);
   if(!finish){
     b.reviver=a;b.recover=.001;
@@ -92,7 +92,7 @@ function release(r,why){
   if(a.reviving===b)a.reviving=null;
   if(!why&&!r.finish){a.vx=a.vz=0;b.vx=b.vz=0;}
   if(why==='hit'&&a.ai)a.ai.target=null;
-  if(r.finish)a.finishAfter=G.t+(why?3.6:.39);
+  if(r.finish)a.finishAfter=G.t+(why==='release'&&a===G.player?.171:why?3.6:.39);
   if(r.local){
     const p=G.player;
     G.pair=null;G.drop.pilot.setVisible(false);
@@ -120,6 +120,13 @@ export function cancelPair(u,why='hit') {
   if(r)release(r,why);
 }
 const follow=(u,v,k)=>{u.yaw+=angDiff(u.yaw,Math.atan2(u.x-v.x,u.z-v.z))*k};
+// Kneeling or separating at a ledge must not move either participant
+// over empty air. Keep supported steps, including on slopes and stairs.
+function plant(u,other,dt,r){
+  if(!u.ground||!u.vx&&!u.vz)return;
+  const y=floorAt(u.x+u.vx*dt,u.z+u.vz*dt,u.y,r*.95);
+  if(y<u.y-.43||Math.abs(y-other.y)>Math.max(.56,Math.abs(u.y-other.y)+.005))u.vx=u.vz=0;
+}
 export function updatePairs(dt,revive,eliminate) {
   for(let i=G.actions.length-1;i>=0;i--){
     const r=G.actions[i];if(!r||r.done)continue;
@@ -149,7 +156,9 @@ export function updatePairs(dt,revive,eliminate) {
       const ease=2.54*Math.sin(Math.PI*(t-2.47)/.53);
       ally.vx=r.aside.dx*ease;ally.vz=r.aside.dz*ease;
     }
+    plant(a,b,dt,.4);
     a.vy-=23*dt;moveUnit(a,dt,.4,176);a.speed=Math.hypot(a.vx,a.vz);
+    plant(b,a,dt,.39);
     b.vy-=23*dt;moveUnit(b,dt,.39,176);
     if(finish&&t>.78&&(dist(a,b)>1.29||dist(a,b)<.52||Math.abs(a.y-b.y)>.57)){
       release(r,'reach');continue;
@@ -160,7 +169,13 @@ export function updatePairs(dt,revive,eliminate) {
     if(onScreen)posePair(r,dt,cue);
     if(local){
       if(cue(finish?Math.max(.61,r.reply||0):.48))pairCall(r,finish?r.cue:33);
-      if(finish&&cue(r.shout?4.236:a.legend===2?4.76:5.2))pairCall(r,r.shout?54:32);
+      // The attacker speaks before the uppercut. A landing call belongs
+      // to the impact on the floor, after the airborne beat is over.
+      if(finish){
+        if(r.shout&&cue(4.432))pairCall(r,54);
+        if(!r.shout&&a.legend!==0&&cue(a.legend===2?4.724:5.11))pairCall(r,32);
+        if(!r.shout&&a.legend===0&&a===G.player&&cue(5.875))pairCall(r,32);
+      }
       pairedCamera(r,dt);
     }
     r.prev=t;

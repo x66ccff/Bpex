@@ -1,3 +1,4 @@
+import {frame,range} from './assemblies.js';
 // Signage/decal atlas: draws text & graphics into one canvas atlas and emits textured quads,
 // shelves are packed by height and spill over to another texture when full.
 import * as THREE from 'three';
@@ -83,6 +84,7 @@ export class Decals {
     if (matrix) m.premultiply(matrix);
     const n = new THREE.Vector3(0, 0, 1).transformDirection(m);
     const corners = [[-w / 2, -h / 2, reg.u0, reg.v0], [w / 2, -h / 2, reg.u1, reg.v0], [w / 2, h / 2, reg.u1, reg.v1], [-w / 2, -h / 2, reg.u0, reg.v0], [w / 2, h / 2, reg.u1, reg.v1], [-w / 2, h / 2, reg.u0, reg.v1]];
+    if(frame)(this.spans??=[]).push([frame,this.pos.length]);
     const c = new THREE.Color(color);
     for (const [px, py, u, v] of corners) {
       const p = new THREE.Vector3(px, py, 0).applyMatrix4(m);
@@ -98,6 +100,14 @@ export class Decals {
     const tex = new THREE.CanvasTexture(this.canvas);
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
     const mat = new THREE.MeshStandardMaterial({ map: tex, vertexColors: true, roughness: 0.7, metalness: 0.05, transparent: false, alphaTest: 0.4, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    if(this.spans)for(const [part,start] of this.spans){
+      range(part,g.attributes.position,start,start+18);
+      if(part.shell){
+        const r=part.ranges.at(-1);
+        r.geometry=g;r.material=mat;r.normal=g.attributes.normal;
+        (r.indices??=[]).push(start/3,start/3+6);
+      }
+    }
     const mesh = new THREE.Mesh(g, mat);
     mesh.receiveShadow = true;
     mesh.name = 'decals';

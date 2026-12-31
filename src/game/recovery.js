@@ -2,6 +2,9 @@
 // Only the painted inserts, light guides and the small level plate vary.
 import * as THREE from 'three';
 import {GeoBuilder} from '../world/geo.js';
+import {enamel as chippedPaint} from '../world/perforation.js';
+import {assemble} from '../world/assemblies.js';
+import {traceSurface,poseSheet,removeBox} from '../world/collision.js';
 import {TIERS} from './defs.js';
 const AL=0x88939c,enamel=0xd8d6c6,rubber=0x161c22,graphite=0x31404b,slate=0x59676e,brass=0xe8a641;
 const H=Math.PI*.5,coats=[0,0xcdd5d6,0x1974ce,0x8541cd,0xc82923];
@@ -68,14 +71,18 @@ function shadow(){
 }
 
 function shell(M){
-  const B=new GeoBuilder(M),T=new GeoBuilder(M),C=new GeoBuilder(M),K=new GeoBuilder(M);
+  const base=new GeoBuilder(M),T=new GeoBuilder(M),clips=[new GeoBuilder(M),new GeoBuilder(M)],K=new GeoBuilder(M);
+  const sides=Array.from({length:4},()=>new GeoBuilder(M));
+  let B=base;
   // Floating inner tray, ribbed lining and impact-absorbing runners.
   B.box(1.212,.125,.661,0,.104,0,graphite,black,{bevel:.047,grad:.55});
   B.box(1.15,.049,.602,0,.17,0,rubber,poly,{bevel:.012});
   for(let j=-12;j<=12;j++)B.box(.021,.014,.544,j*.043,.198,0,0x272e31,poly);
   for(const s of [-1,1]){
+    B=base;
     B.box(.136,.079,.697,s*.464,.043,0,rubber,poly,{bevel:.021});
     B.box(.116,.034,.706,s*.464,.072,0,slate,black,{bevel:.012});
+    B=sides[s>0?1:3];
     B.box(.079,.242,.646,s*.572,.233,0,graphite,black,{bevel:.023});
     B.box(.053,.184,.554,s*.544,.234,0,0x242b2e,poly,{bevel:.018});
     B.box(.029,.121,.559,s*.256,.248,0,slate,black,{bevel:.011});
@@ -93,6 +100,7 @@ function shell(M){
     B.cyl(.028,.028,.273,0,.015,.119,rubber,poly,{seg:12,rz:H});
     for(let j=-5;j<=5;j++)B.cyl(.029,.029,.006,0+.019*j,.015,.119,graphite,black,{seg:10,rz:H});
     B.pop();
+    B=sides[s>0?0:2];
     B.push(0,0,0,s>0?0:Math.PI);
     outline(B,1.205,.249,.069,0,.222,.299,graphite,black);
     outline(B,1.051,.195,.036,0,.219,.346,enamel,poly);
@@ -111,7 +119,7 @@ function shell(M){
       B.box(.083,.166,.045,.409*side,.236,.388,rubber,black,{bevel:.016});
       B.cyl(.012,.012,.101,.409*side,.155,.41,AL,black,{seg:9,rz:H});
       if(s>0){
-        C.push(.409*side,0,0);
+        const C=clips[side>0?1:0];C.push(.409*side,0,0);
         C.box(.074,.168,.037,0,.084,0,AL,black,{bevel:.009,seg:1});
         C.box(.055,.094,.031,0,.083,.019,0xe58326,poly,{bevel:.008,seg:1});
         C.box(.044,.012,.007,0,.055,.036,graphite,black);
@@ -170,7 +178,16 @@ function shell(M){
   K.box(.145,.009,.043,0,.32,.079,enamel,poly);K.box(.044,.009,.144,0,.32,.079,enamel,poly);
   K.cyl(.054,.054,.394,0,.254,-.169,0x67b497,poly,{rz:H});
   for(const s of [-1,1])K.cyl(.058,.058,.077,.148*s,.254,-.169,enamel,poly,{rz:H});
-  return {body:B.build(),cover:T.build(),catches:C.build(),kit:K.build(),shadow:shadow()};
+  const tray=base.build(),walls=sides.map(s=>s.build());
+  const combined=new GeoBuilder(M);
+  for(const group of [tray,...walls])group.traverse(m=>{
+    if(m.isMesh)combined.add(m.geometry,m.material,0xffffff,0,0,0,{keepColor:true});
+  });
+  const catches=new THREE.Group();
+  catches.add(...clips.map(c=>c.build()));
+  const scar=new THREE.Mesh(new THREE.PlaneGeometry(.165,.165),
+    new THREE.MeshBasicMaterial({map:chippedPaint(),transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1}));
+  return {tray,walls,body:combined.build(),cover:T.build(),catches,kit:K.build(),shadow:shadow(),scar};
 }
 
 function trim(M,t){
@@ -185,20 +202,64 @@ function trim(M,t){
     L.box(.446,.014,.017,-.029*s,.083,.368*s,0,dot);
     for(let j=0;j<t;j++)L.box(.014,.026,.018,(.229+j*.031)*s,.084,.368*s,0,dot,{rz:-.215});
   }
-  // One material in the distance, including the silhouette of the bumpers.
-  F.box(1.201,.33,.684,0,.183,0,graphite,'paint',{grad:.56});
-  F.box(1.214,.157,.689,0,.419,0,enamel,'paint',{bevel:.036});
-  for(const s of [-1,1]){
-    F.box(.213,.178,.703,.396*s,.425,0,color,'paint');
-    F.box(.107,.463,.716,.573*s,.254,0,slate,'paint');
-    F.box(.716,.051,.022,0,.389,.352*s,color,'paint');
-    F.box(.471,.149,.031,0,.226,.352*s,AL,'paint');
+  // Keep the silhouette, plate, canisters and folded lid consistent
+  // across detail levels. Fine screws and knurling only run up close.
+  const base=new GeoBuilder(M),back=new GeoBuilder(M),kit=new GeoBuilder(M),opened=new GeoBuilder(M);
+  function lower(B,split){
+    B.box(1.215,.12,.663,0,.103,0,graphite,'paint',{grad:.56});
+    B.box(1.154,.041,.609,0,.171,0,rubber,'paint');
+    for(const s of [-1,1]){
+      B.box(.138,.084,.699,.464*s,.045,0,rubber,'paint');
+      if(split)continue;
+      B.box(1.202,.249,.069,0,.222,.299*s,graphite,'paint',{grad:.41});
+      B.box(1.053,.197,.036,0,.219,.346*s,enamel,'paint');
+      B.box(.587,.171,.042,0,.221,.37*s,rubber,'paint');
+      B.box(.077,.257,.643,.574*s,.224,0,graphite,'paint');
+      B.box(.109,.231,.077,.614*s,.215,0,slate,'paint');
+      B.box(.046,.112,.463,.683*s,.229,0,rubber,'paint');
+      B.box(.067,.036,.312,.713*s,.237,0,graphite,'paint');
+      for(const sign of [-1,1]){
+        B.box(.143,.272,.162,.57*sign,.179,.303*s,slate,'paint');
+        B.box(.069,.194,.021,.571*sign,.192,.387*s,graphite,'paint');
+        B.box(.102,.179,.059,.411*sign,.234,.373*s,graphite,'paint');
+        B.box(.099,.13,.046,.409*sign,.226,.39*s,rubber,'paint');
+      }
+    }
   }
+  lower(F,false);lower(back,false);lower(base,true);
+  for(const top of [F,opened]){
+    const y=top===F?.346:0,z=top===F?0:.364;
+    top.box(1.215,.139,.71,0,.072+y,z,graphite,'paint',{bevel:.019});
+    top.box(1.087,.082,.677,0,.132+y,z,enamel,'paint');
+    top.box(.613,.051,.454,0,.174+y,z,slate,'paint');
+    for(const s of [-1,1]){
+      top.box(.174,.178,.735,.405*s,.078+y,z,color,'paint');
+      top.box(.127,.161,.739,.554*s,.083+y,z,slate,'paint');
+      top.box(.439,.025,.023,0,.081+y,z+.366*s,color,'paint');
+      if(top===F){
+        top.box(.085,.174,.047,.408*s,.236,.413,AL,'paint');
+        top.box(.047,.071,.023,.408*s,.234,.435,0xef922b,'paint');
+      }
+    }
+  }
+  opened.box(1.056,.035,.529,0,-.015,.364,graphite,'paint');
+  for(let i=-6;i<=6;i++)opened.box(.041,.019,.457,.075*i,-.036,.364,slate,'paint');
+  for(const s of [-1,1]){
+    kit.cyl(.084,.084,.442,.38*s,.253,0,0x2876b5,'paint',{rx:H,seg:8});
+    for(const z of [-.218,.218])kit.cyl(.089,.089,.023,.38*s,.253,z,AL,'paint',{rx:H,seg:8});
+    kit.box(.035,.036,.289,.143*s,.313,.078,graphite,'paint');
+  }
+  kit.box(.439,.141,.313,0,.248,.081,0xc54025,'paint',{bevel:.031});
+  kit.box(.138,.011,.041,0,.323,.079,enamel,'paint');
+  kit.box(.043,.011,.141,0,.323,.079,enamel,'paint');
   const paint=T.build(),light=L.build(),m=plate(t);
   paint.add(ID(m,.516,0,.214,0,-H));
   const labels=new THREE.Group();
   labels.add(ID(m,.506,0,.22,.393),ID(m,.506,0,.22,-.393,0,Math.PI));
-  return {paint,light,labels,far:F.build()};
+  const whole=F.build(),empty=back.build();
+  whole.add(labels.clone(),ID(m,.516,0,.56,0,-H));
+  empty.add(labels.clone());
+  return {paint,light,labels,far:whole,base:base.build(),back:empty,small:kit.build(),fold:opened.build()};
 }
 
 export function prepareCase(M){shared??=shell(M)}
@@ -211,10 +272,14 @@ export function recoveryCase(M,t){
   latch.position.set(0,.155,.422);
   hinge.position.set(0,.346,-.364);
   cover.position.z=.364;hinge.add(cover);
-  near.add(shared.body.clone(),grade.labels.clone(),latch,hinge,kit,shared.shadow.clone());
-  mesh.add(near,far);far.visible=false;
+  const body=shared.body.clone(),labels=grade.labels.clone();
+  near.add(body,labels,latch,hinge,kit,shared.shadow.clone());
+  const low=new THREE.Group(),back=grade.back.clone(),small=grade.small.clone(),fold=grade.fold.clone();
+  const tray=grade.base.clone();
+  fold.position.copy(hinge.position);low.add(tray,back,small,fold);
+  mesh.add(near,far,low);low.visible=far.visible=false;
   mesh.userData.noMap=true;
-  return {mesh,near,far,kit,hinge,latch,light,tier:t};
+  return {mesh,near,far,low,back,small,fold,tray,body,labels,cover,kit,hinge,latch,light,tier:t};
 }
 
 const smooth=(a,b,v)=>{const k=Math.min(1,Math.max(0,(v-a)/(b-a)));return k*k*(3-2*k)};
@@ -222,28 +287,139 @@ export function animateCase(b,dt,P){
   b.age+=dt;
   if(b.age<0)return;
   const obj=b.mesh,range=(P.x-b.x)**2+(P.z-b.z)**2;
-  obj.visible=range<110*110;
-  if(!obj.visible)return;
-  const near=b.near.visible=range<(b.near.visible?23:19)**2;
-  b.far.visible=!near&&!b.empty;
+  const near=b.near.visible=range<((b.near.visible?23:19)*(1+.557*(P.ads||0)))**2;
+  obj.visible=true;
+  b.far.visible=!near&&!b.empty&&!b.lidOff&&!b.rattle;
+  b.low.visible=!near&&!b.far.visible;
+  b.back.visible=!b.shattered;b.fold.visible=!b.lidOff;b.tray.visible=!!b.shattered;
+  b.small.visible=!b.empty;
   if(b.age<.77||!b.seated){
     const t=b.age;
-    const lift=.322*(1-smooth(0,.282,t));
+    const lift=.017*(1-smooth(.087,.281,t))+.084*Math.sin(Math.PI*smooth(0,.24,t));
+    const unfold=smooth(0,.178,t);
+    obj.scale.set(.904+.096*unfold,.782+.218*unfold,.91+.09*unfold);
     const impact=Math.max(0,t-.273);
     obj.position.y=b.y+lift+.048*Math.exp(-10*impact)*Math.abs(Math.sin(23*impact));
-    obj.rotation.x=b.rx+.114*(1-smooth(.05,.3,t))-.049*Math.sin(28*impact)*Math.exp(-8*impact);
-    obj.rotation.z=b.rz-.091*(1-smooth(.018,.317,t))+.033*Math.sin(25*impact)*Math.exp(-8*impact);
+    obj.rotation.x=b.rx+.062*(1-smooth(.05,.3,t))-.049*Math.sin(28*impact)*Math.exp(-8*impact);
+    obj.rotation.z=b.rz-.042*(1-smooth(.018,.317,t))+.033*Math.sin(25*impact)*Math.exp(-8*impact);
     b.seated=t>=.76;
   }
-  if(!near)return;
+  let angle=0;
+  if(b.rattle){
+    const steps=Math.max(1,Math.ceil(dt*117)),step=dt/steps;
+    for(let j=0;j<steps;j++){
+      b.swing+=(-183*b.sway-13.2*b.swing)*step;
+      b.sway=Math.max(-.397,Math.min(b.empty?.301:.012,b.sway+step*b.swing));
+    }
+    if(Math.abs(b.sway)+Math.abs(b.swing)<.002){b.sway=b.swing=b.rattle=0}
+    b.latch.rotation.x=-b.sway*1.49;
+  }
   if(b.empty){
     b.openT=Math.min(.87,b.openT+dt);
     const t=b.openT;
     b.latch.rotation.x=1.52*smooth(0,.187,t)-.167*smooth(.3,.49,t);
-    b.hinge.rotation.x=-1.92*smooth(.098,.543,t)+.163*smooth(.542,.774,t);
+    angle=-1.92*smooth(.098,.543,t)+.163*smooth(.542,.774,t);
     b.light.visible=false;
     b.kit.visible=t<.68;
     b.kit.scale.setScalar(1-.964*smooth(.453,.696,t));
     b.kit.position.y=.251*smooth(.302,.682,t);
   }
+  b.hinge.rotation.x=angle+(b.sway||0)-(b.wear||0)*smooth(.05,.6,b.openT);
+  b.hinge.rotation.z=(b.twist||0)*smooth(.046,.6,b.openT);
+  b.fold.rotation.copy(b.hinge.rotation);
+}
+
+// The lid and tray have independent hit surfaces. Neither is a movement
+// obstacle and a pickup ray can ignore the case it is trying to reach.
+const vector=(x=0,y=0,z=0)=>new THREE.Vector3(x,y,z);
+const axisY=vector(0,1);
+const quat=()=>new THREE.Quaternion();
+function shellPiece(b,source,world,j,local,dims){
+  const mesh=source.clone(),basis=world.clone();
+  const yaw=j===4?0:j*H;
+  const rot=quat().setFromAxisAngle(axisY,yaw),turn=quat().setFromAxisAngle(axisY,b.ry);
+  const orient=quat();
+  basis.decompose(vector(),orient,vector());orient.multiply(rot);
+  const neutral=turn.clone().multiply(rot);
+  const origin=local.applyMatrix4(world);
+  const outward=j===4?vector(0,0,-1).applyQuaternion(turn):vector(0,0,1).applyQuaternion(neutral);
+  mesh.matrixAutoUpdate=false;mesh.matrix.copy(world);mesh.visible=true;
+  mesh.updateMatrixWorld(true);
+  b.mesh.parent.add(mesh);
+  return {j,mesh,origin,basis,orient,outward,dims,compact:true,pickup:b,neutral};
+}
+function releaseCase(b,lid){
+  b.mesh.updateMatrixWorld(true);
+  if(lid){
+    const top=shellPiece(b,b.cover,b.cover.matrixWorld,4,vector(0,.087,0),vector(1.257,.197,.743));
+    const clips=b.latch.children.map((child,i)=>{
+      const s=shellPiece(b,child,child.matrixWorld,0,vector(i?.409:-.409,.084,.018),vector(.086,.169,.052));
+      s.pin=i?1:-1;
+      return s;
+    });
+    b.hinge.visible=b.latch.visible=false;b.lidOff=true;
+    b.far.visible=false;b.low.visible=!b.near.visible;b.fold.visible=false;
+    return [top,...clips];
+  }
+  b.body.visible=b.labels.visible=b.back.visible=false;b.shattered=true;
+  b.near.add(shared.tray.clone());
+  const walls=[];
+  for(let j=0;j<4;j++){
+    const side=!!(j%2),y=j*H,d=side?.618:.357;
+    const s=shellPiece(b,shared.walls[j],b.mesh.matrixWorld,j,
+      vector(Math.sin(y)*d,.204,Math.cos(y)*d),vector(side?.727:1.238,.306,side?.154:.117));
+    if(!side)s.mesh.add(b.labels.children[j/2].clone());
+    walls.push(s);
+  }
+  return walls;
+}
+function casing(b,top){
+  const node=top?b.cover:b.mesh;
+  const h=top?.192:.335;
+  const geo=new THREE.BoxGeometry(top?1.253:1.292,h,top?.747:.803);
+  geo.translate(0,top?.087:.18,0);
+  const start=geo.attributes.position.array.slice();
+  const block=assemble('recovery',()=>traceSurface(geo.applyMatrix4(node.matrixWorld),'metal',true));
+  const f=block.frame;
+  f.center=f.bounds.getCenter(vector());f.size=f.bounds.getSize(vector());
+  f.mat='steel';f.hp=top?52:98;f.blast=top?.17:.324;
+  f.pickup=b;f.releaseCase=()=>releaseCase(b,top);f.top=top;
+  f.jolt=(hit,dir)=>{
+    if(b.lidOff)return;
+    b.rattle=1;
+    b.sway??=0;
+    const facing=dir?dir.x*Math.sin(b.ry)+dir.z*Math.cos(b.ry):-1;
+    const kick=b.empty?(top?5.88:3.899):(top?2.34:1.08);
+    b.swing=(b.swing||0)*.21+(facing>0&&b.empty?1:-1)*kick;
+    b.wear=Math.min(.317,(b.wear||0)+(top?.079:.043));
+    const pt=b.cover.worldToLocal(hit.clone());
+    b.twist=Math.max(-.088,Math.min(.088,(b.twist||0)-pt.x*.137));
+    if(!top)return;
+    const hole=shared.scar.clone(),up=pt.y>=.069;
+    const clamp=(x,k)=>Math.min(k,Math.max(-k,x));
+    hole.rotation.x=up?-H:H;hole.rotateZ(Math.random()*Math.PI*2);
+    hole.position.set(clamp(pt.x,.529),up?.209:-.048,clamp(pt.z,.286));
+    b.cover.add(hole);
+  };
+  return {node,block,start,old:node.matrixWorld.clone()};
+}
+export function seatCase(b){
+  if(b.age<.26||b.fall)return;
+  if(b.hull&&b.hull.every(x=>x.block.broken))return;
+  if(!b.hull){
+    b.mesh.updateMatrixWorld(true);
+    const lid=casing(b,true),base=casing(b,false);
+    base.block.frame.rests.push(lid.block.frame);
+    b.hull=[lid,base];return;
+  }
+  if(b.seated&&!b.adjust&&!(b.empty&&b.openT<.87)&&!b.buzz&&!b.rattle)return;
+  b.mesh.updateMatrixWorld(true);
+  for(const a of b.hull){
+    if(a.block.broken||a.old.equals(a.node.matrixWorld))continue;
+    a.old.copy(a.node.matrixWorld);poseSheet(a.block,a.start,a.old);
+  }
+  b.adjust=false;b.buzz=b.rattle>0||b.openT>0&&b.openT<.87;
+}
+export function clearCase(b){
+  for(const a of b.hull||[])removeBox(a.block);
 }

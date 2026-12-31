@@ -1,3 +1,4 @@
+import {caseSkin} from './assemblies.js';
 // Four silos use different transport equipment. All details remain inside
 // the movement envelope of the standard cargo pallet.
 const pi=Math.PI,ink=0x1d2530,fr=0x35404a,iron=0x71808a,ivory=0xe1daca,warn=0xf9b641;
@@ -50,7 +51,7 @@ export function coreCargo(W,x,z,y,h,s,rotation){
   const dark=ink,b=s/2,a=h/2,y0=.158,h0=h-.316;
   B.push(x,y,z,rotation);
   // Shadowed structural shell and stamped edges.
-  bx(s-.132,h-.155,s-.132,0,a,0,base,'paint',{bevel:.057,grad:.55});
+  caseSkin(B,s-.132,h-.155,s-.132,0,a,0,base,'paint',{grad:.55});
   for (const sign of [-1,1]){
     bx(s-.013,.108,s-.013,0,a+sign*(a-.054),0,fr,'metal',{bevel:.028});
     for(const t of [-1,1]){

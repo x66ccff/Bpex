@@ -1,3 +1,4 @@
+import {assemble} from './assemblies.js';
 // Walkable decks and ordered landings, low to high. Choose an exterior
 // hoist only after neighbouring props and all roofs have been placed.
 import * as THREE from 'three';
@@ -43,10 +44,12 @@ export function buildLifts(W,pads){
       }
     }
     if(!best)continue;
+    assemble(s.frame,()=>{
     lifts.push(best);
     s.turns=[[best.base,best.top]];s.rail=best;
     decks.push(s);
     winch(W,best);
+    });
   }
 }
 function winch({B,D},r){

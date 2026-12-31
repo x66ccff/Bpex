@@ -1,3 +1,4 @@
+import {manifest} from './manifest.js';
 import {relief,tacticalKey} from './relief.js';
 // Bpex 2D HUD rendered on a canvas overlay.
 import * as THREE from 'three';
@@ -78,6 +79,7 @@ export class HUD {
     const g = this.g, P = G.player;
     g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     g.clearRect(0, 0, this.w, this.h);
+    this.c.style.opacity=G.clinch?Math.min(1,(1-G.clinch.age)*3.27):1;
     if (G.mode !== 'play' && G.mode !== 'paused') return;
     if (!P) return;
     const s = this.s;
@@ -131,7 +133,7 @@ export class HUD {
       g.save();
       g.globalAlpha=(broke?.67:.54)*Math.min(t*13,1)*(1-t);
       // Narrow peripheral reflection. The target stays clear.
-      for(const side of [1,-1]) {
+      if(broke||P.shieldMax<125)for(const side of [1,-1]) {
         g.save();
         if(side<0){g.translate(w,0);g.scale(-1,1)}
         const width=Math.min(w*.16,(40+172*t)*s);
@@ -178,6 +180,14 @@ export class HUD {
       g.globalAlpha = a * 0.92;
       if (P.grenade) {
         if(!P.arc.length){this.rect(cx-1.3,cy-1.3,2.6,2.6,WHITE);}
+      } else if(P.gun&&P.ordnance&&P.kit===3){
+        const t=1-clamp(P.fireT/W.delay,0,1);
+        g.lineWidth=2.38*s;
+        for(const k of [-1,1]){
+          g.strokeStyle=t<1?'#ff6a54':'#ffe4dc';
+          g.beginPath();g.arc(cx,cy-7*s,25*s,Math.PI*.5+k*.244,Math.PI*.5+k*(.27+t*.596),k<0);g.stroke();
+        }
+        this.rect(cx-1.3,cy-1.3,2.6,2.6,'#fff2e9');
       } else if (P.gun === 1 && !P.ordnance) {
         const r = (30 + P.kick * 10 + P.speed * 0.6) * s;
         g.strokeStyle = 'rgba(255,255,255,0.85)'; g.lineWidth = 1.8 * s;
@@ -198,7 +208,22 @@ export class HUD {
       }
       g.globalAlpha = 1;
     } else if (P.gun === 1 && P.ads > 0.45 && !P.grenade && !P.holster && P.heal < 0) {
-      if(P.ordnance) {
+      if(P.ordnance&&P.kit===2){
+        // Elevation ladder for the 41 m/s low-velocity round.
+        g.save();g.translate(cx,cy);
+        g.lineWidth=1.9*s;g.strokeStyle=P.fireT>0?'#f37839':'#ffcb65';
+        g.beginPath();g.arc(0,0,12*s,0,TAU);g.stroke();
+        this.rect(-1.45*s,-1.45*s,2.9*s,2.9*s,'#ffe9bf');
+        const focus=this.h*.5/Math.tan(G.E.camera.fov*Math.PI/360);
+        for(const d of [10,20,30,40]){
+          const t=d/41,y=focus*(9.5*(t+1/60)-.54)/41;
+          const l=(d%20?6:10)*s;
+          this.rect(-l-.95,y-.95,2*l+1.9,1.8*s+1.9,'#321b13aa');
+          this.rect(-l,y,2*l,1.8*s,'#ffcf67');
+          this.text(''+d,14*s,y,12*s,'#ffebbe');
+        }
+        g.restore();
+      }else if(P.ordnance) {
         g.save();g.translate(cx,cy);
         const c=P.fireT>0?'#ff9460':'#85eeff';
         for(const k of [-1,1]){
@@ -216,14 +241,37 @@ export class HUD {
       if (ch > 0.85) { g.beginPath(); g.arc(cx, cy, 4 * s, 0, TAU); g.stroke(); }
     }
     }
-    // hit marker
-    const H = G.hit, age = G.t - H.t, life = H.kill ? 0.42 : 0.2;
-    if (age < life) {
-      const k = 1 - age / life, sz = (H.kill ? 13 : 9) * s, gap = (H.kill ? 7 : 5) * s + (1 - k) * 3;
-      g.strokeStyle = H.color; g.lineWidth = (H.kill ? 3 : 2.2) * s; g.globalAlpha = Math.min(1, k * 1.6);
-      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { g.beginPath(); g.moveTo(cx + sx * gap, cy + sy * gap); g.lineTo(cx + sx * (gap + sz), cy + sy * (gap + sz)); g.stroke(); }
-      if (H.kill) { g.beginPath(); g.arc(cx, cy, 22 * s * (1.3 - k * 0.3), 0, TAU); g.lineWidth = 1.5; g.stroke(); }
-      g.globalAlpha = 1;
+    // Four angled cuts. Contract, hold, then spring apart. Thin dark
+    // gutters maintain the edges over bright terrain and armour sparks.
+    const H=G.hit,age=G.clinch?Math.max(G.t-H.t,G.clinch.age*.521):G.t-H.t,life=H.kill?.358:H.crack?.26:.17;
+    if(age<life){
+      const power=H.power||.75, k=age/life;
+      const snap=Math.max(0,1-age/.046)**2;
+      const gap=5.6+(H.kill?2:0)+snap*4.3*power+6*k*k;
+      const size=(H.kill?11.9:H.head?10.4:6.48)+power*(3.7+snap*2.7)-k*k*3.9;
+      g.save();g.translate(cx,cy);g.scale(s,s);
+      g.globalAlpha=Math.min(1,1.72*(1-k));
+      g.beginPath();
+      for(let i=0;i<4;i++){
+        g.moveTo(gap,gap);g.lineTo(gap+size,gap+size);
+        if(H.dead||H.head){
+          g.moveTo(gap+size+2.9,gap+size+2.9);
+          g.lineTo(gap+size+5.37,gap+size+5.37);
+        }
+        g.rotate(Math.PI/2);
+      }
+      const w=1.67+power*1.04+(H.kill?.92:0)+snap*.6;
+      g.lineWidth=w+2.06;g.strokeStyle='#091121bc';g.stroke();
+      g.lineWidth=w;g.strokeStyle=H.color;g.stroke();
+      if(H.crack||H.kill){
+        g.beginPath();
+        for(let j=0;j<4;j++){
+          const a=(j+.5)*Math.PI/2,z=.35*(1-k),r=24+10*(1-(1-k)**3);
+          g.moveTo(Math.cos(a-z)*r,Math.sin(a-z)*r);g.arc(0,0,r,a-z,a+z);
+        }
+        g.lineWidth=1.88;g.stroke();
+      }
+      g.restore();
     }
     // Keep healing feedback off the bright core of the held item.
     if (P.heal >= 0) {
@@ -237,9 +285,9 @@ export class HUD {
       const prog = 1 - P.reload/P.reloadTotal;
       g.lineWidth = 3*s; g.strokeStyle='rgba(0,0,0,.4)'; g.beginPath(); g.arc(cx,cy,26*s,0,TAU); g.stroke();
       g.strokeStyle = WHITE; g.beginPath(); g.arc(cx,cy,26*s,-Math.PI/2,-Math.PI/2+TAU*prog); g.stroke();
-      const ready=P.gun?'逐发装填':prog<.655?'装填中':P.reloadEmpty&&prog<.805?'上膛中':'举枪中';
+      const ready=P.gun?(P.ordnance?prog<.52?'换芯中':P.reloadEmpty&&prog<.86?'闭锁中':'举枪中':'逐发装填'):prog<.655?'装填中':P.reloadEmpty&&prog<.805?'上膛中':'举枪中';
       this.text(ready,cx,cy+46*s,14*s,WHITE,'center');
-    } else if (!P.grenade && !P.holster && P.ammo[P.gun] <= Math.ceil(equipped(P).cap * 0.15)) {
+    } else if (!P.grenade && !P.holster && !W.loose && P.ammo[P.gun] <= Math.ceil(equipped(P).cap * 0.15)) {
       this.text(P.ammo[P.gun] === 0 ? '[R] 装填' : '弹药不足  [R]', cx, cy + 46 * s, 13 * s, P.ammo[P.gun] === 0 ? RED : '#ffc04a', 'center');
     }
   }
@@ -278,8 +326,8 @@ export class HUD {
       g.textAlign='center';g.textBaseline='middle';
       g.lineWidth=4*s;g.strokeStyle='#06111bed';g.strokeText(label,x,y);
       g.fillStyle=d.color;g.fillText(label,x,y);
-      if(t-d.crack<.62){
-        // Split shield remains beside the same total across an armor break.
+      if(d.crack===d.t&&t-d.crack<.53){
+        // The total persists, but the break symbol belongs to that round only.
         g.save();g.translate(x-w/2-12*s,y);g.scale(s,s);
         for(const sign of [-1,1]){
           g.save();g.translate(sign*(1.1+Math.min(1,(t-d.crack)*8)*1.1),sign*1);
@@ -431,23 +479,29 @@ export class HUD {
     for(const c of G.supplies) {
       if(c.open)continue;
       const dx=c.x-P.x,dz=c.z-P.z,d=Math.hypot(dx,dz);
-      if(d<4.15&&c.landed)continue;
-      const p=this.project(c.x,c.y+3.24,c.z);
+      if(P.interact?.pod===c)continue;
+      const reveal=c.destroyed?Math.min(1,Math.max(0,(G.t-c.burstTime-.391)/.652)):0;
+      const p=this.project(c.x,c.y+3.24-1.859*reveal*reveal*(3-2*reveal),c.z);
       const visible=!p.behind&&p.x>88*s&&p.x<w-88*s&&p.y>123*s&&p.y<h-131*s;
       const a=Math.atan2(dx,-dz)+P.yaw;
       const x=visible?p.x:Math.sin(a)<0?97*s:w-97*s;
-      let y=visible?p.y-24*s:cy+(Math.cos(a)<0?.16:-.099)*h;
+      let y=visible?p.y-45*s:cy+(Math.cos(a)<0?.16:-.099)*h;
+      if(Math.abs(x-cx)<128*s&&Math.abs(y-cy)<104*s)y=cy-117*s;
+      y=Math.max(117*s,y);
       if(tags.some(z=>Math.abs(z.x-x)<115*s&&Math.abs(z.y-y)<45*s))y+=55*s;
       if(!visible&&G.t-c.eta>10&&d>70)continue;
       const color=c.landed?'#ffaf65':'#ffcd76';
-      const label=(c.landed?'空投':'空投 '+Math.ceil(c.eta-G.t)+'s')+'  '+Math.round(d)+'m';
-      const bw=this.measure(label,13*s)+38*s;
+      const label=(c.destroyed?'掉落物资':c.landed?'空投':'空投 '+Math.ceil(c.eta-G.t)+'s')+'  '+Math.round(d)+'m';
+      const bw=Math.max(132*s,this.measure(label,13*s)+38*s);
       g.save();
       if(P.ads>.25&&Math.hypot(cx-x,cy-y)<140*s)g.globalAlpha=.28;
+      if(c.destroyed)g.globalAlpha*=.34+.66*Math.min(1,Math.max(0,(G.t-c.burstTime-.081)/.189));
       this.slant(x-bw*.5,y-12*s,bw,24*s,'#1d1414da',4*s);
       this.slant(x-bw*.5+4*s,y-12*s,bw-4*s,1.9*s,color,1*s);
       this.packageGlyph(x-bw*.5+15*s,y,7*s,visible?0:a+Math.PI);
       this.text(label,x-bw*.5+29*s,y,13*s,color,'left',800);
+      manifest(this,c,x,y+27*s,s);
+      tags.push({x,y:y+16*s});
       g.restore();
     }
     const f=G.focus;
@@ -511,11 +565,11 @@ export class HUD {
       if(b.empty||b.age<.27||P.down||P.ads>.48)continue;
       const d=Math.hypot(b.x-P.x,b.z-P.z,b.y-P.y);
       if(d>31||d<2.34)continue;
-      const q=this.project(b.x,b.y+.69,b.z);
+      const q=this.project(b.x,b.y+.762,b.z);
       if(Math.abs(q.x-cx)<92*s&&Math.abs(q.y-cy)<144*s&&
         (G.t-P.lastShot<1.12||G.t-P.lastHit<.78||G.focus||P.ads>.04))continue;
       if(q.behind||q.x<16*s||q.x>w-16*s||q.y<81*s||q.y>h-98*s)continue;
-      if(!lineOfSight(P.x,P.y+P.eye,P.z,b.x,b.y+.483,b.z))continue;
+      if(!lineOfSight(P.x,P.y+P.eye,P.z,b.x,b.y+.483,b.z,b))continue;
       const selected=P.interact?.box===b;
       const col=[0,'#eff8fc','#66caff','#de8fff','#ff6861'][b.tier],x=q.x,y=q.y+(Math.abs(q.x-cx)<34*s&&Math.abs(q.y-cy)<32*s?39*s:0);
       const close=!labelled&&Math.hypot(q.x-cx,q.y-cy)<88*s&&d>3.28;
@@ -573,7 +627,7 @@ export class HUD {
     }
   }
   drawPrompts(s) {
-    const P = G.player, cx = this.w / 2, y = this.h * (P.interact?.unit?.alive?.464:P.interact?.kind==='hoist'?.746:.64);
+    const P = G.player, cx = this.w / 2, y = this.h * (P.interact?.unit?.alive?.727:P.interact?.kind==='hoist'?.746:.64);
     if (P.down) {
       const left = Math.max(0, P.downUntil - G.t);
       this.slant(cx - 170 * s, y - 22 * s, 340 * s, 44 * s, PANEL2, 10 * s);
@@ -583,10 +637,18 @@ export class HUD {
       return;
     }
     const it = P.interact;
+    if(it?.unit&&P.cut?.age<.53)return;
+    if(it?.pod){
+      const top=this.h*.633;
+      this.slant(cx-139*s,top-49*s,278*s,32*s,'#14202aee',5*s);
+      this.text('[E]   '+it.text,cx,top-33*s,16*s,'#ffd393','center',800);
+      manifest(this,it.pod,cx,top,s,true);
+      return;
+    }
     if(it?.box?.death){
       const col=TIERS[it.box.tier].color;
       const w=Math.max(276,this.measure(it.text,15)+53,this.measure(it.sub,12)+38)*s;
-      const top=this.h*.704;
+      const top=this.h*(P.reload>=0?.411:.704);
       this.slant(cx-w/2,top-29*s,w,57*s,'rgba(5,13,22,.89)',8*s);
       this.rect(cx-w/2+13*s,top-24*s,3*s,46*s,col);
       this.text(it.text,cx+4*s,top-10*s,15*s,WHITE,'center',800);
@@ -758,23 +820,28 @@ export class HUD {
     this.slant(cx,cy,cw,ch,'rgba(6,15,26,.85)',10*s);
     this.slant(cx+8*s,cy,cw-8*s,2*s,W.color,1);
     this.rect(cx + cw - 6 * s, cy + 8 * s, 3 * s, ch - 16 * s, W.color);
-    const ammo=P.ammo[selected], loading=selected===P.gun&&betweenMags(P), low=ammo<=Math.ceil(W.cap*.2);
+    const ammo=P.ammo[selected], loading=selected===P.gun&&betweenMags(P), low=!W.loose&&ammo<=Math.ceil(W.cap*.2);
     if (P.grenade) {
       this.text(String(P.frags), x1 - 18 * s, cy + 38 * s, 44 * s, WHITE, 'right', 700);
       this.text('破片手雷', cx + 22 * s, cy + 22 * s, 15 * s, WHITE, 'left', 700);
       this.text(P.frags>1?'左键投掷  ·  按住 G 备好下一枚':'左键投掷  ·  G 收起', cx + 22 * s, cy + 49 * s, 13 * s, '#cce0e9','left',600);
     } else {
       if(loading)this.text('装填',x1-64*s,cy+38*s,24*s,'#ffd28a','right',800);
+      else if(W.loose)this.text(W.id==='GL-60'?'∞':'200',x1-25*s,cy+38*s,44*s,W.color,'right',800);
       else this.text(String(ammo).padStart(2, '0'), x1 - 64 * s, cy + 38 * s, 46 * s, low ? '#ff5a3c' : WHITE, 'right', 700);
-      this.text(`/ ${W.cap}`, x1 - 18 * s, cy + 46 * s, 15 * s, GREY, 'right', 600);
+      if(!W.loose)this.text(`/ ${W.cap}`, x1 - 18 * s, cy + 46 * s, 15 * s, GREY, 'right', 600);
       this.text(W.name, cx + 22 * s, cy + 22 * s, 17 * s, WHITE, 'left', 700);
       this.text(`${W.id}  ·  ${W.type}`, cx + 22 * s, cy + 43 * s, 11 * s, GREY);
-      const mode=selected===0?(P.semi?'单发':P.ordnance?'高速连射':'全自动'):P.ordnance?'磁轨':'泵动';
+      const mode=selected===0?(P.semi?'单发':P.ordnance?'高速连射':'全自动'):W.loose?(P.kit===2?'触爆':'斩击'):P.ordnance?'磁轨':'泵动';
       this.slant(cx + 22 * s, cy + 54 * s, 52 * s, 15 * s, W.color, 3 * s);
       this.text(mode, cx + 48 * s, cy + 61.5 * s, 10 * s, '#121416', 'center', 800, false);
-      const bars=(cw-144*s)/W.cap;
-      const steps=loading?clamp((.765-P.reload/P.reloadTotal)/.42,0,1)*W.cap:ammo;
-      for(let i=0;i<W.cap;i++)this.rect(x1-165*s+i*bars,cy+64*s,bars-s,5*s,i<steps?(loading?'#ffbd62':low?'#ff653a':W.color):'#414955');
+      const count=W.loose?10:W.cap>40?20:W.cap,bars=(cw-144*s)/count;
+      const steps=W.loose?1-clamp(P.fireT/W.delay,0,1):loading?clamp((.765-P.reload/P.reloadTotal)/.42,0,1)*W.cap:ammo;
+      for(let i=0;i<count;i++){
+        const x=x1-165*s+i*bars,w=bars-s,k=clamp(steps*count/W.cap-i,0,1);
+        this.rect(x,cy+64*s,w,5*s,'#414955');
+        if(k)this.rect(x,cy+64*s,k*w,5*s,loading?'#ffbd62':low?'#ff653a':W.color);
+      }
       if (P.holster) this.text('已收枪', cx + 90 * s, cy + 61 * s, 11 * s, GREY);
     }
     // secondary weapon slot
@@ -782,7 +849,7 @@ export class HUD {
     this.slant(x1 - sw, sy, sw, 28 * s, 'rgba(16,18,21,0.45)', 6 * s);
     this.text(`[${2 - selected}]`, x1 - sw + 14 * s, sy + 14 * s, 11 * s, GREY);
     this.text(`${O.name}  ${O.id}`, x1 - sw + 44 * s, sy + 14 * s, 12 * s, '#d6d8da');
-    this.text(`${P.ammo[1 - selected]}`, x1 - 14 * s, sy + 14 * s, 12 * s, GREY, 'right');
+    this.text(O.loose?P.kit===2?'∞':'200':`${P.ammo[1 - selected]}`, x1 - 14 * s, sy + 14 * s, 12 * s, GREY, 'right');
     if(P.beacons) {
       const lost=G.my.some(u=>u.eliminated),y=sy-32*s;
       this.slant(x1-sw,y,sw,26*s,lost?'#104039ed':'#0c1822bb',6*s);
@@ -879,6 +946,7 @@ export class HUD {
       const q=this.project(pod.x,pod.y+3,pod.z);
       if(!q.behind&&q.x>32*s&&q.x<this.w-32*s&&q.y<this.h-123*s){
         this.packageGlyph(q.x,Math.max(77*s,q.y),15*s,0);
+        manifest(this,pod,q.x,Math.max(77*s,q.y)+34*s,s);
         this.text('召回器  '+Math.round(Math.hypot(u.x-pod.x,u.z-pod.z))+'m',q.x,Math.max(77*s,q.y)-26*s,14*s,'#ffc466','center');
       }
     }
@@ -904,6 +972,23 @@ export class HUD {
     }
     g.restore();
   }
+  scars(k,x=0,z=0){
+    const g=this.g;
+    g.save();g.scale(k,k);g.translate(-x,-z);g.lineWidth=.754;
+    for(const f of G.fracture.scars){
+      const {min,max}=f.bounds;
+      g.fillStyle='#463732d9';g.strokeStyle='#dbab76';
+      g.fillRect(min.x,min.z,max.x-min.x,max.z-min.z);
+      g.beginPath();
+      for(const s of [1,-1]){
+        const a=s>0?min.x:max.x,b=s>0?min.z:max.z;
+        g.moveTo(a,b+2*s);g.lineTo(a,b);g.lineTo(a+3*s,b);
+        g.moveTo(a+s,b+s);g.lineTo(f.center.x-.72*s,f.center.z-.72*s);
+      }
+      g.stroke();
+    }
+    g.restore();
+  }
   drawMinimap(s) {
     const g=this.g,P=G.watch?.unit||G.player,R=G.ring;
     const size = 190 * s, x = 30 * s, y = 30 * s, cx = x + size / 2, cy = y + size / 2;
@@ -922,6 +1007,7 @@ export class HUD {
       g.drawImage(this.mapImg, (-S / 2 - px) * k, (-S / 2 - pz) * k, S * k, S * k);
       g.globalAlpha = 1;
     }
+    this.scars(k,px,pz);
     // ring
     this.ringPath(g, (R.x - px) * k, (R.z - pz) * k, R.r * k, size * 3);
     if (R.tr !== undefined && R.tr < R.r) {
@@ -1234,7 +1320,7 @@ export class HUD {
       this.rect(bx + 10 * s, y + 10 * s, 4 * s, 100 * s, W.color);
       this.text(`[${i + 1}]  ${W.name}`, bx + 26 * s, y + 28 * s, 20 * s, WHITE, 'left', 800);
       this.text(`${W.id}  ·  ${W.type}  ·  ${W.ammo}弹药`, bx + 26 * s, y + 56 * s, 12 * s, GREY);
-      this.text(`${P.ammo[i]} / ${W.cap}`, bx + 26 * s, y + 88 * s, 24 * s, W.color, 'left', 700);
+      this.text(W.loose?P.kit===2?'∞   无限':'200   /   斩击':`${P.ammo[i]} / ${W.cap}`, bx + 26 * s, y + 88 * s, 24 * s, W.color, 'left', 700);
       this.text(`伤害 ${W.dmg}${W.pellets > 1 ? '×' + W.pellets : ''}  ·  射速 ${Math.round(60 / W.delay)}`, bx + bw - 14 * s, y + 92 * s, 11 * s, GREY, 'right');
     }
     const iy = y + 140 * s;
@@ -1258,13 +1344,25 @@ export class HUD {
     const S = this.mapS || 360, k = size / S;
     if (this.mapImg) g.drawImage(this.mapImg, x, y, size, size);
     g.save(); g.beginPath(); g.rect(x, y, size, size); g.clip(); g.translate(x + size / 2, y + size / 2);
+    this.scars(k);
     this.ringPath(g, R.x * k, R.z * k, R.r * k, size);
     this.liftMarks(s,k,0,0,0,true);
     if (R.tr !== undefined) { g.setLineDash([8, 6]); g.strokeStyle = 'rgba(255,255,255,0.95)'; g.lineWidth = 2; g.beginPath(); g.arc(R.tx * k, R.tz * k, R.tr * k, 0, TAU); g.stroke(); g.setLineDash([]); }
     if (G.drop?.phase) { g.strokeStyle = 'rgba(120,220,255,0.9)'; g.setLineDash([10, 8]); g.lineWidth = 3; g.beginPath(); g.moveTo(0, 160 * k); g.lineTo(0, -200 * k); g.stroke(); g.setLineDash([]); }
+    const markers=G.my.filter(u=>u.alive).map(u=>[u.x*k,u.z*k]);
     for(const pod of G.supplies)if(!pod.open){
-      this.packageGlyph(pod.x*k,pod.z*k,9*s);
-      this.text('空投',pod.x*k,pod.z*k+19*s,13*s,'#ffbd65','center',800);
+      const ax=pod.x*k,ay=pod.z*k;
+      let x=ax,y=ay;
+      for(const [dx,dy] of [[0,28],[0,-28],[78,0],[-78,0],[0,61],[0,-61],[72,-38],[-72,38]]){
+        x=clamp(ax+dx*s,-size/2+60*s,size/2-60*s);
+        y=clamp(ay+dy*s,-size/2+16*s,size/2-16*s);
+        if(!markers.some(([a,b])=>Math.abs(a-x)<71*s&&Math.abs(b-y)<29*s)&&
+          !G.MAP.names.some(n=>Math.abs(n.x*k-x)<95*s&&Math.abs(n.z*k-16*s-y)<24*s))break;
+      }
+      g.strokeStyle='#ffaf4c';g.lineWidth=1.67*s;
+      g.beginPath();g.moveTo(ax,ay);g.lineTo(x,y);g.stroke();
+      this.packageGlyph(ax,ay,9*s);manifest(this,pod,x,y,.84*s);
+      markers.push([x,y]);
     }
     // names
     for(const n of G.MAP.names){

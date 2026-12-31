@@ -196,11 +196,11 @@ export class TextureFactory {
     this.aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     this.cache = {};
   }
-  target(size, srgb) {
+  target(size, count=1) {
     const rt = new THREE.WebGLRenderTarget(size, size, {
       type: THREE.UnsignedByteType,
       format: THREE.RGBAFormat,
-      colorSpace: srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace,
+      count,
       generateMipmaps: true,
       minFilter: THREE.LinearMipmapLinearFilter,
       magFilter: THREE.LinearFilter,
@@ -212,7 +212,7 @@ export class TextureFactory {
     return rt;
   }
   run(frag, rt, uniforms = {}) {
-    const m = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false });
+    const m = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: VERT, fragmentShader: frag, uniforms, depthTest: false, depthWrite: false });
     this.quad.material = m;
     const prev = this.renderer.getRenderTarget();
     this.renderer.setRenderTarget(rt);
@@ -224,23 +224,36 @@ export class TextureFactory {
   // returns { map, normalMap, orm }
   set(name, size = 1024, normalStrength = 4) {
     if (this.cache[name]) return this.cache[name];
-    const body = NOISE + SURFACES[name];
-    const head = 'varying vec2 vUv; uniform float uTexel, uStrength;\n' + body;
-    const albedo = this.run(head + `
-      void main(){ vec3 a; float h, r, m, o; surf(fract(vUv), a, h, r, m, o); gl_FragColor = vec4(clamp(a, 0., 1.), 1.); }`,
-      this.target(size, true));
-    const normal = this.run(head + `
-      float H(vec2 uv){ vec3 a; float h, r, m, o; surf(fract(uv), a, h, r, m, o); return h; }
+    // Evaluate the high-frequency procedural material once. The otherwise
+    // unused alphas carry the high and low bytes of height in [-1,3].
+    // A shared pass reads the four exact neighbours, wrapping across tile seams.
+    const rt=this.target(size,2);
+    const [map,orm]=rt.textures;
+    map.colorSpace=THREE.SRGBColorSpace;
+    this.run('in vec2 vUv;\n'+NOISE+SURFACES[name]+`
+      layout(location=0) out vec4 base;
+      layout(location=1) out vec4 props;
       void main(){
-        float e = uTexel;
-        float hl = H(vUv - vec2(e, 0.)), hr = H(vUv + vec2(e, 0.)), hd = H(vUv - vec2(0., e)), hu = H(vUv + vec2(0., e));
-        vec3 n = normalize(vec3((hl - hr) * uStrength, (hd - hu) * uStrength, 1.));
-        gl_FragColor = vec4(n * .5 + .5, 1.);
-      }`, this.target(size, false), { uTexel: { value: 1 / size }, uStrength: { value: normalStrength * (size / 512) * 0.5 } });
-    const orm = this.run(head + `
-      void main(){ vec3 a; float h, r, m, o; surf(fract(vUv), a, h, r, m, o); gl_FragColor = vec4(clamp(o, 0., 1.), clamp(r, .04, 1.), clamp(m, 0., 1.), 1.); }`,
-      this.target(size, false));
-    return (this.cache[name] = { map: albedo, normalMap: normal, orm });
+        vec3 a; float h,r,m,o;
+        surf(fract(vUv),a,h,r,m,o);
+        float v=round(clamp(h*.25+.25,0.,1.)*65535.);
+        base=vec4(clamp(a,0.,1.),floor(v/256.)/255.);
+        props=vec4(clamp(o,0.,1.),clamp(r,.04,1.),clamp(m,0.,1.),mod(v,256.)/255.);
+      }`,rt);
+    const normalMap=this.run(`
+      uniform sampler2D uBase,uProps;
+      uniform float uStrength;
+      out vec4 result;
+      float H(ivec2 delta){
+        ivec2 size=textureSize(uBase,0);
+        ivec2 p=(ivec2(gl_FragCoord.xy)+size+delta)%size;
+        return (256.*texelFetch(uBase,p,0).a+texelFetch(uProps,p,0).a)*(4./257.);
+      }
+      void main(){
+        vec2 d=vec2(H(ivec2(-1,0))-H(ivec2(1,0)),H(ivec2(0,-1))-H(ivec2(0,1)));
+        result=vec4(normalize(vec3(d*uStrength,1.))*.5+.5,1.);
+      }`, this.target(size), {uBase:{value:map},uProps:{value:orm},uStrength:{value:normalStrength*size/1024}});
+    return (this.cache[name]={map,normalMap,orm});
   }
   // arbitrary 2D canvas texture helper
   static canvas(w, h, draw, srgb = true) {

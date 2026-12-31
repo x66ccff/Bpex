@@ -1,3 +1,4 @@
+import {bind} from './assemblies.js';
 // Static collision world: axis-aligned boxes in a uniform grid + terrain heightfield.
 // Used for unit movement, floors, line-of-sight and hitscan.
 import * as THREE from 'three';
@@ -15,20 +16,44 @@ export const ground=heightAt;
 export function addBox(minX, minZ, maxX, maxZ, y0, y1, o = {}) {
   const b = { minX, minZ, maxX, maxZ, y0, y1, id: boxes.length, ...o };
   b.bb = new THREE.Box3(new THREE.Vector3(minX, y0, minZ), new THREE.Vector3(maxX, y1, maxZ));
+  bind(b);
   boxes.push(b);
-  const i0 = Math.max(0, Math.floor((minX - ORIGIN) / CELL)), i1 = Math.min(N - 1, Math.floor((maxX - ORIGIN) / CELL));
-  const j0 = Math.max(0, Math.floor((minZ - ORIGIN) / CELL)), j1 = Math.min(N - 1, Math.floor((maxZ - ORIGIN) / CELL));
-  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) grid[j * N + i].push(b);
+  indexBox(b,true);
   return b;
+}
+function indexBox(b,add){
+  const {minX,maxX,minZ,maxZ}=b;
+  const i0=Math.max(0,Math.floor((minX-ORIGIN)/CELL)),i1=Math.min(N-1,Math.floor((maxX-ORIGIN)/CELL));
+  const j0=Math.max(0,Math.floor((minZ-ORIGIN)/CELL)),j1=Math.min(N-1,Math.floor((maxZ-ORIGIN)/CELL));
+  for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
+    const cell=grid[j*N+i];
+    if(add)cell.push(b);
+    else {const k=cell.indexOf(b);if(k>=0)cell.splice(k,1)}
+  }
+}
+// Update a detached, moving sheet without erasing or re-registering a
+// world frame. Broad phase grid, triangle clusters and blast extents agree.
+export function poseSheet(b,base,matrix){
+  const {bb,attr}=b;
+  attr.array.set(base);attr.applyMatrix4(matrix);
+  indexBox(b,false);
+  bb.setFromBufferAttribute(attr);
+  const {min,max}=bb;
+  b.minX=min.x;b.minZ=min.z;b.maxX=max.x;b.maxZ=max.z;b.y0=min.y;b.y1=max.y;
+  b.chunks[0].bb.copy(bb);
+  const f=b.frame;
+  if(f.supply){
+    f.bounds.makeEmpty();
+    for(const shape of f.boxes)f.bounds.union(shape.bb);
+  }else f.bounds.copy(bb);
+  bb.getCenter(f.center);bb.getSize(f.size);
+  indexBox(b,true);
 }
 // Only temporary scenery uses removal. Leave the static colliders in place.
 export function removeBox(b) {
   const index=boxes.indexOf(b);
   if(index<0)return;
-  for(const group of grid){
-    const i=group.indexOf(b);
-    if(i>=0)group.splice(i,1);
-  }
+  indexBox(b,false);
   boxes.splice(index,1);
   for(let i=index;i<boxes.length;i++)boxes[i].id=i;
 }
@@ -39,7 +64,7 @@ export function query(minX, minZ, maxX, maxZ, out = []) {
   out.length = 0; stamp++;
   const i0 = Math.max(0, Math.floor((minX - ORIGIN) / CELL)), i1 = Math.min(N - 1, Math.floor((maxX - ORIGIN) / CELL));
   const j0 = Math.max(0, Math.floor((minZ - ORIGIN) / CELL)), j1 = Math.min(N - 1, Math.floor((maxZ - ORIGIN) / CELL));
-  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) for (const b of grid[j * N + i]) if (b._s !== stamp) { b._s = stamp; out.push(b); }
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) for (const b of grid[j * N + i]) if (!b.broken&&b._s !== stamp) { b._s = stamp; out.push(b); }
   return out;
 }
 const _q = [];
@@ -53,8 +78,16 @@ export function floorAt(x, z, y, r = 0.38) {
   return f;
 }
 // Match the sound to the actual supporting collider, including low floors.
-export function footSurface(u) {
+const boot=new THREE.Vector3(),downward=new THREE.Vector3(0,-1,0);
+export function footSurface(u,debris=false) {
   query(u.x-.31,u.z-.31,u.x+.31,u.z+.31,_q);
+  if(debris)for(const b of _q){
+    if(!b.rested||b.y0>u.y+.26||b.y1<u.y-.03||u.x+.18<b.minX||u.x-.18>b.maxX||
+        u.z+.18<b.minZ||u.z-.18>b.maxZ)continue;
+    boot.set(Math.max(b.minX+.016,Math.min(b.maxX-.016,u.x)),u.y+.37,
+      Math.max(b.minZ+.016,Math.min(b.maxZ-.016,u.z)));
+    if(traceTriangles(boot,downward,b,.419)>0)return b.kind==='barrier'?'grit':'tin';
+  }
   for(const b of _q) {
     if (b.ghost || b.noFloor || Math.abs(b.y1-u.y)>.1 ||
         u.x+.31<b.minX || u.x-.31>b.maxX || u.z+.31<b.minZ || u.z-.31>b.maxZ) continue;
@@ -194,12 +227,13 @@ const probe=new THREE.Ray(), ta=new THREE.Vector3(),tb=new THREE.Vector3(),tc=ne
 const crossNormal=new THREE.Vector3();
 // Merged scenery retains a small spatial index of only the irregular faces used as cover.
 // Movers keep their simpler stepped supports. Shots and sight lines use the visible silhouette.
-export function traceSurface(geo,kind='rock'){
+export function traceSurface(geo,kind='rock',rigid=false){
   const attr=geo.attributes.position, index=geo.index.array, chunks=[];
   geo.computeBoundingBox();
   const {min,max}=geo.boundingBox;
-  for(let begin=0;begin<index.length;begin+=120){
-    const bb=new THREE.Box3(),end=Math.min(begin+120,index.length);
+  const chunk=rigid?index.length:120;
+  for(let begin=0;begin<index.length;begin+=chunk){
+    const bb=new THREE.Box3(),end=Math.min(begin+chunk,index.length);
     for(let i=begin;i<end;i++)bb.expandByPoint(ta.fromBufferAttribute(attr,index[i]));
     chunks.push({begin,end,bb});
   }
@@ -242,7 +276,7 @@ function rayBox(o, d, b, tmax) {
 }
 // returns distance to first hit (boxes + terrain) up to max; sets lastHit info
 export const hitInfo = { box: null, terrain: false, normal: new THREE.Vector3() };
-export function raycast(o, d, max = 300, { terrain = true, skipGhost = true } = {}) {
+export function raycast(o, d, max = 300, { terrain = true, skipGhost = true, omit = null } = {}) {
   let best = max; hitInfo.box = null; hitInfo.terrain = false;
   // DDA over grid cells
   stamp++;
@@ -256,7 +290,7 @@ export function raycast(o, d, max = 300, { terrain = true, skipGhost = true } = 
   for (let k = 0; k < 200 && t < best; k++) {
     if (i >= 0 && j >= 0 && i < N && j < N) {
       for (const b of grid[j * N + i]) {
-        if (b._s === stamp || b.noShot || (skipGhost && b.ghost && !b.shot)) continue;
+        if (b.broken||b._s === stamp || b.noShot || (omit&&b.frame?.pickup===omit) || (skipGhost && b.ghost && !b.shot)) continue;
         b._s = stamp;
         const h = rayBox(o, d, b, best);
         if (h >= 0 && h < best) { best = h; hitInfo.box = b; }
@@ -295,9 +329,9 @@ export function raycast(o, d, max = 300, { terrain = true, skipGhost = true } = 
   return best;
 }
 const _o = new THREE.Vector3(), _d = new THREE.Vector3();
-export function lineOfSight(ax, ay, az, bx, by, bz) {
+export function lineOfSight(ax, ay, az, bx, by, bz, omit=null) {
   _o.set(ax, ay, az); _d.set(bx - ax, by - ay, bz - az);
   const len = _d.length(); if (len < 0.01) return true;
   _d.divideScalar(len);
-  return raycast(_o, _d, len) >= len - 0.05;
+  return raycast(_o, _d, len, omit?{omit}:undefined) >= len - 0.05;
 }

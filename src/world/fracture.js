@@ -1,0 +1,255 @@
+import {panels} from './panels.js';
+import {wrecks} from './wreck.js';
+import * as THREE from 'three';
+import {frames,patch} from './assemblies.js';
+import {fragments} from './fragments.js';
+import {ground} from './collision.js';
+import {refresh,buildNav} from '../game/navigation.js';
+
+// Integrity for direct hits, fraction of a close blast required, and surface.
+const resistance={
+  cache:[122,.292,'steel'],crate:[114,.218,'steel'],drum:[54,.169,'steel'],tank:[385,.414,'steel'],
+  container:[361,.492,'steel'],pole:[127,.38,'steel'],pad:[234,.34,'steel'],
+  wire:[54,.46,'steel'],beam:[227,.41,'steel'],billboard:[171,.361,'steel'],
+  concrete:[188,.585,'cement'],column:[372,.534,'cement'],
+  house:[1310,.59,'cement'],hangar:[886,.592,'steel'],dock:[522,.52,'cement'],
+  tower:[893,.69,'steel'],relay:[1850,.787,'steel'],facility:[711,.54,'steel'],
+  bridge:[769,.654,'steel'],awning:[291,.463,'steel'],
+  tree:[95,.261,'wood'],rock:[445,.608,'stone']
+};
+const temp=new THREE.Matrix4(),axis=new THREE.Vector3();
+function plant(t,m){
+  for(const mesh of [t.trunks,t.canopy]){
+    mesh.setMatrixAt(t.i,m);mesh.instanceMatrix.addUpdateRange(16*t.i,16);
+    mesh.instanceMatrix.needsUpdate=true;
+  }
+}
+function timber(f,time){
+  const tree=f.p.tree;
+  const q=Math.min(1,time/.793),bounce=Math.max(0,time-.793);
+  const r=q*q*1.579-Math.sin(bounce*15)*.093;
+  const {dx,dz}=f;
+  temp.makeRotationAxis(axis.set(dz,0,-dx),r);
+  temp.multiply(tree.base);
+  temp.setPosition(tree.point.x+dx*q*.39,tree.point.y+.111*q,tree.point.z+dz*q*.39);
+  plant(tree,temp);
+}
+export function breakables(G){
+  const dust=fragments(G),cases=panels(G,dust),debris=wrecks(G),falls=[],touched=new Set(),pos=new THREE.Vector3();
+  const detached=[],scars=[];
+  let changed=false;
+  for(const f of frames){
+    const [hp,blast,mat]=resistance[f.kind];
+    f.hp=hp;f.blast=blast;f.mat=mat;
+    if(f.kind==='rock'&&f.size){
+      const span=f.size.length();
+      f.hp=Math.round(Math.min(3320,35+69*span));
+      f.blast=Math.min(3.49,.19+.076*span);
+    }
+  }
+  function dirty(p){
+    cases.invalidate(p.center,p.size.x+p.size.z+3);
+    const {min,max}=p.bounds;
+    refresh(min.x,min.z,max.x,max.z);
+    changed=true;
+    for(const actor of G.units){
+      const ai=actor.ai;
+      if(!ai||Math.hypot(actor.x-p.center.x,actor.z-p.center.z)>44)continue;
+      ai.route=ai.cover=ai.flank=null;
+      ai.brain=Math.min(ai.brain,.09);
+    }
+  }
+  function release(p){
+    if(p.free)return;
+    p.free=true;G.cacheCheck=true;p.burst?.();
+    for(const b of p.boxes){
+      b.broken=true;
+    }
+    for(const {list,obj} of p.bits){
+      const i=list.indexOf(obj);
+      if(i>=0){list.splice(i,1);detached.push({list,obj,i})}
+      if(obj.base)for(const u of G.units)if(u.ride?.l===obj){
+        u.ride=null;u.ground=false;u.vy=0;
+      }
+    }
+    for(const obj of p.objects)obj.visible=false;
+    if(p.boxes.some(b=>!b.ghost))dirty(p);
+  }
+  function remove(p){
+    release(p);
+    if(p.tree)plant(p.tree,temp.makeTranslation(0,-900,0));
+    patch(p,'remove');
+    p.gone=true;
+  }
+  function fail(p,point){
+    if(!p||p.broken||!p.center)return;
+    p.broken=true;touched.add(p);
+    if(p.kind==='sheet')p.shot=point.clone();
+    const large=p.kind!=='sheet'&&(!!p.tree||p.size.y>3.59||p.size.x+p.size.z>12);
+    if(p.wall||p.drum||p.shell||p.cache||p.releaseCase){
+      release(p);cases.burst(p,point);p.gone=true;
+    }else if(large&&p.kind!=='wire'){
+      let dx=p.center.x-point.x,dz=p.center.z-point.z;
+      if(dx*dx+dz*dz<.011){dx=.89;dz=.45}
+      const length=Math.max(.1,Math.hypot(dx,dz));
+      falls.push({p,age:0,spot:point.clone(),dx:dx/length,dz:dz/length,floor:ground(p.center.x,p.center.z),h:p.size.y});
+    }else{
+      remove(p);
+      if(p.kind==='rock'&&p.size.length()>4.51)debris.natural({p});
+    }
+    G.FX.shed(p);
+    if(p.kind==='sheet'||p.kind==='shard'||(p.kind==='rock'&&p.size.length()<1.73)){
+      if(Math.hypot(p.center.x-G.player.x,p.center.z-G.player.z)<71)
+        G.FX.dust(p.center,4,[.68,.475,.343],1.34);
+    }else if(p.kind!=='wire'){
+      dust.spray(p,point,large);
+      if(p.drum||p.cache||p.shell||p.releaseCase)G.A?.plate(p.center,p.kind==='pod'?1.68:(p.drum||p.cache||p.releaseCase)?.63:p.kind==='container'?1.52:1,false);
+      else if(p.wall){if(p.push)G.A?.breach(p.center);else if(p.wall.bay===1)G.A?.collapse(p.center,'cement',false)}
+      else G.A?.collapse(p.center,p.mat,large);
+    }
+    for(const q of p.rests)fail(q,point);
+  }
+  function weaken(p,value,pt){
+    if(!p||p.broken)return;
+    touched.add(p);p.lost+=value;
+    if(p.lost>=p.hp-.001)fail(p,pt);
+    else if(p.lost-value<p.hp*.62&&p.lost>=p.hp*.62){
+      G.FX.dust(pt,6,p.mat==='steel'?[.287,.313,.391]:[.58,.483,.372],2.03);
+      G.A?.impact(pt,p.mat==='steel'?'metal':'concrete');
+    }
+  }
+  function strike(b,pt,amount,dir){
+    const p=b?.frame;
+    if(!p)return;
+    if(p.wall&&!p.broken){
+      p.push=dir?.clone();cases.spider(p,pt,amount);
+    }
+    if(!p.broken)p.jolt?.(pt,dir);
+    if(p.drum&&!p.broken)cases.dentDrum(p,pt,dir);
+    if(!p.broken&&(p.shell||p.cache||b.hatch))cases.indent(p,pt,amount,b.hatch);
+    weaken(p,amount,pt);
+  }
+  function blast(g){
+    G.cacheCheck=true;
+    const pt=pos.set(g.x,g.y,g.z);
+    refresh(g.x-5,g.z-5,g.x+5,g.z+5);changed=true;
+    dust.scatter(pt);cases.invalidate(pt,9);
+    for(let i=frames.length-1;i>=0;i--){
+      const p=frames[i];
+      if(!p.center||p.broken||Math.abs(p.center.x-pt.x)>7.4+p.size.x*.5||
+        Math.abs(p.center.z-pt.z)>7.4+p.size.z*.5||p.bounds.distanceToPoint(pt)>7.4)continue;
+      let d=p.boxes.length?Infinity:p.bounds.distanceToPoint(pt);
+      for(const b of p.boxes)d=Math.min(d,b.bb.distanceToPoint(pt));
+      if(d>=7.4)continue;
+      if(p.wall)p.push=null;
+      weaken(p,p.hp/p.blast*(1-d/7.4)**1.52,pt);
+    }
+  }
+  function tick(dt){
+    dust.tick(dt);debris.tick(dt,dirty);cases.tick(dt);
+    for(let i=falls.length-1;i>=0;i--){
+      const a=falls[i],{p,h,floor}=a;
+      a.age+=dt;
+      const t=a.age/Math.min(1.837,.614+Math.sqrt(h)*.239);
+      if(t>.219&&!p.free){
+        release(p);debris.drop(p,a.spot);
+      }
+      if(p.tree){
+        timber(a,t);
+        if(t>.753&&!a.impact){
+          a.impact=true;
+          const at=pos.set(p.center.x+a.dx*h*.88,floor,p.center.z+a.dz*h*.88);
+          debris.natural(a);
+          for(let j=0;j<53;j++){
+            const t=2.399*j,r=Math.random()*3.31;
+            G.FX.alpha.spawn(G.FX.P({x:at.x+Math.sin(t)*r,y:floor+1.54+Math.random()*1.23,z:at.z+Math.cos(t)*r,
+              vx:r*Math.sin(t)+a.dx*1.351,vy:.38+Math.random()*2.23,vz:r*Math.cos(t)+a.dz*1.37,
+              life:1.11+r*.381,delay:Math.random()*.317,drag:1.24,g:3.38,ricochet:true,
+              s0:.068+Math.random()*.171,s1:.088,r:.178,gg:j%2?.172:.347,b:.051,a:.87,type:6,spin:12}));
+          }
+          G.FX.dust(at,10,[.471,.411,.225],2.38);G.A?.impact(at,'sand');
+        }
+        if(t>=1){remove(p);falls.splice(i,1)}
+        continue;
+      }
+      if(t>.52&&!a.impact){
+        a.impact=true;dust.cloud(p,27,.373);
+        if(p.kind==='rock')debris.natural(a);
+        if(p.kind==='house'||p.kind==='hangar'){debris.collapse(p);scars.push(p);dirty(p)}
+      }
+      if(t>=1){
+        remove(p);falls.splice(i,1);dust.cloud(p,13,.2);continue;
+      }
+      patch(p,r=>fold(r,a,t));
+    }
+  }
+  function reset(){
+    for(const p of touched){
+      if(p.broken){
+        if(p.tree)plant(p.tree,p.tree.base);
+        if(!p.shell&&!p.drum&&!p.wall)patch(p,'reset');
+        for(const b of p.boxes)b.broken=false;
+        for(const obj of p.objects)obj.visible=true;
+      }
+      if(p.wall){p.wall.lines.length=0;p.wall.resting=null;p.push=null}
+      p.lost=0;p.broken=p.gone=p.free=false;
+    }
+    for(const {list,obj,i} of detached.reverse())list.splice(i,0,obj);
+    scars.length=detached.length=falls.length=0;
+    dust.reset();cases.reset();debris.reset();
+    if(changed)buildNav();
+    touched.clear();changed=false;
+  }
+  return {scars,strike,blast,tick,reset};
+}
+// Keep each authored member rigid as it breaks away. The blast-side
+// columns go first, followed by the far wall and the delayed roof slab.
+function fold(r,fall,t){
+  const {a,base,from,cuts}=r,{p,floor,spot}=fall;
+  if(!r.motion){
+    const list=r.motion=[];
+    let start=0;
+    for(const cut of cuts){
+      const stop=cut-from;
+      let l=1e5,b=1e5,f=1e5,h=-1e5,w=-1e5,d=-1e5;
+      for(let j=start;j<stop;j+=3){
+        const x=base[j],y=base[j+1],z=base[j+2];
+        l=Math.min(l,x);w=Math.max(w,x);
+        b=Math.min(b,y);h=Math.max(h,y);f=Math.min(f,z);d=Math.max(d,z);
+      }
+      const x=(l+w)*.5,y=(b+h)*.5,z=(f+d)*.5;
+      const dx=x-spot.x,dz=z-spot.z,dist=Math.hypot(dx,dz);
+      const side=Math.abs(dx)>Math.abs(dz);
+      const mass=Math.max(h-b,w-l,d-f);
+      const force=Math.max(.117,1-dist/10);
+      const roof=mass>4&&(h-b)<1;
+      const dir=dist<1?.64:Math.atan2(dx,dz);
+      const kick=mass>5?.741:.84+Math.random()*.96;
+      const delay=Math.min(.445,.07*Math.random()+.16*Math.min(dist/12,1)+
+        Math.min(.14,(y-floor)*.021)+(roof?.09:0));
+      const axis=roof?dir+.353:dir+(Math.random()-.5)*1.46;
+      list.push({start,stop,x,y,z,delay,
+        nx:Math.sin(axis),nz:Math.cos(axis),
+        a:(roof?.481:(.934+Math.random()*.984))*(Math.random()<.31?1:-1),
+        throw:kick*(.54+force*1.13),drop:Math.max(.15,y-floor)+mass*.492+.45});
+      start=stop;
+    }
+  }
+  const out=a.array;
+  for(const m of r.motion){
+    if(t<m.delay)continue;
+    const u=(t-m.delay)/(1-m.delay),v=u*u;
+    const {x,y,z,nx,nz}=m;
+    const sn=Math.sin(m.a*v),cs=Math.cos(m.a*v)-1;
+    const k=m.throw*u*(1.1-.17*u);
+    const fallY=Math.sin(u*3.142)*m.throw*.156-m.drop*v;
+    for(let j=m.start;j<m.stop;j+=3){
+      const along=(base[j]-x)*nx+(base[j+2]-z)*nz;
+      const dy=base[j+1]-y;
+      const shift=along*cs+dy*sn+k;
+      out[from+j]=base[j]+nx*shift;
+      out[from+j+1]=base[j+1]+fallY+dy*cs-along*sn;
+      out[from+j+2]=base[j+2]+nz*shift;
+    }
+  }
+}

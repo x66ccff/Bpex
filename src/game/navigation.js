@@ -6,16 +6,28 @@ import {boxes,ground,freeAt,floorAt,STEP,query,topAt} from '../world/collision.j
 const step=b=>b.kind==='rock'?.159:STEP;
 const NO=-176,NN=353,N=NN*NN;
 const nav=new Uint16Array(N),near=new Uint16Array(N),grade=new Float32Array(N);
-export function obstacle(b,delta=1){
-  if(b.ghost)return;
-  const i0=Math.max(0,Math.ceil(b.minX-1.21-NO)), i1=Math.min(NN-1,Math.floor(b.maxX+1.21-NO));
-  const j0=Math.max(0,Math.ceil(b.minZ-1.21-NO)), j1=Math.min(NN-1,Math.floor(b.maxZ+1.21-NO));
+export function obstacle(b,delta=1,left=0,top=0,right=NN-1,bottom=NN-1){
+  if(b.ghost||b.apron)return;
+  const i0=Math.max(left,Math.ceil(b.minX-1.21-NO)), i1=Math.min(right,Math.floor(b.maxX+1.21-NO));
+  const j0=Math.max(top,Math.ceil(b.minZ-1.21-NO)), j1=Math.min(bottom,Math.floor(b.maxZ+1.21-NO));
   for(let j=j0;j<=j1;j++)for(let i=i0;i<=i1;i++){
     const k=j*NN+i,y=grade[k],x=i+NO,z=j+NO;
-    if(b.y0>=y+1.82||b.y1<=y+step(b))continue;
+    if(!b.ledge&&(b.y0>=y+1.82||b.y1<=y+step(b)))continue;
     near[k]+=delta;
     if(x+.478>b.minX&&z+.478>b.minZ&&x-.478<b.maxX&&z-.478<b.maxZ)nav[k]+=delta;
   }
+}
+// Re-sample only the terrain and cover near a fresh blast. Clearing and
+// counting live colliders together avoids double subtraction in chain reactions.
+const local=[];
+export function refresh(x0,z0,x1,z1){
+  const l=Math.max(0,Math.floor(x0-1.39-NO)),r=Math.min(NN-1,Math.ceil(x1+1.39-NO));
+  const a=Math.max(0,Math.floor(z0-1.39-NO)),b=Math.min(NN-1,Math.ceil(z1+1.39-NO));
+  for(let j=a;j<=b;j++)for(let i=l;i<=r;i++){
+    const k=j*NN+i,x=NO+i,z=NO+j;
+    grade[k]=ground(x,z);near[k]=0;nav[k]=x*x+z*z>172**2?1:0;
+  }
+  for(const box of query(l+NO-1.22,a+NO-1.22,r+NO+1.22,b+NO+1.22,local))obstacle(box,1,l,a,r,b);
 }
 export function buildNav(){
   nav.fill(0);near.fill(0);
@@ -24,7 +36,7 @@ export function buildNav(){
     grade[k]=ground(x,z);
     if(x*x+z*z>172*172)nav[k]=1;
   }
-  for(const b of boxes)obstacle(b);
+  for(const b of boxes)if(!b.broken)obstacle(b);
   // Keep only the largest connected surface. Holes in a talus field can
   // fit an actor, but the grid on either side can be impassable. Reuse the
   // A* scratch space for a single four-connected flood per component.
@@ -52,11 +64,12 @@ export function lane(x,z,X,Z,r=.452,y=null){
   const dx=X-x,dz=Z-z,sx=dx?1/dx:0,sz=dz?1/dz:0;
   const a=Math.min(x,X)-r,c=Math.max(x,X)+r,d=Math.min(z,Z)-r,f=Math.max(z,Z)+r;
   for(const b of query(a,d,c,f,probe)){
-    if(b.ghost||a>=b.maxX||c<=b.minX||d>=b.maxZ||f<=b.minZ)continue;
+    if(b.ghost||b.apron||a>=b.maxX||c<=b.minX||d>=b.maxZ||f<=b.minZ)continue;
     const m=dx>=0?b.minX-r:b.maxX+r, n=dz>=0?b.minZ-r:b.maxZ+r;
     const t=Math.max(0,(m-x)*sx,(n-z)*sz);
     const u=Math.min(1,dx?((dx>0?b.maxX+r:b.minX-r)-x)*sx:1,dz?((dz>0?b.maxZ+r:b.minZ-r)-z)*sz:1);
     if(t>=u)continue;
+    if(b.ledge&&y==null)return false;
     const at=(t+u)*.5,h=y??ground(x+dx*at,z+dz*at);
     if(b.y0<h+1.82&&b.y1>h+step(b))return false;
   }
@@ -151,17 +164,28 @@ import {decks} from '../world/access.js';
 
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 export function deck(p){
-  if(p.y==null||p.y-ground(p.x,p.z)<.77)return null;
-  return decks.find(s=>Math.abs(s.y-p.y)<1.07&&Math.abs(s.x-p.x)<s.w+.11&&Math.abs(s.z-p.z)<s.d+.11);
+  if(p.y==null)return null;
+  const tall=p.y-ground(p.x,p.z)>=.77;
+  return decks.find(s=>{
+    const pad=s.apron?.39:.11;
+    return (tall||s.apron)&&Math.abs(s.y-p.y)<(s.apron?.36:1.07)&&Math.abs(s.x-p.x)<s.w+pad&&Math.abs(s.z-p.z)<s.d+pad;
+  });
 }
-function steps(s,a,b){
+function steps(s,a,b,leaving=false){
   if(!s)return [];
   let best,cost=Infinity;
-  for(const lane of s.turns){
-    const d=distance(lane[0],a)+distance(lane.at(-1),b);
-    if(d<cost){best=lane;cost=d}
+  for(const path of s.turns){
+    const foot=path[0],top=path.at(-1);
+    let d=distance(foot,a)+distance(top,b);
+    if(top.vault){
+      if(!leaving&&top.y-foot.y>1.72||!freeAt(foot.x,foot.z,.55,foot.y)||
+         !lane(foot.x,foot.z,top.x,top.z,.44,top.y))continue;
+      d+=leaving?.24:2.33;
+      if(!lane(foot.x,foot.z,a.x,a.z))d+=3.26;
+    }
+    if(d<cost){best=path;cost=d}
   }
-  return best.map(p=>({x:p.x,z:p.z,y:p.y,stair:true}));
+  return best.map(p=>({x:p.x,z:p.z,y:p.y,stair:true,vault:!leaving&&p.vault}));
 }
 // Upper rooms have few large obstacles. Connect the visible outside corners
 // once, then attach the two live endpoints. The terrain grid underneath is
@@ -208,7 +232,7 @@ export function itinerary(u,goal,maxExp){
   const a=deck(u),b=deck(goal);
   if(a&&a===b)return across(a,u,goal);
   if(!a&&!b)return findPath(u.x,u.z,goal.x,goal.z,maxExp);
-  const leave=steps(a,goal,u),reach=steps(b,u,goal);
+  const leave=steps(a,goal,u,true),reach=steps(b,u,goal);
   const start=leave[0]||u,end=reach[0]||goal;
   const mid=findPath(start.x,start.z,end.x,end.z,maxExp)||[];
   if(a?.rail)return [{...a.rail.top,stair:true,rail:a.rail},...across(a,u,a.rail.top)];
