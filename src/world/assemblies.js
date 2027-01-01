@@ -4,6 +4,8 @@ import * as THREE from 'three';
 export const frames=[];
 export let frame=null;
 let lists=[];
+export let edited;
+export function watchEdits(fn){edited=fn}
 export function track(...arrays){lists=arrays}
 export function assemble(kind,fn){
   // Pallets in an upper storey can break independently. If the floor
@@ -42,8 +44,15 @@ export function batch(geometry,sources,material){
   for(const item of sources){
     const end=v+item.attributes.position.count*3;
     range(item.frame,geometry.attributes.position,v,end);
+    if(item.frame&&!material.transparent){
+      // Retain the contiguous triangle span, even for a building batched
+      // with several streets. During a fall its visible faces still stop rays.
+      const part=item.frame.ranges.at(-1);
+      part.index=geometry.index.array;
+      part.first??=before;part.after=before+item.index.count;
+    }
     if(item.frame&&(item.frame.start||item.frame.shell||item.frame.drum||item.frame.wall))item.frame.ranges.at(-1).normal=geometry.attributes.normal;
-    if(item.frame?.shell||item.frame?.drum){
+    if(item.frame&&(item.frame.shell||item.frame.drum||item.frame.start||item.frame.kind==='house'||item.frame.kind==='hangar')){
       const span=item.frame.ranges.at(-1);
       span.geometry=geometry;span.material=material;
       (span.indices??=[]).push(before,before+item.index.count);
@@ -61,9 +70,10 @@ export function bind(b,owner=frame){
 export function patch(part,method){
   for(const r of part.ranges){
     const {a,from,end}=r;
+    if(method!=='reset'&&edited){edited(a,from,end);if(r.normal)edited(r.normal,from,end)}
     if(!r.base)r.base=a.array.slice(from,end);
     if(method==='remove')a.array.fill(0,from,end);
-    else if(method==='reset'){a.array.set(r.base,from);r.base=r.motion=null}
+    else if(method==='reset'){a.array.set(r.base,from);r.base=r.motion=r.hull=null}
     else method(r);
     a.addUpdateRange(from,end-from);a.needsUpdate=true;
     if(method==='reset'&&r.normals){

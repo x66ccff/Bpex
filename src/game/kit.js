@@ -72,7 +72,52 @@ export function kitMats(){
       #include <opaque_fragment>
     `);
   };
-  return {decal,glass};
+  // One additional draw for a close-range unmasked face. Keep the grain in
+  // bind space so a turn, a blink or a fall carries it with the head.
+  const skin=new THREE.MeshStandardMaterial({vertexColors:true,metalness:0,roughness:.603});
+  skin.onBeforeCompile=shader=>{
+    shader.vertexShader='uniform vec3 uLid; varying vec4 vDerm;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+      vDerm=vec4(position,step(25.5,skinIndex.z));
+      if(vDerm.w>.5)vDerm.y=1.704+(position.y-1.704)*uLid.y;
+      #include <project_vertex>
+    `);
+    shader.fragmentShader='uniform vec3 uGaze; uniform vec3 uLid; varying vec4 vDerm;\n'+shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>',`
+        #include <roughnessmap_fragment>
+        float lock=(1.-smoothstep(.066,.158,diffuseColor.r))*(1.-vDerm.w);
+        float flesh=(1.-lock)*(1.-vDerm.w)*(1.-smoothstep(.44,.69,diffuseColor.g));
+        vec3 mm=vDerm.xyz*1000.;
+        float close=1.-smoothstep(.37,1.53,length(fwidth(mm)));
+        vec3 cell=fract(floor(mm*2.17)*vec3(.213,.377,.107));
+        cell+=dot(cell,cell.yzx+19.4);
+        float grain=fract((cell.x+cell.y)*cell.z)-.5;
+        float twist=sin(mm.x*2.68+mm.z*1.82+2.*sin(.15*mm.y));
+        diffuseColor.rgb*=1.+close*(grain*.088*flesh+lock*(.127*twist+.28*grain));
+        roughnessFactor+=.181*lock-.253*vDerm.w+.113*close*grain;
+        float glint=0.;
+        if(vDerm.w>.5){
+          vec2 q=mm.xy-uGaze.xy*1000.-vec2(sign(mm.x)*36.6,1707.26);
+          q.x*=1.07;
+          float r=length(q),aa=clamp(fwidth(r),.16,1.16);
+          float streaks=sin(34.*atan(q.y,q.x)+r*.82);
+          vec3 iris=mix(vec3(.071,.024,.009),vec3(.489,.223,.068),1.-smoothstep(-5.2,3.,q.y));
+          iris*=.91+.068*streaks;
+          vec3 dark=vec3(.013,.009,.012);
+          iris=mix(dark,iris,smoothstep(3.36-aa,3.36+aa,r)*(1.-smoothstep(4.95-aa,5.26+aa,r)));
+          diffuseColor.rgb=mix(iris,diffuseColor.rgb,smoothstep(5.89-aa,5.89+aa,r));
+          diffuseColor.rgb*=smoothstep(.015,.35,uLid.y)*.91;
+          glint=1.-smoothstep(.86-aa*.5,1.12+aa*.5,length(q-vec2(-1.67,2.3)));
+          glint+=.31*(1.-smoothstep(.15,.74,length(q-vec2(2.16,-2.73))));
+        }
+      `).replace('#include <opaque_fragment>',`
+        float edge=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+        outgoingLight+=glint*vec3(2.,2.16,2.24);
+        outgoingLight+=flesh*diffuseColor.rgb*vec3(.085,.042,.035)*(1.+1.64*edge);
+        outgoingLight+=lock*vec3(.053,.038,.029)*edge*edge*(.76+.22*twist*close);
+        #include <opaque_fragment>
+      `);
+  };
+  return {decal,glass,skin};
 }
 
 export function tailored(B,m,P,team){

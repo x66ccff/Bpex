@@ -4,7 +4,9 @@ import {boxes,ground,freeAt,floorAt,STEP,query,topAt} from '../world/collision.j
 // A rock on a slope can be climbable at the centre of a nav cell but
 // too tall on its approach edge. Reserve a little extra toe clearance.
 const step=b=>b.kind==='rock'?.159:STEP;
-const NO=-176,NN=353,N=NN*NN;
+// Players and fallen teammates can occupy the full 176 m disk.
+// Keep a blocked one-cell rim for the connected-component walk.
+const NO=-176,NN=353,N=NN*NN,PLAYABLE=175.56;
 const nav=new Uint16Array(N),near=new Uint16Array(N),grade=new Float32Array(N);
 export function obstacle(b,delta=1,left=0,top=0,right=NN-1,bottom=NN-1){
   if(b.ghost||b.apron)return;
@@ -25,7 +27,7 @@ export function refresh(x0,z0,x1,z1){
   const a=Math.max(0,Math.floor(z0-1.39-NO)),b=Math.min(NN-1,Math.ceil(z1+1.39-NO));
   for(let j=a;j<=b;j++)for(let i=l;i<=r;i++){
     const k=j*NN+i,x=NO+i,z=NO+j;
-    grade[k]=ground(x,z);near[k]=0;nav[k]=x*x+z*z>172**2?1:0;
+    grade[k]=ground(x,z);near[k]=0;nav[k]=x*x+z*z>PLAYABLE*PLAYABLE?1:0;
   }
   for(const box of query(l+NO-1.22,a+NO-1.22,r+NO+1.22,b+NO+1.22,local))obstacle(box,1,l,a,r,b);
 }
@@ -34,7 +36,7 @@ export function buildNav(){
   for(let j=0;j<NN;j++)for(let i=0;i<NN;i++){
     const k=j*NN+i,x=NO+i,z=NO+j;
     grade[k]=ground(x,z);
-    if(x*x+z*z>172*172)nav[k]=1;
+    if(x*x+z*z>PLAYABLE*PLAYABLE)nav[k]=1;
   }
   for(const b of boxes)if(!b.broken)obstacle(b);
   // Keep only the largest connected surface. Holes in a talus field can
@@ -83,7 +85,9 @@ function nearestFree(x,z){
       if(Math.max(Math.abs(i-u),Math.abs(j-v))!==r||!cellFree(i,j))continue;
       const d=(i+NO-x)**2+(j+NO-z)**2;
       if(d>=score)continue;
-      const cost=d+(lane(x,z,i+NO,j+NO,.395)?0:3);
+      // A cell across a partition can be only a metre away. Give a
+      // reachable start in this room priority over the opposite wall.
+      const cost=d+(lane(x,z,i+NO,j+NO,.395)?0:18);
       if(cost<score){score=cost;best=[i,j]}
     }
     if(score<(r+.5)**2)return best;
@@ -144,17 +148,27 @@ export function findPath(x0,z0,x1,z1,maxExp=6000){
       k=next;
     }
     while(k>0&&lane(a.x,a.z,raw[k-1].x,raw[k-1].z))k--;
+    // The grid centre can clear a long wall while a fractional goal
+    // behind that corner does not. Keep the final bend in that case.
+    if(!k&&Math.hypot(raw[k].x-x1,raw[k].z-z1)<.65&&lane(a.x,a.z,x1,z1))break;
     a=raw[k];i=k-1;
-    if(!k&&Math.hypot(a.x-x1,a.z-z1)<.65)break;
     path.push(a);
   }
   return path.reverse();
 }
-export function freeSpot(x, z) {
+// Reserve the width of a diver's shoulders all the way up to open sky.
+// A landing on the street can still clip a sign or gantry far overhead.
+function canopy(x,z){
+  const h=ground(x,z)+.48,r=.55;
+  for(const b of query(x-r,z-r,x+r,z+r))if(!b.ghost&&b.y1>h&&x+r>b.minX&&x-r<b.maxX&&z+r>b.minZ&&z-r<b.maxZ)return false;
+  return true;
+}
+export function freeSpot(x, z, reserved) {
   for (let i = 0; i < 320; i++) {
     const a = i * 2.4, r = 0.77 * Math.sqrt(i);
     const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
-    if (Math.hypot(px, pz) < 168 && cellFree(Math.round(px - NO), Math.round(pz - NO))&&freeAt(px,pz,.6)&&topAt(px,pz)<ground(px,pz)+.46) return { x: px, z: pz };
+    if(reserved?.some(q=>(px-q.x)**2+(pz-q.z)**2<8.41))continue;
+    if (Math.hypot(px, pz) < 168 && cellFree(Math.round(px - NO), Math.round(pz - NO))&&freeAt(px,pz,.6)&&topAt(px,pz)<ground(px,pz)+.46&&(!reserved||canopy(px,pz))) return { x: px, z: pz };
   }
   return { x, z };
 }
@@ -228,10 +242,76 @@ function across(s,a,b){
   for(let i=end;i;i=i.from)path.push({x:i.x,z:i.z,y:i.y,stair:true});
   return path;
 }
+// A body can lie on a crate, a rock or an isolated cargo roof, with
+// the nearest ground cell several metres below it. Pick BOTH contact
+// points for the vault. The ground route terminates at the take-off.
+function ledgeRoute(u,p,maxExp){
+  const y=p.y;
+  if(y==null||y-ground(p.x,p.z)<.51||p.kind!=='revive'&&p.kind!=='finish')return;
+  const clear=(a,b)=>lane(a.x,a.z,b.x,b.z,.397,y);
+  if(Math.abs(u.y-y)<.54&&distance(u,p)<13&&clear(u,p))return [];
+  let toe,land,low=Infinity,cable;
+  for(const b of query(p.x-.39,p.z-.39,p.x+.39,p.z+.39)){
+    if(b.ghost||b.noFloor||Math.abs(b.y1-y)>.081)continue;
+    const cx=(b.minX+b.maxX)*.5,cz=(b.minZ+b.maxZ)*.5;
+    const w=b.maxX-cx,d=b.maxZ-cz;
+    if(Math.abs(cx-p.x)>w+.39||Math.abs(cz-p.z)>d+.39)continue;
+    for(const side of [-1,1])for(const axis of [0,1]){
+      const nx=axis?0:side,nz=axis?side:0;
+      const x=axis?Math.min(b.maxX-.37,Math.max(b.minX+.37,p.x)):cx+nx*w;
+      const z=axis?cz+nz*d:Math.min(b.maxZ-.37,Math.max(b.minZ+.37,p.z));
+      // Several rock faces can form one shelf. Trace across seams
+      // until the take-off point also clears the lower ledges.
+      let c={x:x-nx*Math.min(.52,w),z:z-nz*Math.min(.52,d),y,stair:true,vault:true,mount:true};
+      for(let h=.81;h<9.31;h+=.32){
+        const a={x:x+nx*h,z:z+nz*h,stair:true,mount:true};
+        a.y=ground(a.x,a.z);
+        if(Math.hypot(a.x,a.z)>175.43)break;
+        if(!freeAt(a.x,a.z,.463,a.y)){
+          if(Math.abs(floorAt(a.x,a.z,y,.04)-y)<.16){
+            c.x=a.x-nx*.27;c.z=a.z-nz*.27;
+          }
+          continue;
+        }
+        const rise=y-a.y,span=distance(a,c),rope=rise>3.27||span>3.3;
+        if(rise<-.41||!freeAt(c.x,c.z,.415,y)||!clear(c,p))break;
+        if(rope){
+          if(p.kind!=='revive'||rise<2.4||span>7.5)break;
+          // The rescue line must clear the shaft, a hanging body and
+          // the arc over the lip. Prefer walking or vaulting if possible.
+          if(query(a.x-1,a.z-1,a.x+1,a.z+1).some(v=>!v.ghost&&v.y0<y+2.72&&
+             v.y1>a.y+.45&&a.x+.72>v.minX&&a.x-.72<v.maxX&&a.z+.72>v.minZ&&a.z-.72<v.maxZ))continue;
+          if(distance(c,p)<.941){
+            for(const f of [1.14,-1.14]){
+              const q={x:c.x+nz*f,z:c.z-nx*f,y};
+              if(distance(q,p)<.951||!freeAt(q.x,q.z,.45,y)||Math.abs(floorAt(q.x,q.z,y,.079)-y)>.194||
+                 !clear(a,q)||!clear(q,p))continue;
+              c=q;break;
+            }
+          }
+          if(!lane(a.x,a.z,c.x,c.z,.517,y+.9))break;
+        }
+        if(!clear(a,c)||!freeAt(a.x,a.z,.41,y+.038))break;
+        const score=distance(u,a)+.44*distance(c,p)+(lane(u.x,u.z,a.x,a.z,.391)?0:4)+(rope?5+rise*.58:0);
+        if(score<low){
+          low=score;toe=a;land=c;
+          cable=rope&&{base:{...a},top:c,nx,nz,h:rise,angle:Math.atan2(nx,nz),anchor:b};
+        }
+        break;
+      }
+    }
+  }
+  if(toe){
+    const path=findPath(u.x,u.z,toe.x,toe.z,maxExp)||[];
+    if(cable)return [{...toe,rail:cable},...path];
+    return [land,toe,...path];
+  }
+}
+
 export function itinerary(u,goal,maxExp){
   const a=deck(u),b=deck(goal);
   if(a&&a===b)return across(a,u,goal);
-  if(!a&&!b)return findPath(u.x,u.z,goal.x,goal.z,maxExp);
+  if(!a&&!b)return ledgeRoute(u,goal,maxExp)||findPath(u.x,u.z,goal.x,goal.z,maxExp);
   const leave=steps(a,goal,u,true),reach=steps(b,u,goal);
   const start=leave[0]||u,end=reach[0]||goal;
   const mid=findPath(start.x,start.z,end.x,end.z,maxExp)||[];

@@ -1,11 +1,14 @@
+import {dropArms} from './supplies.js';
+import {throwBody} from './impact.js';
 import {cancelPair} from './interaction.js';
 // Units, damage model, knockdowns/revives/eliminations, hitscan and grenades.
 import * as THREE from 'three';
 import {underFire,downCall,cleared,thanks,fragCall,updateCrown,focusCall} from './comms.js';
 import { recordExchange } from './opposition.js';
 import {poseHit} from './hitbody.js';
+import {suitUp} from './ending.js';
 import { G, toast, killfeed, banner } from './state.js';
-import { TIERS, tierOf, EVO, SQUAD_COLORS } from './defs.js';
+import { weaponSlot, TIERS, tierOf, EVO, SQUAD_COLORS } from './defs.js';
 import { pavedAt } from '../world/terrain.js';
 import { raycast, hitInfo, lineOfSight, ground } from '../world/collision.js';
 
@@ -16,7 +19,7 @@ export function makeUnit(o) {
     id: G.units.length, name: '?', team: 0, legend: 0, isPlayer: false,
     alive: true, down: false, downUntil: 0, recover: 0, noRevive: false, eliminated: false,
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: 0, ground: false, height: 1.8,
-    hp: 100, shield: 50, shieldMax: 50, evo: 0, evoAt: -9, kills: 0, damage: 0, knocks: 0, assists: 0,
+    hp: 100, damagedAt: -10, armorCarry: 0, regenCarry: 0, returnAt: -9, returned: 0, personal: 0, verdict: null, shield: 50, shieldMax: 50, evo: 0, evoAt: -9, kills: 0, damage: 0, knocks: 0, assists: 0,
     air: true, landed: false, lastHit: -9, lastShot: -9, hitBy: null, knockedBy: null,
     fireTimer: 1, step: 0, speed: 0,
     ...o,
@@ -27,6 +30,36 @@ export const enemies = (a, b) => a.team !== b.team;
 export function squadAlive(team) { return G.squads[team].some((u) => u.alive && !u.down); }
 export function squadsLeft() { return G.squads.filter((s) => s.some((u) => u.alive)).length; }
 export function unitColor(u) { if (u.team === 0) return SQUAD_COLORS[G.my.indexOf(u)] || '#fff'; return '#ff5a3c'; }
+
+// Use the shared game clock. Storm damage delays regeneration without
+// changing an AI's combat target or the player credited for a knock.
+export function recoverVitals(dt) {
+  for (const u of G.units) {
+    if (!alive(u) || u.air || u.hp >= 100) continue;
+    const span = Math.min(dt, G.t - u.damagedAt - 5);
+    if (!(span > 0)) continue;
+    const accrued = (u.regenCarry || 0) + span * (u.team === 0 && G.buffs.linkUntil > G.t ? 10 : 5);
+    const hp = Math.floor(accrued + 1e-7);
+    u.hp = Math.min(100, u.hp + hp);
+    u.regenCarry = accrued - hp;
+  }
+}
+
+function supplyArmor(u, credit, knock=false) {
+  // Carry the fraction between pellets. Health, armour, and damage facts
+  // stay integral. A full suit cannot bank charge for the next firefight.
+  const available = u.shieldMax - u.shield;
+  if (available <= 0) { u.armorCarry = 0; return 0; }
+  credit += u.armorCarry || 0;
+  const gain = Math.min(available, Math.floor(credit));
+  u.armorCarry = gain === available ? 0 : credit - gain;
+  if (!gain) return 0;
+  u.shield += gain;
+  u.bonusSum = (knock ? gain : 0) + (G.t - u.returnAt < .81 ? u.bonusSum||0 : 0);
+  u.returned = gain + (G.t - u.returnAt < .81 ? u.returned : 0);
+  u.returnAt = G.t;
+  return gain;
+}
 
 // Loot and combat share the same capacity transition. Earning a tier adds
 // exactly the new segment, so earlier damage is still present.
@@ -40,6 +73,7 @@ export function advanceArmor(u, points, drop = false) {
   const max = TIERS[level].max;
   u.shield = drop ? max : Math.min(max, u.shield + max - u.shieldMax);
   u.shieldMax = max;
+  if (drop) u.armorCarry = 0;
   if (level === old) return;
   u.evoAt = G.t;
   if (u === G.player) {
@@ -48,19 +82,46 @@ export function advanceArmor(u, points, drop = false) {
   }
 }
 
+// A shove must be applied before a lethal hit copies motion to the body.
+export function punchHit(u,t){
+  const x=t.x-u.x,z=t.z-u.z,d=Math.hypot(x,z)||1;
+  const point=new THREE.Vector3(t.x-x*.244/d,t.y+(t.down?.416:t.isPlayer?t.eye*.729:1.223),t.z-z*.244/d);
+  const plate=t.shield>0;
+  if(!damage(t,36,u,{point,impact:!t.isPlayer,punch:true}))return;
+  G.A?.melee(true,u,plate);
+  if(u.isPlayer){u.shake=.027;u.punchCam=.97;u.fistAt=G.t}
+}
+
 // --- damage ---
 export function damage(t, amount, attacker, o = {}) {
   if (G.clinch || !t.alive || t.air || G.mode !== 'play') return 0;
   if (attacker && !enemies(attacker, t) && !o.self) return 0;
   // Storm ticks have no attacker. Damage still applies during both actions.
   // Only combat cancels a finish. Knock and elimination own hard stops.
-  if(attacker&&t.action?.finish)cancelPair(t);
+  if(attacker&&t.action?.finish){
+    const r=t.action;
+    if(t===r.a&&attacker!==t){
+      r.breaker=attacker;
+      if(r.b===G.player&&!attacker.team&&o.impact)G.A?.coverShot(attacker);
+    }
+    cancelPair(t);
+  }
+  if(o.punch)throwBody(t,t.x-attacker.x,t.z-attacker.z,10.64,5.71,.667,true);
   amount = Math.max(1, Math.round(amount));
   const dealt=Math.min(amount,Math.max(0,t.hp)+(t.down?0:t.shield));
+  if (!(dealt > 0)) return 0;
+  t.damagedAt = G.t;
+  t.regenCarry = 0;
   recordExchange(G,t,dealt,attacker);
-  if (attacker && enemies(attacker,t)) {
+  // Score from the target's state at impact. The hit that knocks still
+  // counts, later hits on the bleed pool change neither totals nor replay.
+  if (!t.down && attacker && enemies(attacker,t)) {
     attacker.damage += dealt;
-    if (!t.down && alive(attacker)) advanceArmor(attacker,dealt);
+    if (attacker === G.player) t.personal = (t.personal || 0) + dealt;
+    if (alive(attacker)) {
+      advanceArmor(attacker,dealt);
+      if (!attacker.air) supplyArmor(attacker, dealt * (attacker.team === 0 && G.buffs.linkUntil > G.t ? .5 : .25));
+    }
   }
   let sh = 0;
   if (t.down) {
@@ -73,7 +134,7 @@ export function damage(t, amount, attacker, o = {}) {
   }
   const crack=sh>0&&!t.shield;
   // A finishing round carries its full impulse even if only a sliver of
-  // health remained. Score and the displayed damage always use "dealt".
+  // health remained. No excess overkill enters the floating hit readout.
   const power=Math.min(1.21,.307+Math.sqrt(o.impact?amount:dealt)*.07+(crack?.225:0)+(o.head?.194:0));
   // Drive the armour shader, debris and sound from the same rounded
   // damage, even on a mixed body/head shotgun burst at falloff range.
@@ -84,12 +145,14 @@ export function damage(t, amount, attacker, o = {}) {
     if(sh)t.char?.strike(o.point,tint,crack);
   }
   if(attacker?.team===0&&t.team!==0)focusCall(attacker,t,t.hp+amount-sh,sh>0&&!t.shield);
-  t.lastHit = G.t; t.hitBy = attacker;
+  // Storm exposure must not erase the last attacker or trigger a dodge.
+  if(attacker){t.lastHit=G.t;t.hitBy=attacker}
   const P = G.player;
-  if (t === P) {
+  if (t === P && attacker) {
+    P.guardHit = sh === amount;
     P.hurt = Math.min(1, P.hurt + 0.35 + amount / 60);
     P.shake = Math.max(P.shake, 0.01);
-    if (attacker) G.dirHits.push({ a: Math.atan2(attacker.x - P.x, attacker.z - P.z), t: G.t + 1.0, start: G.t });
+    G.dirHits.push({ a: Math.atan2(attacker.x - P.x, attacker.z - P.z), t: G.t + 1.0, start: G.t });
     G.A?.playerHurt(sh > 0);
     if(o.head&&attacker&&!P.down){
       const right=(attacker.x-P.x)*Math.cos(P.yaw)-(attacker.z-P.z)*Math.sin(P.yaw);
@@ -101,22 +164,24 @@ export function damage(t, amount, attacker, o = {}) {
       G.A?.shieldCrackSelf();
     }
   } else if (attacker === P) {
+    // Downed hits keep the crosshair, audio and bleed bar. Only scored hits make numbers.
     const tierColor = t.down ? '#ff4a3a' : sh > 0 ? TIERS[tierOf(t.shieldMax)].color : o.head ? '#ffd04c' : '#ffffff';
     // Keep the strongest confirmation if a pellet fan hits several targets.
-    const marker={t:G.t,color:o.head?'#ffd04c':tierColor,head:!!o.head,power,crack};
+    const marker={t:G.t,color:o.head?'#ffd04c':tierColor,head:!!o.head,power,crack,range:Math.hypot(P.x-t.x,P.z-t.z,P.y-t.y)};
     if(G.hit.t!==G.t||(!G.hit.kill&&power>G.hit.power))G.hit=marker;
-    // A single burst can break armor and hit flesh. Its running total only
-    // counts effective damage, with a separate pool after a knock.
-    let num=G.dmgNums.find(d=>d.target===t&&d.down===t.down&&G.t-d.t<1.05);
-    if(!num){
-      num={target:t,down:t.down,v:0,n:0,born:G.t,crack:-2};
-      G.dmgNums.push(num);
+    if(!t.down){
+      let num=G.dmgNums.find(d=>d.target===t&&G.t-d.t<1.05);
+      if(!num){
+        num={target:t,v:0,n:0,born:G.t,crack:-2};
+        G.dmgNums.push(num);
+      }
+      num.v+=dealt;num.n++;num.head=!!o.head;num.t=G.t;
+      num.fireNo=P.fireNo||0;num.faded=null;
+      num.color=o.head?'#ffd260':tierColor;
+      if(sh>0&&!t.shield){num.crack=G.t;num.armor=tierColor;}
+      num.x = t.x; num.y = t.y + 2.08; num.z = t.z;
+      if (G.dmgNums.length > 24) G.dmgNums.shift();
     }
-    num.v+=dealt;num.n++;num.head=!!o.head;num.t=G.t;
-    num.color=o.head?'#ffd260':tierColor;
-    if(sh>0&&!t.shield){num.crack=G.t;num.armor=tierColor;}
-    num.x = t.x; num.y = t.y + (t.down ? 1 : 2.08); num.z = t.z;
-    if (G.dmgNums.length > 24) G.dmgNums.shift();
     G.A?.hit(o.head?(sh?'headShield':'head'):sh?'shield':'body',o.coverage);
     if (sh > 0 && t.shield <= 0) {
       P.fracture={t:G.t,color:TIERS[tierOf(t.shieldMax)].color};
@@ -129,50 +194,90 @@ export function damage(t, amount, attacker, o = {}) {
   }
   if (t.hp > 0) return amount;
   // ---- lethal ----
+  const item=!attacker?undefined:o.blade?5:o.punch?7:o.item??weaponSlot(attacker);
   if (!t.down) {
     // knock if any squadmate is still up
     const mates = G.squads[t.team].filter((u) => u !== t && u.alive && !u.down);
-    if (mates.length && !t.noRevive) return knock(t, attacker), amount;
+    if (mates.length && !t.noRevive) return knock(t, attacker, item), amount;
   }
-  eliminate(t, attacker || t.knockedBy);
+  eliminate(t, attacker || t.knockedBy, false, item);
   return amount;
 }
 
-export function knock(t, attacker) {
+// A squad wipe promotes existing knocks. A target only advances the
+// streak once per life, even if they bleed out after the next engagement.
+function notify(t,kill,finish=false,bonus=0){
+  const p=G.player,now=G.t,first=!t.verdict;
+  if(first){
+    p.chain=now-p.chainAt<4.5?p.chain+1:1;
+    p.chainAt=now;t.verdict={n:p.chain,id:t.id,born:now};
+  }
+  const row=t.verdict;
+  const cue=first?Math.max(now,p.nextCue||0):Math.max(now,row.at);
+  if(first)p.nextCue=Math.min(now+.22,cue+.084);
+  Object.assign(row,{name:t.name,damage:Math.round(t.personal||0),at:cue,kill,finish,bonus,wipe:kill&&first&&!squadAlive(t.team)});
+  p.receipts=[row,...(p.receipts||[]).filter(a=>a.id!==t.id&&now-a.at<2.65)]
+    .sort((a,b)=>b.at-a.at||b.born-a.born||b.n-a.n).slice(0,3);
+  p.summaryUntil=p.receipts[0].at+2.65;
+  if(G.toast?.kind==='break'&&G.toast.text.includes(t.name))G.toast=null;
+  if(first&&p.chain>1)G.A?.streak(p.chain,cue-now);
+  if(kill)G.A?.kill(!squadAlive(t.team));
+  else G.A?.knock(0,cue-now,bonus);
+}
+
+// Capture the lethal object at impact. Bleed-out and squad wipes may
+// arrive after the attacker changed weapons or even respawned.
+function feed(a,t,kind,item){
+  killfeed(a?a.name:'信号圈',t.name,a===G.player,kind,a?unitColor(a):'#ff8a3c',unitColor(t),item);
+}
+export function knock(t, attacker, item=attacker?weaponSlot(attacker):9) {
+  if (!alive(t)) return;
+  // Pay once on the standing-to-downed transition. Bleed-out, squad
+  // cleanup and a direct elimination cannot enter this path again.
+  const rival=attacker&&enemies(attacker,t);
+  const bonus=rival&&alive(attacker)&&!attacker.air?supplyArmor(attacker,30,true):0;
+  t.downItem=item;
   if(t.action)cancelPair(t);
-  t.downAt=G.t;
+  t.brawl=null;t.downAt=G.t;
   t.hitSide=(attacker?(t.x-attacker.x)*Math.cos(t.yaw)-(t.z-attacker.z)*Math.sin(t.yaw):Math.random()-.5)<0?-1:1;
   if(t.ai){
-    t.ai.slideT=t.ai.healT=t.ai.reload=0;
+    t.ai.slideT=t.ai.reload=0;
     t.ai.reviving=t.ai.route=t.ai.throwing=null;
     t.ai.brain=0;
     t.height=1.05;
   }
   if(t.ride){G.A?.hoist(t,2);t.vy=Math.min(t.vy,1.5)}
   t.ride=t.reviver=null;t.down = true; t.hp = 100; t.shield = 0; t.downUntil = G.t + 30; t.recover = 0; t.knockedBy = attacker;
-  if (attacker && attacker !== t) attacker.knocks = (attacker.knocks || 0) + 1;
+  if (rival) attacker.knocks = (attacker.knocks || 0) + 1;
   const P = G.player;
-  killfeed(attacker ? attacker.name : '信号圈', t.name, attacker === P, 'knock', attacker ? unitColor(attacker) : '#ff8a3c', unitColor(t));
+  feed(attacker,t,'knock',item);
   if (t === P) {
-    P.ads = 0; P.adsOn = false; P.reload = -1; P.heal = -1; P.inspect = -1;
-    G.toast=null;G.A?.knock();
-    banner('你已被击倒', '等待队友救援 · 可缓慢爬行', 3, '#e8452a');
+    P.ads = 0; P.adsOn = false; P.reload = -1; P.inspect = -1;
+    P.crawl=P.drag=P.boost=0;P.downPing=-10;P.kneeContact=false;
+    P.fireBuffer=P.jumpBuffer=P.slideInput=0;
+    P.throwT=P.inspect=P.punch=-1;P.arc.length=0;
+    P.grenade=P.throwPending=P.throwQueued=P.pendingPunch=false;
+    P.intent=P.interact=P.deploy=P.climb=null;
+    G.ui.wheel=null;
+    G.toast=null;G.A?.knock(P.hitSide);
+    banner('你已被击倒','爬到掩体后等待救援',1.42,'#e8452a');
   }
   downCall(t,attacker);
   if(attacker===P&&t!==P){
-    if(!G.hit.dead||G.hit.t!==G.t)G.hit={t:G.t,kill:true,color:'#ffad57',power:1};
-    G.A?.knock();toast(`击倒  ${t.name}`,1.6,'knock');
+    if(!G.hit.dead||G.hit.t!==G.t)G.hit={t:G.t,kill:true,color:'#ffad57',power:1,range:Math.hypot(t.x-P.x,t.z-P.z)};
+    notify(t,false,false,bonus);
   }
   // whole squad down -> eliminate all
   if(!squadAlive(t.team))eliminate(t,attacker);
 }
 
-function retire(t,killer) {
+function retire(t,killer,finish,item=t.down?t.downItem:killer?weaponSlot(killer):9) {
   if (!t.alive) return;
   if(t.action)cancelPair(t);
   t.reviver=null;t.recover=0;t.hp=t.shield=0;
   if(t.ai)t.ai.reviving=null;
   if(t.ride)G.A?.hoist(t,2);
+  if(t===G.player&&!t.char&&!G.squads[0].some(u=>u!==t&&u.alive&&!u.down))t.char=suitUp(t);
   t.ride=null;t.alive = false; t.down = false; t.eliminated = true; t.deathT = G.t;
   if(killer&&killer!==t&&killer.team!==t.team){
     killer.kills++;
@@ -180,33 +285,33 @@ function retire(t,killer) {
   }
   updateCrown();
   const P = G.player;
-  killfeed(killer && killer !== t ? killer.name : '信号圈', t.name, killer === P, 'kill', killer ? unitColor(killer) : '#ff8a3c', unitColor(t));
+  feed(killer,t,'kill',item);
   if (killer === P && t !== P) {
-    G.hit={t:G.t,color:'#ff4d39',kill:true,dead:true,power:1.15};
-    const gain = Math.min(30, Math.max(0, P.shieldMax-P.shield));
-    P.shield += gain;
-    G.A?.kill(!squadAlive(t.team));
-    toast(`淘汰  ${t.name}` + (gain >= 1 ? `    护盾 +${Math.floor(gain)}` : ''), 2.4, 'kill');
+    G.hit={t:G.t,color:'#ff4d39',kill:true,dead:true,power:1.15,
+      range:G.hit.t===G.t?G.hit.range:Math.hypot(t.x-P.x,t.z-P.z)};
+    notify(t,true,finish);
   }
   if (t.char) t.char.dead = true;
   G.spawnDeathBox?.(t);
+  dropArms(t);
+  t.shove=t.brawl=null;
 }
 
-export function eliminate(t,killer) {
+export function eliminate(t,killer,finish=false,item) {
   if(!t.alive||G.clinch)return;
   const team=t.team;
-  retire(t,killer);
+  retire(t,killer,finish,finish?8:item);
   // Finish the entire squad before the result reads placings. The last
   // member can be killed without passing through knock().
   if(!squadAlive(team)){
-    for(const m of G.squads[team])if(m.alive)retire(m,m.knockedBy||killer);
+    for(const m of G.squads[team])if(m.alive)retire(m,m.down?m.knockedBy:killer);
   }
-  if(!squadAlive(0)){G.endMatch?.(false,killer);return}
+  if(!squadAlive(0)){G.endMatch?.(false,killer,t);return}
   if(t===G.player){
     G.personalKiller=killer&&killer!==t?killer.name:"信号圈";
     G.watch={unit:null,at:G.t,yaw:0,pitch:-.195,angle:0};
     G.ping=G.banner=G.radio=G.toast=G.focus=null;
-    G.ui.inv=G.ui.map=false;G.ui.wheel=G.ui.healWheel=null;
+    G.ui.inv=G.ui.map=false;G.ui.wheel=null;
     G.A?.endSpeech();G.comms.queue=[];G.comms.next=G.t;
     G.A?.aim(false);G.A?.slide(false);
     for(const u of G.my)if(u.ai){u.ai.brain=0;u.ai.route=null}
@@ -214,7 +319,7 @@ export function eliminate(t,killer) {
   cleared(killer,team);
   if(squadsLeft()===1&&G.mode==='play'){
     G.clinch={at:G.t,age:0};
-    G.ui.map=G.ui.inv=false;G.ui.wheel=G.ui.healWheel=null;
+    G.ui.map=G.ui.inv=false;G.ui.wheel=null;
     G.A?.lastShot();
   }
 }
@@ -233,7 +338,10 @@ export function updateRescues() {
 export function revive(t) {
   if(t.action)cancelPair(t,'release');
   if(t.ai){t.height=1.8;t.ai.brain=0;t.ai.goal=null;t.ai.route=null;}
-  t.reviver=null;t.revivedAt=G.t;t.down = false; t.hp = 52; t.shield = 15; t.recover = 0; t.knockedBy = null;
+  t.verdict=null;t.personal=0;
+  G.dmgNums=G.dmgNums.filter(d=>d.target!==t);
+  t.damagedAt=G.t;t.regenCarry=t.armorCarry=0;t.returnAt=-9;
+  t.reviver=null;t.revivedAt=G.t;t.down = false; t.hp = 52; t.shield = 15; t.recover = 0; t.knockedBy = null;t.downItem=null;
   if (t === G.player) { G.A?.revive(); toast('你已被扶起', 2); }
   thanks(t);
 }
@@ -242,7 +350,7 @@ export function revive(t) {
 export function rayUnit(o, d, u, maxDist) {
   if (!u.alive || u.air) return null;
   if(u.isPlayer&&u.action?.time>0)return poseHit(o,d,u,maxDist,G.drop.pilot);
-  if(u.char?.root.visible&&!u.isPlayer)return poseHit(o,d,u,maxDist);
+  if(u.char&&!u.isPlayer)return poseHit(o,d,u,maxDist);
   const lower = u.isPlayer ? Math.max(0, 1.65-u.eye) : .39 * (u.char?.s.crouch || 0);
   // head
   const hy0 = u.y + 1.52 - lower, hy1 = u.y + 1.91 - lower;
@@ -299,15 +407,27 @@ export function bombard(u,origin,dir,enemy=false){
   const v=41;
   const g={x:origin.x,y:origin.y,z:origin.z,vx:dir.x*v,vy:dir.y*v+.54,vz:dir.z*v,
     ticks:150,elapsed:0,cannon:true,owner:u};
-  const end={...g,predict:true};
-  while(end.ticks)advance(end);
+  const end=forecastShell(g,true);
   if(enemy){
     if(Math.hypot(u.x-end.x,u.z-end.z)<8.8)return false;
-    for(const m of G.squads[u.team])if(m!==u&&m.alive&&Math.hypot(m.x-end.x,m.z-end.z)<6.45)return false;
+    const fly=g.eta*TICK;
+    for(const m of G.squads[u.team])if(m!==u&&m.alive&&(
+      Math.hypot(m.x-end.x,m.z-end.z)<7.76||
+      Math.hypot(m.x+m.vx*fly-end.x,m.z+m.vz*fly-end.z)<7.76))return false;
+    if(enemy!==true&&Math.hypot(end.x-enemy.x,end.z-enemy.z)>6.28)return false;
   }
   releaseFrag(u,g,end);
   G.A?.mortar(u===G.player?null:u);
   return true;
+}
+// A launcher's safety timeout is not its time to impact. Project from the
+// current shell and recheck during flight as people and cover move.
+function forecastShell(g,predict=false){
+  const end={x:g.x,y:g.y,z:g.z,vx:g.vx,vy:g.vy,vz:g.vz,ticks:g.ticks,cannon:true,owner:g.owner,predict};
+  let eta=0;
+  while(end.ticks){advance(end);eta++}
+  g.eta=eta;
+  return end;
 }
 function releaseFrag(u,g,forecast){
   const end=forecast||{...g};
@@ -397,7 +517,7 @@ export function botGrenade(u,t){
   if(u.team===0)return;
   if(ai.throwing){
     const q=ai.throwing,age=now-q.start;
-    if(age>=.94||ai.reviving||ai.healT||!u.ground||u.down){ai.throwing=null;return;}
+    if(age>=.94||ai.reviving||!u.ground||u.down){ai.throwing=null;return;}
     if(age>=.531&&!q.sent){
       q.sent=true;
       if(!alive(q.target)||!lineOfSight(u.x,u.y+1.42,u.z,q.target.x,q.target.y+1.12,q.target.z))return;
@@ -410,7 +530,7 @@ export function botGrenade(u,t){
     }
     return;
   }
-  if(!alive(t)||!ai.frags||now<ai.fragAt||now<squad.fragAt||ai.reload||ai.reviving||ai.healT||
+  if(!alive(t)||!ai.frags||now<ai.fragAt||now<squad.fragAt||ai.reload||ai.reviving||
      !u.ground||ai.slideT||now-u.lastHit<.34||u.shield<12||t.team===0&&now<G.nextIncoming)return;
   const range=Math.hypot(u.x-t.x,u.z-t.z);
   if(range<8.7||range>31.5||Math.abs(t.y-u.y)>5.8)return;
@@ -428,23 +548,33 @@ export function botGrenade(u,t){
     break;
   }
 }
+// Audio, HUD and damage look through exactly the same opening.
+export function blastDistance(site,u){
+  const d=Math.hypot(u.x-site.x,u.y+.9-site.y,u.z-site.z);
+  return d<=11.1&&lineOfSight(site.x,site.y+.3,site.z,u.x,u.y+1,u.z)?d:Infinity;
+}
 export function updateGrenades(dt) {
   for (let i = G.grenades.length - 1; i >= 0; i--) {
     const g = G.grenades[i];
     g.elapsed += dt;
     while (g.elapsed >= TICK && g.ticks) {
+      const px=g.x,py=g.y,pz=g.z;
       if (advance(g)&&!g.cannon) G.A?.grenadeBounce(g);
       if(g.cannon){
+        if(g.ticks&&(--g.eta<=13||g.ticks%(g.eta<32?3:9)===0||g.ticks===149))g.end=forecastShell(g);
         shellDir.set(g.x,g.y,g.z);
         G.FX.glow(shellDir,[5.47,1.97,.27],.184,.055);
-        if(g.ticks%2===0)G.FX.trail(shellDir,[.537,.482,.401],.171,.341);
+        G.FX.wake(g,px,py,pz);
       }
       g.elapsed -= TICK;
     }
     if (g.mesh) { g.mesh.position.set(g.x, g.y, g.z); g.mesh.rotation.x += dt * 9; g.mesh.rotation.z += dt * 5; }
-    if(g.ticks>0&&g.end&&g.owner.team!==0&&Math.hypot(g.end.x-G.player.x,g.end.z-G.player.z)<9.4){
-      if(g.ticks<63&&!g.warn){g.warn=true;G.A?.fragWarning(g);}
-      if(g.ticks<24&&!g.last){g.last=true;G.A?.fragWarning(g,true);}
+    if(g.ticks>0&&!g.last&&g.end&&g.owner.team!==0&&G.player.alive){
+      const ticks=g.eta??g.ticks;
+      const late=ticks<(g.cannon?28:24);
+      if((late||!g.cannon&&!g.warn&&ticks<63)&&blastDistance(g.end,G.player)<9.4){
+        g.warn=true;g.last=late;G.A?.fragWarning(g,late);
+      }
     }
     if (!g.ticks) {
       explode(g);
@@ -462,23 +592,18 @@ function explode(g) {
   if (dd < 20) P.shake = Math.max(P.shake, 0.05 * (1 - dd / 20));
   for (const u of G.units) {
     if (!u.alive || u.air) continue;
-    const d = Math.hypot(u.x - g.x, u.y + 0.9 - g.y, u.z - g.z);
-    if (d > 8) continue;
-    if (!lineOfSight(g.x, g.y + 0.3, g.z, u.x, u.y + 1, u.z)) continue;
+    const d=blastDistance(g,u);
+    if(d>8)continue;
     if(u!==g.owner&&!enemies(u,g.owner))continue;
     const weight=(1-d/8)**.79,dx=u.x-g.x,dz=u.z-g.z;
     if(weight>.066){
       // A medic braces the patient. Keep concussion and health damage, but
       // don't split the pair with an impulse and lose an active rescue.
       if(!u.action||u.action.finish){
-      const mag=Math.max(.36,Math.hypot(dx,dz));
-      const brace=u===g.owner&&u.ground&&!u.down;
-      const shove=(brace?(u.crouch?8.2:12.49):14.8)*weight;
-      u.vx=u.vx*.47+dx/mag*shove;
-      u.vz=u.vz*.47+dz/mag*shove;
-      u.vy=Math.max(u.vy,(2.42+9.86*weight)*(brace?.874:1));
-      u.ground=false;u.blastAt=G.t;u.impulse=weight;
-      if(u.ai){u.ai.slideT=0;u.ai.throwing=null;u.ai.route=null;}
+        const brace=u===g.owner&&u.ground&&!u.down;
+        const shove=(brace?(u.crouch?8.2:12.49):14.8)*weight;
+        throwBody(u,dx,dz,shove,(2.42+9.86*weight)*(brace?.874:1),weight);
+        if(u===P&&u.shove&&weight>=.204)G.A?.ringEars(weight);
       }
       if(u===P){u.climb=null;u.slide=u.boost=0;u.adsOn=false;u.fovK+=3.6*weight;
         if(d<5.1){
@@ -487,8 +612,8 @@ function explode(g) {
           G.A?.concussion(deep);
         }}
     }
-    if (u === g.owner) damage(u, Math.ceil((1 - d / 8) * 56), u, { self: true });
-    else if (enemies(u, g.owner)) damage(u, Math.ceil((1 - d / 8) * 125),g.owner,{origin:g});
+    if (u === g.owner) damage(u, Math.ceil((1 - d / 8) * 56), u, { self: true,item:g.cannon?4:6 });
+    else if (enemies(u, g.owner)) damage(u, Math.ceil((1 - d / 8) * 125),g.owner,{origin:g,item:g.cannon?4:6});
   }
   G.MAP.groundDamage.blast(g);
   G.fracture.blast(g);

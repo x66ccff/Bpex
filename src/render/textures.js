@@ -138,6 +138,27 @@ export const SURFACES = {
     rough = .5 + stip * .18 - wear * .18 - scratch * .2; metal = clamp(wear * .6 + scratch, 0., 1.);
     ao = 1.;
   }`,
+  // Body armour: fine aggregate in the coating, salt blooms and scattered
+  // exposed metal. No architectural grid or repeating panel lines on textiles.
+  shell: /* glsl */ `
+  void surf(vec2 uv,out vec3 alb,out float h,out float rough,out float metal,out float ao){
+    float n=fbm(uv*6.,vec2(6.),5);
+    float grain=vnoise(uv*223.,vec2(223.));
+    float soot=fbm(uv*vec2(21.,9.),vec2(21.,9.),4);
+    float fray=fbm(uv*39.,vec2(39.),4);
+    vec2 f=mat2(2.,1.,-1.,2.)*uv;
+    float scrape=vnoise(f*vec2(9.,91.),vec2(9.,91.));
+    float line=smoothstep(.77,.96,scrape)*smoothstep(.48,.69,n);
+    float flake=smoothstep(.654,.82,.47*fray+.27*soot+.26*grain+.43*line);
+    float ash=smoothstep(.43,.82,n*.64+.36*grain);
+    float stain=smoothstep(.48,.77,soot+.29*(grain-.5));
+    h=.46+.056*grain+.091*fray-.167*flake-.133*line;
+    alb=vec3(.94,.925,.89)*(.71+.45*fray+.18*(grain-.5))*(1.-.45*stain);
+    alb*=mix(vec3(1.),vec3(.86,.79,.68),ash);
+    rough=mix(.39+.28*n+.076*grain,.25,flake);
+    metal=clamp(.045+.87*flake+.42*line,0.,1.);
+    ao=1.-.24*stain-.4*line;
+  }`,
   fabric: /* glsl */ `
   void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
     vec2 p = uv * 96.;

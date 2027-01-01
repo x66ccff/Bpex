@@ -108,7 +108,7 @@ export class Materials {
     const T = (n, ns = 4, size = S) => tex.set(n, size, ns);
     const std = (o) => new THREE.MeshStandardMaterial(o);
     this.sets = {
-      sand: T('sand', 4), rock: T('rock', 6), concrete: T('concrete', 3), paint: T('paint', 2),
+      shell: T('shell',3,512), sand: T('sand', 4), rock: T('rock', 6), concrete: T('concrete', 3), paint: T('paint', 2),
       corrugated: T('corrugated', 7), gunmetal: T('gunmetal', 2, 512), fabric: T('fabric', 3, 512), plate: T('plate', 5, 512), asphalt: T('asphalt', 3, 512),
     };
     const s = this.sets;
@@ -122,6 +122,20 @@ export class Materials {
       vec3 sediment=texture2D(tAlb,cliffUV).rgb;
       triAlbedo=mix(triAlbedo,sediment,.38)*vec3(1.13,.86,.76);
       triAlbedo*=.74+.39*smoothstep(-.1,.8,tn.y)+.22*triOrm.r;
+      // Close-range flakes use the same baked stone field at grain scale.
+      // World anchoring keeps them fixed during a lean or an assisted rise.
+      float detail=1.-smoothstep(3.,18.,length(vViewPosition));
+      if(detail>.001){
+        vec2 uv=vec2(vTriP.x*.866+vTriP.z*.72,vTriP.y+.27*vTriP.z-.17*vTriP.x);
+        vec4 flake=texture2D(tAlb,uv*vec2(.417,.669)+sediment.gr*.083);
+        vec3 fleck=texture2D(tNrm,uv*1.821).xyz*2.-1.;
+        float vein=max(0.,.53-flake.r);
+        triAlbedo*=1.+detail*clamp(1.07*(flake.r-.52)+.148*fleck.x,-.365,.32);
+        triAlbedo+=detail*(.83+.64*flake.r)*vec3(.026,.015,.011);
+        triOrm.r*=1.-detail*.54*vein;
+        vec3 grain=vec3(fleck.x,fleck.y,fleck.x*.8+fleck.y*.26);
+        triNw=normalize(triNw+detail*.48*(grain-tn*dot(tn,grain)));
+      }
     ` },);
     this.plate = triplanar(std({ color: 0xffffff, roughness: 0.72, metalness: 0.95, vertexColors: true }), s.plate, { scale: 0.5, normalScale: 0.8 });
     this.asphalt = triplanar(std({ color: 0xffffff, roughness: 1, metalness: 0, vertexColors: true }), s.asphalt, { scale: 0.12, normalScale: 0.6 });

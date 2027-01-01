@@ -7,10 +7,13 @@ import { freeAt } from '../world/collision.js';
 import { lerp } from '../core/math.js';
 
 const WALL_VS = /* glsl */ `
+attribute float bed;
+varying float foot; varying vec3 clipXY;
 varying vec3 vW; varying vec2 vUv;
-void main(){ vUv = uv; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+void main(){ vUv = uv; foot = bed; vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; clipXY=gl_Position.xyw; }`;
 const WALL_FS = /* glsl */ `
 varying vec3 vW; varying vec2 vUv;
+varying float foot; varying vec3 clipXY;
 uniform float uTime, uR, uOpacity; uniform vec3 uCam;
 float hexDist(vec2 p){ p = abs(p); return max(dot(p, normalize(vec2(1., 1.73205))), p.x); }
 float hexGrid(vec2 uv){
@@ -21,26 +24,38 @@ float hexGrid(vec2 uv){
   return 1. - smoothstep(.02, .07, d);
 }
 void main(){
-  float ang = vUv.x * 6.2831853;
-  vec2 p = vec2(ang * uR * .14, vW.y * .14);
-  float hex = hexGrid(p + vec2(0., -uTime * .28));
-  float scan = .5 + .5 * sin(vW.y * .35 - uTime * 3.5);
-  float dist = length(uCam.xz - vW.xz);
-  float near = smoothstep(140., 12., dist);
-  // crisp Bpex orange-red ground burn + clean fading plasma curtain (no noisy sky streaks!)
-  float groundBurn = exp(-max(vW.y, 0.) * .42) * 1.8;
-  float hFade = (1. - smoothstep(18., 95., vW.y));
-  vec3 c1 = vec3(1.0, .24, .05), c2 = vec3(1.0, .62, .22);
-  vec3 col = mix(c1, c2, groundBurn * .5 + hex * .4);
-  float energy = groundBurn + (.10 + hex * (.28 + .18 * scan)) * hFade;
-  float a = clamp(energy, 0., .92) * uOpacity * (.12 + near * .88);
-  gl_FragColor = vec4(col * 2.4 * a, a);
+  float t=uTime;
+  float y=max(0.,vW.y-foot),d=length(uCam.xz-vW.xz);
+  float close=1.-smoothstep(12.,152.,d);
+  float x=(vUv.x-.5)*6.2831853*uR;
+  float run=sin(.54*vW.x+.37*vW.z+t*.81);
+  float bend=sin(1.74*vW.z-.991*vW.x-t*1.42+.53*run);
+  float breakUp=sin(9.1*vW.z+5.6*vW.x+t*2.37+1.5*bend);
+  float flow=t*2.81-.72*y+run+1.7*bend;
+  float cell=hexGrid(vec2(x*.242,vW.y*.242-t*.059));
+  float flare=pow(.5+.5*sin(flow*.37+run*2.9+.21*y),9.);
+  float ribbon=.26+.133*run+.071*bend+.027*breakUp;
+  float line=1.-smoothstep(.019,.047+fwidth(y),abs(y-ribbon));
+  float sheet=exp(-y*(.62+.154*run+.097*bend));
+  float climb=.5+.5*sin(flow+breakUp*.19);
+  float veins=pow(max(.0,.5+.5*sin(flow*.384+.56*run)),5.)*cell;
+  float air=(.054+cell*.196+veins*.327+flare*(.124+.362*cell))*(1.-smoothstep(17.,81.,y));
+  float heat=sheet*(.634+climb*.296)+line*.31;
+  float reveal=smoothstep(.24,2.42,d);
+  float a=min(.923,(heat+air)*(.128+.872*close))*uOpacity*(.213+.787*reveal);
+  vec3 col=mix(vec3(1.47,.185,.036),vec3(1.62,.526,.079),climb*.58+veins*.42);
+  col+=vec3(1.54,.735,.26)*(line+flare*cell+.29*sheet);
+  // Read silhouettes and track a target through a close energy seam.
+  vec2 ndc=clipXY.xy/max(.001,clipXY.z);
+  a*=.438+.562*smoothstep(.039,.267,length(ndc*vec2(1.56,1.)));
+  gl_FragColor=vec4(col*a,a);
 }`;
 
 export function initRing() {
   if (!G.ringMesh) {
-    const geo = new THREE.CylinderGeometry(1, 1, 160, 128, 1, true);
+    const geo = new THREE.CylinderGeometry(1, 1, 160, 768, 1, true);
     geo.translate(0, 70, 0);
+    geo.setAttribute('bed',new THREE.BufferAttribute(new Float32Array(geo.attributes.position.count),1));
     const mat = new THREE.ShaderMaterial({
       vertexShader: WALL_VS, fragmentShader: WALL_FS, transparent: true, depthWrite: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
@@ -82,6 +97,16 @@ export function updateRing(dt) {
   }
   // visuals
   const m = G.ringMesh, cam = G.E.camera;
+  // Follow the terrain along both rows of the cylinder, including
+  // changes to the ground left by a blast. Continue to resample stationary walls after blasts.
+  if(!R.nextBed||G.t>=R.nextBed){
+    const {bed,position}=m.geometry.attributes,n=bed.count/2;
+    for(let j=0;j<n;j++){
+      const y=G.groundAt(R.x+position.getX(j)*R.r,R.z+position.getZ(j)*R.r);
+      bed.array[j]=bed.array[j+n]=y;
+    }
+    bed.needsUpdate=true;R.nextBed=G.t+(R.closing?.064:.314);
+  }
   m.position.set(R.x, 0, R.z);
   m.scale.set(Math.max(0.01, R.r), 1, Math.max(0.01, R.r));
   m.material.uniforms.uTime.value += dt;
@@ -90,9 +115,15 @@ export function updateRing(dt) {
   const P = G.player;
   const eye=G.watch?.unit||P,dRing=Math.hypot(eye.x-R.x,eye.z-R.z);
   m.material.uniforms.uOpacity.value = G.drop?.phase ? 0.55 : Math.max(0.3, Math.min(1, 1 - (R.r - dRing) / 160));
-  G.A?.setRingBuzz(Math.max(0, 1 - Math.abs(dRing - R.r) / 25));
+  const edge=R.r-dRing;
+  const pan=((eye.x-R.x)*Math.cos(cam.rotation.y)-(eye.z-R.z)*Math.sin(cam.rotation.y))/Math.max(.01,dRing);
+  G.A?.setRingBuzz(Math.max(0,1-Math.abs(edge)/25),pan*.756*Math.tanh(edge*.43));
   // damage outside (bypasses shields: attacker null)
-  R.tick = (R.tick || 0) + dt;
+  const unsafe=!G.drop?.phase&&edge<0;
+  if(unsafe!==!!P.outside&&P.alive&&!P.air){
+    G.A?.ringPass(unsafe);R.tick=0;
+  }
+  R.tick=(R.tick||0)+dt;
   const dps = RING_DPS[Math.min(R.index, RING_DPS.length - 1)];
   for (const u of G.units) {
     if (!u.alive || u.down || u.air) continue;
@@ -102,5 +133,5 @@ export function updateRing(dt) {
       if (u.ringAcc >= 1) { const d = Math.floor(u.ringAcc); u.ringAcc -= d; damage(u, d, null); if (u === P && R.tick > 0.9) { G.A?.ringDamageTick(); R.tick = 0; } }
     }
   }
-  P.outside = !G.drop?.phase && dRing > R.r;
+  P.outside=unsafe;
 }

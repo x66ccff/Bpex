@@ -1,9 +1,10 @@
+import {breaches,building} from './breach.js';
 import {panels} from './panels.js';
 import {wrecks} from './wreck.js';
 import * as THREE from 'three';
 import {frames,patch} from './assemblies.js';
 import {fragments} from './fragments.js';
-import {ground} from './collision.js';
+import {ground,falling,trimCover} from './collision.js';
 import {refresh,buildNav} from '../game/navigation.js';
 
 // Integrity for direct hits, fraction of a close blast required, and surface.
@@ -33,14 +34,27 @@ function timber(f,time){
   temp.multiply(tree.base);
   temp.setPosition(tree.point.x+dx*q*.39,tree.point.y+.111*q,tree.point.z+dz*q*.39);
   plant(tree,temp);
+  if(!f.p.free)return;
+  if(time>=1){falling.delete(f.hull);return}
+  const g=tree.trunks.geometry,idx=g.index.array;
+  if(!f.hull){
+    const bb=new THREE.Box3();
+    f.hull={attr:g.attributes.position.clone(),index:idx,motion:true,frame:f.p,
+      kind:'trunk',contact:new THREE.Vector3(),bb,chunks:[{bb,begin:0,end:idx.length}]};
+    falling.add(f.hull);
+  }
+  const a=f.hull.attr;
+  a.array.set(g.attributes.position.array);a.applyMatrix4(temp);
+  f.hull.bb.setFromBufferAttribute(a);
 }
 export function breakables(G){
   const dust=fragments(G),cases=panels(G,dust),debris=wrecks(G),falls=[],touched=new Set(),pos=new THREE.Vector3();
-  const detached=[],scars=[];
+  const detached=[],scars=[],local=breaches(G,dust,dirty);
   let changed=false;
   for(const f of frames){
     const [hp,blast,mat]=resistance[f.kind];
     f.hp=hp;f.blast=blast;f.mat=mat;
+    if(building(f)||['bridge','tower','relay','facility','awning','dock','billboard','tank','column'].includes(f.kind))trimCover(f);
     if(f.kind==='rock'&&f.size){
       const span=f.size.length();
       f.hp=Math.round(Math.min(3320,35+69*span));
@@ -52,11 +66,19 @@ export function breakables(G){
     const {min,max}=p.bounds;
     refresh(min.x,min.z,max.x,max.z);
     changed=true;
+    // A change in ground topology invalidates the crossing segment. It
+    // does not synchronise perception clocks or cancel a distant flank.
     for(const actor of G.units){
-      const ai=actor.ai;
-      if(!ai||Math.hypot(actor.x-p.center.x,actor.z-p.center.z)>44)continue;
-      ai.route=ai.cover=ai.flank=null;
-      ai.brain=Math.min(ai.brain,.09);
+      const a=actor.ai;
+      if(!a)continue;
+      if(a.cover?.source?.broken){
+        a.cover=null;a.coverUntil=0;a.route=null;
+      }
+      const v=a.route?.at(-1)||a.routeGoal;
+      if(!v||!a.route)continue;
+      if(Math.min(actor.x,v.x)>max.x+1.1||Math.max(actor.x,v.x)<min.x-1.1||
+         Math.min(actor.z,v.z)>max.z+1.1||Math.max(actor.z,v.z)<min.z-1.1)continue;
+      a.route=null;
     }
   }
   function release(p){
@@ -78,6 +100,7 @@ export function breakables(G){
   function remove(p){
     release(p);
     if(p.tree)plant(p.tree,temp.makeTranslation(0,-900,0));
+    for(const s of p.ranges)if(s.hull){falling.delete(s.hull);s.hull=null}
     patch(p,'remove');
     p.gone=true;
   }
@@ -103,11 +126,14 @@ export function breakables(G){
         G.FX.dust(p.center,4,[.68,.475,.343],1.34);
     }else if(p.kind!=='wire'){
       dust.spray(p,point,large);
-      if(p.drum||p.cache||p.shell||p.releaseCase)G.A?.plate(p.center,p.kind==='pod'?1.68:(p.drum||p.cache||p.releaseCase)?.63:p.kind==='container'?1.52:1,false);
+      if(p.drum||p.cache||p.shell||p.releaseCase)G.A?.plate(p.center,p.kind==='pod'?1.68:(p.drum||p.cache||p.releaseCase)?.63:p.kind==='container'?1.52:1,false,p.releaseCase&&p.pickup);
       else if(p.wall){if(p.push)G.A?.breach(p.center);else if(p.wall.bay===1)G.A?.collapse(p.center,'cement',false)}
       else G.A?.collapse(p.center,p.mat,large);
     }
-    for(const q of p.rests)fail(q,point);
+    for(const q of p.rests){
+      if(q.releaseCase)q.push=p.push;
+      fail(q,point);
+    }
   }
   function weaken(p,value,pt){
     if(!p||p.broken)return;
@@ -119,34 +145,46 @@ export function breakables(G){
     }
   }
   function strike(b,pt,amount,dir){
+    if(b?.slab)return local.hit(b.slab,amount,dir);
     const p=b?.frame;
     if(!p)return;
     if(p.wall&&!p.broken){
       p.push=dir?.clone();cases.spider(p,pt,amount);
     }
+    if(p.releaseCase&&!p.broken)p.push=dir?.clone();
     if(!p.broken)p.jolt?.(pt,dir);
     if(p.drum&&!p.broken)cases.dentDrum(p,pt,dir);
     if(!p.broken&&(p.shell||p.cache||b.hatch))cases.indent(p,pt,amount,b.hatch);
+    if(!p.broken&&building(p)&&amount<p.hp){
+      if(b.broken)return;
+      local.shot(p,b,pt,amount);
+      amount*=.55;
+    }
     weaken(p,amount,pt);
   }
   function blast(g){
     G.cacheCheck=true;
     const pt=pos.set(g.x,g.y,g.z);
     refresh(g.x-5,g.z-5,g.x+5,g.z+5);changed=true;
-    dust.scatter(pt);cases.invalidate(pt,9);
+    dust.scatter(pt);cases.invalidate(pt,9);local.wake(pt);
     for(let i=frames.length-1;i>=0;i--){
       const p=frames[i];
       if(!p.center||p.broken||Math.abs(p.center.x-pt.x)>7.4+p.size.x*.5||
         Math.abs(p.center.z-pt.z)>7.4+p.size.z*.5||p.bounds.distanceToPoint(pt)>7.4)continue;
       let d=p.boxes.length?Infinity:p.bounds.distanceToPoint(pt);
-      for(const b of p.boxes)d=Math.min(d,b.bb.distanceToPoint(pt));
+      for(const b of p.boxes)if(!b.broken)d=Math.min(d,b.bb.distanceToPoint(pt));
       if(d>=7.4)continue;
-      if(p.wall)p.push=null;
-      weaken(p,p.hp/p.blast*(1-d/7.4)**1.52,pt);
+      if(p.wall||p.releaseCase)p.push=null;
+      let value=p.hp/p.blast*(1-d/7.4)**1.52;
+      if(building(p)){
+        value*=.205;
+        if(p.lost+value<p.hp)local.blast(p,pt);
+      }
+      weaken(p,value,pt);
     }
   }
   function tick(dt){
-    dust.tick(dt);debris.tick(dt,dirty);cases.tick(dt);
+    dust.tick(dt);debris.tick(dt,dirty);cases.tick(dt);local.tick(dt);
     for(let i=falls.length-1;i>=0;i--){
       const a=falls[i],{p,h,floor}=a;
       a.age+=dt;
@@ -180,10 +218,15 @@ export function breakables(G){
       if(t>=1){
         remove(p);falls.splice(i,1);dust.cloud(p,13,.2);continue;
       }
+      if(building(p))local.fall(p,t);
+      // Shots transfer to moving geometry on the first visible frame.
+      // Release floors and pathfinding later, once support actually drops.
       patch(p,r=>fold(r,a,t));
+      p.folding=true;
     }
   }
   function reset(){
+    falling.clear();
     for(const p of touched){
       if(p.broken){
         if(p.tree)plant(p.tree,p.tree.base);
@@ -192,11 +235,11 @@ export function breakables(G){
         for(const obj of p.objects)obj.visible=true;
       }
       if(p.wall){p.wall.lines.length=0;p.wall.resting=null;p.push=null}
-      p.lost=0;p.broken=p.gone=p.free=false;
+      p.lost=0;p.broken=p.gone=p.free=p.folding=false;
     }
     for(const {list,obj,i} of detached.reverse())list.splice(i,0,obj);
     scars.length=detached.length=falls.length=0;
-    dust.reset();cases.reset();debris.reset();
+    dust.reset();cases.reset();debris.reset();local.reset();
     if(changed)buildNav();
     touched.clear();changed=false;
   }
@@ -208,7 +251,9 @@ function fold(r,fall,t){
   const {a,base,from,cuts}=r,{p,floor,spot}=fall;
   if(!r.motion){
     const list=r.motion=[];
-    let start=0;
+    let start=0,i=r.first;
+    const hull=r.index&&(r.hull={attr:a,index:r.index,frame:p,motion:true,chunks:[],
+      kind:p.mat==='stone'?'rock':p.mat==='steel'?'metal':'wall',contact:new THREE.Vector3(),bb:new THREE.Box3()});
     for(const cut of cuts){
       const stop=cut-from;
       let l=1e5,b=1e5,f=1e5,h=-1e5,w=-1e5,d=-1e5;
@@ -228,7 +273,16 @@ function fold(r,fall,t){
       const delay=Math.min(.445,.07*Math.random()+.16*Math.min(dist/12,1)+
         Math.min(.14,(y-floor)*.021)+(roof?.09:0));
       const axis=roof?dir+.353:dir+(Math.random()-.5)*1.46;
-      list.push({start,stop,x,y,z,delay,
+      let bb;
+      if(hull){
+        const begin=i;
+        while(i<r.after&&r.index[i]<cut/3)i+=3;
+        if(i>begin&&mass>.31){
+          bb=new THREE.Box3(new THREE.Vector3(l,b,f),new THREE.Vector3(w,h,d));
+          hull.chunks.push({bb,begin,end:i});
+        }
+      }
+      list.push({start,stop,x,y,z,delay,bb,
         nx:Math.sin(axis),nz:Math.cos(axis),
         a:(roof?.481:(.934+Math.random()*.984))*(Math.random()<.31?1:-1),
         throw:kick*(.54+force*1.13),drop:Math.max(.15,y-floor)+mass*.492+.45});
@@ -243,13 +297,19 @@ function fold(r,fall,t){
     const sn=Math.sin(m.a*v),cs=Math.cos(m.a*v)-1;
     const k=m.throw*u*(1.1-.17*u);
     const fallY=Math.sin(u*3.142)*m.throw*.156-m.drop*v;
+    m.bb?.makeEmpty();
     for(let j=m.start;j<m.stop;j+=3){
       const along=(base[j]-x)*nx+(base[j+2]-z)*nz;
       const dy=base[j+1]-y;
       const shift=along*cs+dy*sn+k;
-      out[from+j]=base[j]+nx*shift;
-      out[from+j+1]=base[j+1]+fallY+dy*cs-along*sn;
-      out[from+j+2]=base[j+2]+nz*shift;
+      const xx=base[j]+nx*shift,yy=base[j+1]+fallY+dy*cs-along*sn,zz=base[j+2]+nz*shift;
+      out[from+j]=xx;out[from+j+1]=yy;out[from+j+2]=zz;
+      if(m.bb)m.bb.expandByPoint(axis.set(xx,yy,zz));
     }
+  }
+  if(r.hull){
+    r.hull.bb.makeEmpty();
+    for(const c of r.hull.chunks)r.hull.bb.union(c.bb);
+    if(r.hull.chunks.length)falling.add(r.hull);
   }
 }

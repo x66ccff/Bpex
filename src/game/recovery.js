@@ -7,7 +7,7 @@ import {assemble} from '../world/assemblies.js';
 import {traceSurface,poseSheet,removeBox} from '../world/collision.js';
 import {TIERS} from './defs.js';
 const AL=0x88939c,enamel=0xd8d6c6,rubber=0x161c22,graphite=0x31404b,slate=0x59676e,brass=0xe8a641;
-const H=Math.PI*.5,coats=[0,0xcdd5d6,0x1974ce,0x8541cd,0xc82923];
+const H=Math.PI*.5,coats=[0x42535d,0xcdd5d6,0x1974ce,0x8541cd,0xc82923];
 const black='gun',poly='gunPaint';
 const tiers=[];
 let shared;
@@ -19,7 +19,7 @@ function plate(tier){
   const word=(msg,x,y,size,col='#eef2ed',font='Arial')=>{
     ink(col);g.font='900 '+size+'px '+font;g.fillText(msg,x,y);
   };
-  const band=TIERS[tier].color;
+  const band=TIERS[tier]?.color||'#889ba4';
   ink('#101a21',[0,0,768,256]);
   ink('#48565c',[6,6,756,244]);ink('#15212a',[10,10,748,236]);
   ink(band,[22,22,206,212]);
@@ -38,6 +38,18 @@ function plate(tier){
   ink('#080e14',[633,27,103,200]);
   word('0'+tier,645,112,69,band,'monospace');
   for(let i=0;i<4;i++)ink(i<tier?band:'#2a3942',[651,194-i*18,68,11]);
+  if(!tier){
+    // The segmented field display remains legible once the lid falls shut.
+    ink('#10181e',[13,13,742,230]);
+    ink('#98a9af',[28,27,201,202]);
+    ink('#202932',[47,49,163,158]);ink('#c9d0cd',[66,110,126,37]);
+    word('EMPTY',251,152,117,'#d9dfdc');
+    for(let x=255;x<651;x+=38){
+      g.save();g.translate(x,178);g.transform(1,0,-.42,1,0,0);
+      ink('#69797f',[0,0,19,30]);g.restore();
+    }
+    for(let j=0;j<4;j++)ink('#53666f',[681,37+j*48,47,28]);
+  }
   // Light chips, baked into the same texture as the printed markings.
   for(let i=0;i<490;i++){
     ink(i%4?'#00000028':'#ffffff53',[(i*263)%768,(i*i*17+13*i)%251,1+(i*49)%6,1.1]);
@@ -49,7 +61,7 @@ function plate(tier){
 function ID(m,w,x,y,z,rx=0,ry=0){
   const o=new THREE.Mesh(new THREE.PlaneGeometry(w,w/3),m);
   o.rotation.set(rx,ry,0,'YXZ');o.position.set(x,y,z);
-  o.receiveShadow=true;
+  o.userData.screen=true;o.receiveShadow=true;
   return o;
 }
 function outline(B,w,h,d,x,y,z,color,mat=black,b=.034){
@@ -71,7 +83,7 @@ function shadow(){
 }
 
 function shell(M){
-  const base=new GeoBuilder(M),T=new GeoBuilder(M),clips=[new GeoBuilder(M),new GeoBuilder(M)],K=new GeoBuilder(M);
+  const base=new GeoBuilder(M),T=new GeoBuilder(M),clips=[new GeoBuilder(M),new GeoBuilder(M)],K=new GeoBuilder(M),med=new GeoBuilder(M);
   const sides=Array.from({length:4},()=>new GeoBuilder(M));
   let B=base;
   // Floating inner tray, ribbed lining and impact-absorbing runners.
@@ -173,11 +185,13 @@ function shell(M){
     K.box(.122,.032,.081,x,.328,0,enamel,poly,{bevel:.01});
     K.box(.105,.009,.029,x,.345,0,0x1c425b,poly);
   }
-  K.box(.439,.139,.314,0,.25,.079,0xc54025,poly,{bevel:.038});
-  for(const a of [-1,1])K.box(.034,.036,.291,.144*a,.311,.079,graphite,poly,{bevel:.012});
-  K.box(.145,.009,.043,0,.32,.079,enamel,poly);K.box(.044,.009,.144,0,.32,.079,enamel,poly);
-  K.cyl(.054,.054,.394,0,.254,-.169,0x67b497,poly,{rz:H});
-  for(const s of [-1,1])K.cyl(.058,.058,.077,.148*s,.254,-.169,enamel,poly,{rz:H});
+  med.box(.439,.139,.314,0,.25,.079,0xc54025,poly,{bevel:.038});
+  for(const a of [-1,1])med.box(.034,.036,.291,.144*a,.311,.079,graphite,poly,{bevel:.012});
+  med.box(.145,.009,.043,0,.32,.079,enamel,poly);med.box(.044,.009,.144,0,.32,.079,enamel,poly);
+  med.cyl(.054,.054,.394,0,.254,-.169,0x67b497,poly,{rz:H});
+  for(const s of [-1,1])med.cyl(.058,.058,.077,.148*s,.254,-.169,enamel,poly,{rz:H});
+  const kit=new THREE.Group();
+  kit.add(med.build(),K.build());
   const tray=base.build(),walls=sides.map(s=>s.build());
   const combined=new GeoBuilder(M);
   for(const group of [tray,...walls])group.traverse(m=>{
@@ -185,9 +199,23 @@ function shell(M){
   });
   const catches=new THREE.Group();
   catches.add(...clips.map(c=>c.build()));
-  const scar=new THREE.Mesh(new THREE.PlaneGeometry(.165,.165),
+  // The collision mesh shares the hinge opening. A shot through the
+  // gap can hit the liner, inside of a rail or open air beyond the case.
+  const liner=new GeoBuilder(M),lid=new GeoBuilder(M);
+  liner.box(1.206,.182,.664,0,.114,0,0,black);
+  lid.box(1.239,.188,.733,0,.075,0,0,black);
+  lid.box(1.06,.037,.533,0,-.027,0,0,black);
+  lid.box(.61,.025,.47,0,.183,0,0,black);
+  lid.box(.548,.021,.218,0,.203,0,0,black);
+  for(const side of [-1,1]){
+    liner.box(1.232,.266,.128,0,.216,side*.329,0,black);
+    liner.box(.109,.266,.592,side*.572,.216,0,0,black);
+    lid.box(.184,.044,.723,side*.408,.175,0,0,black);
+  }
+  const shell=liner.build().children[0].geometry,cap=lid.build().children[0].geometry;
+  const scar=new THREE.Mesh(new THREE.PlaneGeometry(.214,.214),
     new THREE.MeshBasicMaterial({map:chippedPaint(),transparent:true,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1}));
-  return {tray,walls,body:combined.build(),cover:T.build(),catches,kit:K.build(),shadow:shadow(),scar};
+  return {shell,cap,tray,walls,body:combined.build(),cover:T.build(),catches,kit,shadow:shadow(),scar};
 }
 
 function trim(M,t){
@@ -226,8 +254,8 @@ function trim(M,t){
       }
     }
   }
-  lower(F,false);lower(back,false);lower(base,true);
-  for(const top of [F,opened]){
+  if(t){lower(F,false);lower(back,false);lower(base,true)}
+  for(const top of t?[F,opened]:[opened]){
     const y=top===F?.346:0,z=top===F?0:.364;
     top.box(1.215,.139,.71,0,.072+y,z,graphite,'paint',{bevel:.019});
     top.box(1.087,.082,.677,0,.132+y,z,enamel,'paint');
@@ -244,6 +272,8 @@ function trim(M,t){
   }
   opened.box(1.056,.035,.529,0,-.015,.364,graphite,'paint');
   for(let i=-6;i<=6;i++)opened.box(.041,.019,.457,.075*i,-.036,.364,slate,'paint');
+  const paint=T.build(),fold=opened.build(),m=plate(t);
+  if(!t)return {paint,fold,m};
   for(const s of [-1,1]){
     kit.cyl(.084,.084,.442,.38*s,.253,0,0x2876b5,'paint',{rx:H,seg:8});
     for(const z of [-.218,.218])kit.cyl(.089,.089,.023,.38*s,.253,z,AL,'paint',{rx:H,seg:8});
@@ -252,20 +282,20 @@ function trim(M,t){
   kit.box(.439,.141,.313,0,.248,.081,0xc54025,'paint',{bevel:.031});
   kit.box(.138,.011,.041,0,.323,.079,enamel,'paint');
   kit.box(.043,.011,.141,0,.323,.079,enamel,'paint');
-  const paint=T.build(),light=L.build(),m=plate(t);
+  const light=L.build();light.userData.caseLED=true;
   paint.add(ID(m,.516,0,.214,0,-H));
   const labels=new THREE.Group();
   labels.add(ID(m,.506,0,.22,.393),ID(m,.506,0,.22,-.393,0,Math.PI));
   const whole=F.build(),empty=back.build();
   whole.add(labels.clone(),ID(m,.516,0,.56,0,-H));
   empty.add(labels.clone());
-  return {paint,light,labels,far:whole,base:base.build(),back:empty,small:kit.build(),fold:opened.build()};
+  return {paint,light,labels,far:whole,base:base.build(),back:empty,small:kit.build(),fold};
 }
 
 export function prepareCase(M){shared??=shell(M)}
 export function recoveryCase(M,t){
   prepareCase(M);
-  const grade=tiers[t]??=trim(M,t);
+  const grade=tiers[t]??=trim(M,t);shared.off??=trim(M,0);
   const mesh=new THREE.Group(),near=new THREE.Group(),hinge=new THREE.Group(),latch=shared.catches.clone();
   const far=grade.far.clone(),kit=shared.kit.clone(),light=grade.light.clone();
   const cover=shared.cover.clone();cover.add(grade.paint.clone(),light);
@@ -273,16 +303,31 @@ export function recoveryCase(M,t){
   hinge.position.set(0,.346,-.364);
   cover.position.z=.364;hinge.add(cover);
   const body=shared.body.clone(),labels=grade.labels.clone();
-  near.add(body,labels,latch,hinge,kit,shared.shadow.clone());
+  const pad=shared.shadow.clone();near.add(body,labels,latch,hinge,kit,pad);
   const low=new THREE.Group(),back=grade.back.clone(),small=grade.small.clone(),fold=grade.fold.clone();
   const tray=grade.base.clone();
   fold.position.copy(hinge.position);low.add(tray,back,small,fold);
   mesh.add(near,far,low);low.visible=far.visible=false;
   mesh.userData.noMap=true;
-  return {mesh,near,far,low,back,small,fold,tray,body,labels,cover,kit,hinge,latch,light,tier:t};
+  return {mesh,pad,near,far,low,back,small,fold,tray,body,labels,cover,kit,hinge,latch,light,tier:t};
 }
 
 const smooth=(a,b,v)=>{const k=Math.min(1,Math.max(0,(v-a)/(b-a)));return k*k*(3-2*k)};
+// Each piece keeps the same tier geometry until its kit is gone. Switch
+// instances, including any loose panels, without repainting other boxes.
+function powerDown(b){
+  b.cleared=true;
+  const grade=tiers[b.tier],off=shared.off;
+  const unlit=o=>{
+    if(o.userData.screen)o.material=off.m;
+    if(o.userData.caseLED)o.visible=false;
+    if(o.geometry===grade.paint.children[0].geometry)o.geometry=off.paint.children[0].geometry;
+    if(o.geometry===grade.fold.children[0].geometry)o.geometry=off.fold.children[0].geometry;
+  };
+  b.mesh.traverse(unlit);
+  for(const mesh of b.loose||[])mesh.traverse(unlit);
+  b.loose=null;
+}
 export function animateCase(b,dt,P){
   b.age+=dt;
   if(b.age<0)return;
@@ -293,8 +338,10 @@ export function animateCase(b,dt,P){
   b.low.visible=!near&&!b.far.visible;
   b.back.visible=!b.shattered;b.fold.visible=!b.lidOff;b.tray.visible=!!b.shattered;
   b.small.visible=!b.empty;
-  if(b.age<.77||!b.seated){
-    const t=b.age;
+  if(b.flight||b.deck){
+    obj.scale.setScalar(1);
+  }else if(b.age<.77||!b.seated){
+    const t=b.bump!=null?.273+(b.bump+=dt):b.age;
     const lift=.017*(1-smooth(.087,.281,t))+.084*Math.sin(Math.PI*smooth(0,.24,t));
     const unfold=smooth(0,.178,t);
     obj.scale.set(.904+.096*unfold,.782+.218*unfold,.91+.09*unfold);
@@ -315,16 +362,39 @@ export function animateCase(b,dt,P){
     b.latch.rotation.x=-b.sway*1.49;
   }
   if(b.empty){
-    b.openT=Math.min(.87,b.openT+dt);
+    b.openT=Math.min(.99,b.openT+dt);
     const t=b.openT;
+    if(!b.cleared&&t>=.922)powerDown(b);
     b.latch.rotation.x=1.52*smooth(0,.187,t)-.167*smooth(.3,.49,t);
     angle=-1.92*smooth(.098,.543,t)+.163*smooth(.542,.774,t);
     b.light.visible=false;
-    b.kit.visible=t<.68;
-    b.kit.scale.setScalar(1-.964*smooth(.453,.696,t));
-    b.kit.position.y=.251*smooth(.302,.682,t);
+    // Lift over the rim first. The dressing and canisters then travel
+    // separately toward the belt on the side the pickup came from.
+    b.kit.visible=t<.941;
+    if(b.kit.visible&&t>.427){
+      if(!b.draw){
+        const x=P.x-b.x,z=P.z-b.z,c=Math.cos(b.ry),s=Math.sin(b.ry),k=.66/Math.max(.83,Math.hypot(x,z));
+        b.draw=[k*(c*x-s*z),k*(c*z+s*x)];
+      }
+      for(let i=0;i<2;i++){
+        const a=b.kit.children[i],v=(t-.427-i*.163)/.351;
+        if(v<0)continue;
+        a.visible=v<1;
+        const pull=smooth(.25,1,v),size=1-.96*smooth(.454,1,v);
+        a.scale.setScalar(size);
+        a.position.set(b.draw[0]*pull,.336*smooth(0,.736,v)+.235*(1-size)+.108*pull,b.draw[1]*pull);
+        a.rotation.set(-.274*pull,0,(i?-.208:.27)*pull);
+      }
+    }
   }
-  b.hinge.rotation.x=angle+(b.sway||0)-(b.wear||0)*smooth(.05,.6,b.openT);
+  if(b.closeT!==undefined&&!b.lidOff){
+    if(b.closeT<.618){b.closeT+=dt;b.adjust=true}
+    const t=b.closeT,h=smooth(0,.318,t);
+    const bump=Math.max(0,t-.318);
+    angle=angle*(1-h)-.198*h-.109*Math.abs(Math.sin(23*bump))*Math.exp(-10*bump);
+    b.latch.rotation.x*=1-.67*h;
+  }
+  b.hinge.rotation.x=angle+(b.sway||0)-(b.wear||0)*smooth(.05,.6,b.openT)*(1-smooth(0,.3,b.closeT||0));
   b.hinge.rotation.z=(b.twist||0)*smooth(.046,.6,b.openT);
   b.fold.rotation.copy(b.hinge.rotation);
 }
@@ -346,6 +416,7 @@ function shellPiece(b,source,world,j,local,dims){
   mesh.matrixAutoUpdate=false;mesh.matrix.copy(world);mesh.visible=true;
   mesh.updateMatrixWorld(true);
   b.mesh.parent.add(mesh);
+  if(!b.cleared)(b.loose??=[]).push(mesh);
   return {j,mesh,origin,basis,orient,outward,dims,compact:true,pickup:b,neutral};
 }
 function releaseCase(b,lid){
@@ -369,15 +440,15 @@ function releaseCase(b,lid){
     const s=shellPiece(b,shared.walls[j],b.mesh.matrixWorld,j,
       vector(Math.sin(y)*d,.204,Math.cos(y)*d),vector(side?.727:1.238,.306,side?.154:.117));
     if(!side)s.mesh.add(b.labels.children[j/2].clone());
+    for(const hole of b.dents||[])if(hole.userData.face===j)s.mesh.add(hole);
     walls.push(s);
   }
+  b.dents=null;
   return walls;
 }
 function casing(b,top){
   const node=top?b.cover:b.mesh;
-  const h=top?.192:.335;
-  const geo=new THREE.BoxGeometry(top?1.253:1.292,h,top?.747:.803);
-  geo.translate(0,top?.087:.18,0);
+  const geo=(top?shared.cap:shared.shell).clone();
   const start=geo.attributes.position.array.slice();
   const block=assemble('recovery',()=>traceSurface(geo.applyMatrix4(node.matrixWorld),'metal',true));
   const f=block.frame;
@@ -385,21 +456,38 @@ function casing(b,top){
   f.mat='steel';f.hp=top?52:98;f.blast=top?.17:.324;
   f.pickup=b;f.releaseCase=()=>releaseCase(b,top);f.top=top;
   f.jolt=(hit,dir)=>{
-    if(b.lidOff)return;
-    b.rattle=1;
-    b.sway??=0;
-    const facing=dir?dir.x*Math.sin(b.ry)+dir.z*Math.cos(b.ry):-1;
-    const kick=b.empty?(top?5.88:3.899):(top?2.34:1.08);
-    b.swing=(b.swing||0)*.21+(facing>0&&b.empty?1:-1)*kick;
-    b.wear=Math.min(.317,(b.wear||0)+(top?.079:.043));
-    const pt=b.cover.worldToLocal(hit.clone());
-    b.twist=Math.max(-.088,Math.min(.088,(b.twist||0)-pt.x*.137));
-    if(!top)return;
-    const hole=shared.scar.clone(),up=pt.y>=.069;
-    const clamp=(x,k)=>Math.min(k,Math.max(-k,x));
-    hole.rotation.x=up?-H:H;hole.rotateZ(Math.random()*Math.PI*2);
-    hole.position.set(clamp(pt.x,.529),up?.209:-.048,clamp(pt.z,.286));
-    b.cover.add(hole);
+    const inv=node.matrixWorld.clone().invert(),p=hit.clone().applyMatrix4(inv);
+    if(!b.lidOff){
+      b.rattle=1;
+      b.sway??=0;
+      const facing=dir?dir.x*Math.sin(b.ry)+dir.z*Math.cos(b.ry):-1;
+      const kick=b.empty?(top?5.88:3.899):(top?2.34:1.08);
+      b.swing=(b.swing||0)*.21+(facing>0&&b.empty?1:-1)*kick;
+      b.wear=Math.min(.317,(b.wear||0)+(top?.079:.043));
+      b.twist=Math.max(-.088,Math.min(.088,(b.twist||0)-p.x*.137));
+    }
+    const n=block.contact.clone().transformDirection(inv);
+    if(n.lengthSq()<.9)return;
+    const hole=shared.scar.clone();
+    hole.quaternion.setFromUnitVectors(vector(0,0,1),n);
+    hole.rotateZ(Math.random()*6.283);
+    // Bring cut metal just outside the light guides and printed plates.
+    if(top){
+      if(n.y>.9)p.y=Math.abs(p.x)<.269&&Math.abs(p.z)<.11?.215:Math.max(p.y,.177);
+      if(Math.abs(n.z)>.9)p.z=n.z*.374;
+      b.cover.add(hole);
+    }else if(n.y>.9&&p.y<.218){
+      // Leave the hole on the bottom even after all four walls tear free.
+      p.y=.21;hole.scale.setScalar(1.2);b.near.add(hole);
+    }else{
+      const side=Math.abs(p.z)<.264||Math.abs(n.x)>.9;
+      if(n.z*p.z>.299)p.z=n.z*(Math.abs(p.x)<.29?.394:Math.abs(p.x)>.342?.41:.366);
+      if(n.x*p.x>.5)p.x=n.x*.637;
+      if(n.y>.9)hole.scale.setScalar(.652);
+      hole.userData.face=side?(p.x>0?1:3):(p.z>0?0:2);
+      (b.dents??=[]).push(hole);b.body.add(hole);
+    }
+    hole.position.copy(p).addScaledVector(n,.002);
   };
   return {node,block,start,old:node.matrixWorld.clone()};
 }

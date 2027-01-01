@@ -25,16 +25,20 @@ vec3 viewPos(vec2 uv, float z){
   return vec3(ndc.x * uAspect * th * z, ndc.y * th * z, -z);
 }
 void main(){
-  float d0 = texture2D(tDepth, vUv).r;
+  // The half-size AO pass otherwise samples between full-resolution
+  // depth texels. Roundoff can toggle the nearest column across the face
+  // and produce a false slope even on flat geometry.
+  vec2 origin=(floor(vUv/uTexel+.001)+.5)*uTexel;
+  float d0 = texture2D(tDepth, origin).r;
   if (d0 >= .9999) { gl_FragColor = vec4(1., d0, 0., 1.); return; }
-  float z0 = linDepth(vUv);
+  float z0 = linDepth(origin);
   if (z0 > 130.) { gl_FragColor = vec4(1., d0, 0., 1.); return; }
-  vec3 p0 = viewPos(vUv, z0);
+  vec3 p0 = viewPos(origin, z0);
   // reconstruct view-space normal from depth derivatives (minimum-delta finite diff to avoid halo)
-  float zl = linDepth(vUv - vec2(uTexel.x, 0.)), zr = linDepth(vUv + vec2(uTexel.x, 0.));
-  float zd = linDepth(vUv - vec2(0., uTexel.y)), zu = linDepth(vUv + vec2(0., uTexel.y));
-  vec3 px = abs(zr - z0) < abs(z0 - zl) ? viewPos(vUv + vec2(uTexel.x, 0.), zr) - p0 : p0 - viewPos(vUv - vec2(uTexel.x, 0.), zl);
-  vec3 py = abs(zu - z0) < abs(z0 - zd) ? viewPos(vUv + vec2(0., uTexel.y), zu) - p0 : p0 - viewPos(vUv - vec2(0., uTexel.y), zd);
+  float zl = linDepth(origin - vec2(uTexel.x, 0.)), zr = linDepth(origin + vec2(uTexel.x, 0.));
+  float zd = linDepth(origin - vec2(0., uTexel.y)), zu = linDepth(origin + vec2(0., uTexel.y));
+  vec3 px = abs(zr - z0) < abs(z0 - zl) ? viewPos(origin + vec2(uTexel.x, 0.), zr) - p0 : p0 - viewPos(origin - vec2(uTexel.x, 0.), zl);
+  vec3 py = abs(zu - z0) < abs(z0 - zd) ? viewPos(origin + vec2(0., uTexel.y), zu) - p0 : p0 - viewPos(origin - vec2(0., uTexel.y), zd);
   vec3 n0 = normalize(cross(px, py));
   float reach=d0<.6501?.035:uRadius;
   float rad = reach / max(z0 * tan(uFov * .5), .25);
@@ -45,8 +49,9 @@ void main(){
     float fi = float(i);
     float a = rot + fi * 2.39996323;
     float r = sqrt((fi + .5) / 12.) * rad;
-    vec2 suv = vUv + vec2(cos(a) / uAspect, sin(a)) * r;
+    vec2 suv = origin + vec2(cos(a) / uAspect, sin(a)) * r;
     if (suv.x < 0. || suv.x > 1. || suv.y < 0. || suv.y > 1.) continue;
+    suv=(floor(suv/uTexel)+.5)*uTexel;
     float zs = linDepth(suv);
     vec3 diff = viewPos(suv, zs) - p0;
     float dist = length(diff);
@@ -146,7 +151,7 @@ const COMPOSITE = /* glsl */ `${COMMON}
 uniform sampler2D tScene, tBloom, tBlur, tDirt, tAo, tStreak, tDepth;
 uniform vec3 uSunCol, uCamPos, uCamRight, uCamUp, uCamFwd; uniform vec2 uSunUv;
 uniform float uTime, uAspect, uNear, uFar, uFov, uBloom, uDirt, uStreak, uFlare, uCA, uVignette, uExposure, uSunVis, uAoStrength;
-uniform float uShock, uDamage, uLowHealth, uAds, uFlash, uFade, uSat, uOutside, uBoost, uScan, uDown;
+uniform float uShock, uDamage, uGuard, uLowHealth, uAds, uFlash, uFade, uSat, uOutside, uBoost, uScan, uDown;
 ${fields}
 
 float cn2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash12(i), hash12(i + vec2(1,0)), f.x), mix(hash12(i + vec2(0,1)), hash12(i + vec2(1,1)), f.x), f.y); }
@@ -249,7 +254,9 @@ void main(){
   float vr = smoothstep(.15 - uAds * .08, 1.05, r2);
   col *= 1. - vig * vr * vr * (3. - 2. * vr);
   float edge = smoothstep(.2, 1., r2);
-  col = mix(col, vec3(.6, .02, .01) * (.3 + l), clamp(uDamage * edge * .8 + uLowHealth * edge * edge * .25 * (.75 + .25 * sin(uTime * 5.)), 0., 1.));
+  vec3 hurt=vec3(.6,.02,.01)*(.3+l);
+  col=mix(col,hurt,uLowHealth*edge*edge*.25*(.75+.25*sin(uTime*5.)));
+  col=mix(col,mix(hurt,vec3(.044,.353,.638)*(.38+l),uGuard),clamp(uDamage*edge*(.8-.21*uGuard),0.,1.));
   col = mix(col, vec3(.85, .16, .05) * (.35 + l * .8), uOutside * edge * (.45 + .1 * sin(uTime * 4.)));
   col+=slipstream(c,edge);
   if(uTactical.w>0. || uUltimate.w>0.){
@@ -296,7 +303,7 @@ export class Post {
     this.params = {
       bloom: 0.085, bloomMix: 0.66, threshold: 0.0, dirt: 0.14, streak: 0.045, streakThr: 2.0, flare: 0.25, ca: 0.00038, vignette: 0.30,
       exposure: 1.01, sat: 1.17, grain: 0.005, sharpen: 0.32, aoStrength: 0.85, aoRadius: 1.05,
-      shock:0, damage: 0, lowHealth: 0, ads: 0, flash: 0, fade: 0, outside: 0, boost: 0, scan: 0, down: 0,
+      shock:0, damage: 0, guard:0, lowHealth: 0, ads: 0, flash: 0, fade: 0, outside: 0, boost: 0, scan: 0, down: 0,
       sunUv: new THREE.Vector2(), sunVis: 0, sunCol: new THREE.Color(1, 0.82, 0.62),
     };
     const g = new THREE.BufferGeometry();
@@ -317,7 +324,7 @@ export class Post {
       uSunCol: { value: new THREE.Color() }, uCamPos: { value: new THREE.Vector3() }, uCamRight: { value: new THREE.Vector3() }, uCamUp: { value: new THREE.Vector3() }, uCamFwd: { value: new THREE.Vector3() }, uSunUv: { value: new THREE.Vector2() },
       uTime: { value: 0 }, uAspect: { value: 1 }, uNear: { value: 0.05 }, uFar: { value: 1400 }, uFov: { value: 1.3 }, uBloom: { value: 0 }, uDirt: { value: 0 }, uStreak: { value: 0 }, uFlare: { value: 0 }, uCA: { value: 0 }, uVignette: { value: 0 }, uExposure: { value: 1 }, uSunVis: { value: 0 }, uAoStrength: { value: 0.85 },
       uTactical:{value:new THREE.Vector4(0,0,0,-1)},uUltimate:{value:new THREE.Vector4(0,0,0,-1)},uOperator:{value:0},uSurge:{value:0},
-      uShock:{value:0},uDamage: { value: 0 }, uLowHealth: { value: 0 }, uAds: { value: 0 }, uFlash: { value: 0 }, uFade: { value: 0 }, uSat: { value: 1 }, uOutside: { value: 0 }, uBoost: { value: 0 }, uScan: { value: 0 }, uDown: { value: 0 },
+      uShock:{value:0},uGuard:{value:0},uDamage: { value: 0 }, uLowHealth: { value: 0 }, uAds: { value: 0 }, uFlash: { value: 0 }, uFade: { value: 0 }, uSat: { value: 1 }, uOutside: { value: 0 }, uBoost: { value: 0 }, uScan: { value: 0 }, uDown: { value: 0 },
     });
     this.mFinal = mk(FINAL, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uTime: { value: 0 }, uGrain: { value: 0 }, uSharpen: { value: 0 } });
     this.down = []; this.up = [];
@@ -397,7 +404,7 @@ export class Post {
     c.uTime.value = time; c.uAspect.value = this.w / this.h;
     c.uBloom.value = P.bloom; c.uDirt.value = P.dirt; c.uStreak.value = P.streak; c.uFlare.value = P.flare; c.uCA.value = P.ca; c.uVignette.value = P.vignette; c.uExposure.value = P.exposure;
     c.uSunUv.value.copy(P.sunUv); c.uSunVis.value = P.sunVis; c.uSunCol.value.copy(P.sunCol); c.uAoStrength.value = P.aoStrength;
-    c.uShock.value=P.shock;c.uDamage.value = P.damage; c.uLowHealth.value = P.lowHealth; c.uAds.value = P.ads; c.uFlash.value = P.flash; c.uFade.value = P.fade; c.uSat.value = P.sat;
+    c.uShock.value=P.shock;c.uGuard.value=P.guard;c.uDamage.value = P.damage; c.uLowHealth.value = P.lowHealth; c.uAds.value = P.ads; c.uFlash.value = P.flash; c.uFade.value = P.fade; c.uSat.value = P.sat;
     c.uOutside.value = P.outside; c.uBoost.value = P.boost; c.uScan.value = P.scan; c.uDown.value = P.down;
     c.uOperator.value=P.legend||0;
     c.uSurge.value=P.surge||0;

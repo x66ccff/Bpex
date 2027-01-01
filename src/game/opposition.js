@@ -32,7 +32,7 @@ export function updateOpposition(match,dt){
   const p=match.player,a=match.opposition,t=match.t;
   if(!a||!p||p.air||!p.alive||match.mode!=='play'||dt<=0)return;
   if(a.landedAt==null)a.landedAt=t;
-  if(a.multiplier>=CAP||p.down||p.hp<58||p.reviving||p.heal>=0||
+  if(a.multiplier>=CAP||p.down||p.hp<58||p.reviving||
      t<a.safeAfter||t-p.lastShot<1.75||t-(p.revivedAt??-99)<15||
      a.targets.size<2)return;
   // Elapsed time only limits how quickly earned strength can arrive. A team

@@ -173,22 +173,56 @@ function resettle(dt){
     seat(b,Math.max(b.support,b.y-b.dropSpeed*dt));
     refresh(b.block.minX,b.block.minZ,b.block.maxX,b.block.maxZ);
   }
-  if(check)for(const b of G.deathBoxes)if(!b.fall){
-    const target=floorAt(b.x,b.z,b.y,.16);
-    if(Math.abs(b.y-target)>.192)placeCase(b,{x:b.x,z:b.z,y:target});
+  for(const b of G.deathBoxes){
+    if(b.fall)continue;
+    if(b.deck&&!b.deck.broken)continue;
+    const lost=b.deck;b.deck=null;
+    if(check||lost){
+      const at=b.flight?.end||b,y=floorAt(at.x,at.z,at.y,.16);
+      if(Math.abs(at.y-y)>(lost?.018:.175)){
+        const end=caseSite({x:at.x,y,z:at.z},b,b.ry);
+        const v=b.flight?.v||lost?.speed||0;
+        // A second explosion may open the next floor during the fall.
+        // Keep the current speed. The lid, loot and bullet marks stay live.
+        const h=Math.max(.001,b.mesh.position.y-end.y);
+        b.flight={end,v,from:b.mesh.position.clone(),h,t:0,ry:b.ry,rx:b.rx,rz:b.rz,
+          span:(Math.sqrt(v*v+44*h)-v)/22};
+      }
+    }
+    if(b.flight)dropCase(b,dt);
+  }
+}
+function dropCase(b,dt){
+  const f=b.flight,to=f.end;
+  const t=Math.min(f.span-f.t,dt);
+  f.t+=t;
+  f.h-=(f.v+11*t)*t;f.v+=22*t;
+  const k=f.t/f.span,l=k*k*(3-2*k),a=Math.sin(k*Math.PI)*Math.min(.207,f.span*.56);
+  b.x=f.from.x+(to.x-f.from.x)*l;b.z=f.from.z+(to.z-f.from.z)*l;
+  b.y=to.y+Math.max(0,f.h)+a*.46;
+  b.ry=f.ry+(to.ry-f.ry)*l;b.rx=f.rx+(to.rx-f.rx)*l+a;b.rz=f.rz+(to.rz-f.rz)*l-.49*a;
+  b.adjust=true;b.mesh.position.copy(b);
+  b.mesh.rotation.set(b.rx,b.ry,b.rz,'YXZ');
+  b.pad.visible=f.h<.08;
+  if(k<.999999)return;
+  b.flight=null;b.bump=0;b.seated=false;
+  Object.assign(b,to);
+  if(Math.hypot(b.x-G.player.x,b.z-G.player.z)<28){
+    G.A?.caseSound(b,false);
+    G.FX?.dust(_p.set(b.x,b.y+.03,b.z),4,[.581,.498,.381],1.29);
   }
 }
 export function resetLoot() {
   for (const b of G.lootBins) { b.pack?.removeFromParent();b.pack=null;b.destroyed=false;b.rattle=0;b.unmark=null;b.open = false; b.openT = 0; b.dropSpeed=0;b.support=null;seat(b,b.startY); }
-  for (const d of G.deathBoxes){clearCase(d);d.mesh.removeFromParent()}
+  for (const d of G.deathBoxes){d.fall?.restore?.();d.remains?.restore?.();clearCase(d);d.mesh.removeFromParent()}
   G.deathBoxes = [];G.receipt=null;
 }
 
 // Test each corner of the shell before placing it. Turn the handle toward
 // the approach and avoid putting a case through a wall or another case.
-function caseSite(u,owner){
+function caseSite(u,owner,yaw){
   const y0=floorAt(u.x,u.z,u.y,.05);
-  const face=Math.atan2(G.player.x-u.x,G.player.z-u.z);
+  const face=yaw??Math.atan2(G.player.x-u.x,G.player.z-u.z);
   for(let i=0;i<26;i++){
     const a=face+i*2.39996,r=i===0?0:i<9?.58:i<17?1.13:1.6;
     const x=u.x+r*Math.sin(a),z=u.z+r*Math.cos(a);
@@ -228,13 +262,82 @@ export function spawnDeathBox(u){
     // Keep moving a lightweight copy of the body. An early recall can
     // reuse the character without dragging the previous box along with it.
     b.fall={x:u.x,y:u.y,z:u.z,vx:u.vx,vy:u.vy,vz:u.vz,ground:u.ground,
-      height:1.49,unit:u,at:u.deathT,model:u.char,time:0,clock:0,hit:u.flinch||0};
+      height:1.49,shove:u.shove,unit:u,at:u.deathT,model:u.char,time:0,clock:0,hit:u.flinch||0};
     b.mesh.visible=false;
   }else placeCase(b,u);
   G.E.scene.add(b.mesh);
   G.deathBoxes.push(b);
 }
 
+// The suit and weapon retain their shadow and depth ordering until
+// contact. Blend them over the road as the folded case opens up under
+// the pack. Shared materials must be restored before the next rig draws.
+export function transfer(f,root){
+  const saved=[];
+  let src,dst,mode,alpha;
+  const before=(r,s,c,g,m)=>{
+    src=m.blendSrc;dst=m.blendDst;mode=m.blending;alpha=m.blendAlpha;
+    m.blending=THREE.CustomBlending;
+    m.blendSrc=THREE.ConstantAlphaFactor;m.blendDst=THREE.OneMinusConstantAlphaFactor;
+    m.blendAlpha=f.ink;
+  };
+  const after=(r,s,c,g,m)=>{
+    m.blendSrc=src;m.blendDst=dst;m.blending=mode;m.blendAlpha=alpha;
+  };
+  root.traverse(o=>{
+    if(!o.isGroup&&(!o.isMesh||o.material.transparent))return;
+    saved.push([o,o.renderOrder,o.onBeforeRender,o.onAfterRender,o.castShadow]);
+    o.renderOrder=18;
+    if(o.isMesh){o.onBeforeRender=before;o.onAfterRender=after}
+  });
+  f.restore=()=>{
+    for(const [o,order,incoming,out,shadow] of saved){
+      o.renderOrder=order;o.onBeforeRender=incoming;o.onAfterRender=out;o.castShadow=shadow;
+    }
+    f.restore=null;
+  };
+  f.dropShadow=()=>{for(const [o] of saved)o.castShadow=false};
+}
+
+// A folded field kit slides off the free shoulder. In doorways and on
+// narrow ledges the gear must stay at the original pickup point.
+function slideKit(c,f,b){
+  const bone=i=>new THREE.Vector3().setFromMatrixPosition(c.bones[i].matrixWorld);
+  const hip=bone(1),axis=bone(5).sub(hip).setY(0);
+  if(axis.lengthSq()<.066)return;
+  const normal=new THREE.Vector3(axis.z,0,-axis.x).normalize();
+  if(bone(20).sub(hip).dot(normal)>0)normal.negate();
+  if(Math.hypot(b.x-hip.x,b.z-hip.z)>.46||Math.abs(b.y-f.y)>.15)return;
+  // Unfold down from the armour. The lower edge clears the higher of
+  // the two knees, even in the braced landing pose.
+  const x=hip.x+.375*normal.x,z=hip.z+.375*normal.z;
+  if(!freeAt(x,z,.225,f.y))return;
+  const high=Math.max(...[1,3,7,8,9,11,12,13,15,18].map(i=>bone(i).y))-b.y;
+  const h=Math.min(.692,Math.max(.446,high*1.32+.192));
+  f.slide={x,z,h,sign:normal.x*Math.cos(b.ry)-normal.z*Math.sin(b.ry)>0?1:-1};
+}
+function tossKit(f,b,t){
+  const m=b.mesh,a=f.slide,u=THREE.MathUtils.clamp((t-.683)/.321,0,1);
+  const k=THREE.MathUtils.smoothstep(u,0,1),h=1-k;
+  m.visible=u>.022;b.pad.visible=u>.901;
+  const bounce=Math.max(0,t-1.004);
+  m.position.set(b.x+(a.x-b.x)*h,b.y+a.h*(1-u*u)+.044*Math.sin(16*bounce)*Math.exp(-4*bounce),b.z+(a.z-b.z)*h);
+  m.rotation.set(b.rx+.387*h,b.ry-.414*h*a.sign,b.rz+.19*h*a.sign,'YXZ');
+  const size=THREE.MathUtils.smoothstep(u,0,.285);
+  m.scale.set(.477+.182*size+.341*k,.211+.237*size+.552*k,.316+.198*size+.486*k);
+}
+function fadeBody(b){
+  const f=b.remains,c=f.model,u=f.unit;
+  const active=!u.alive&&u.deathT===f.at&&u.char===c;
+  if(!active||b.age>.287||Math.abs(floorAt(f.x,f.z,f.y,.056)-f.y)>.236){
+    f.restore();b.remains=null;
+    if(!b.flight){b.pad.visible=true;b.mesh.position.x=b.x;b.mesh.position.z=b.z;b.mesh.rotation.y=b.ry}
+    if(active)c.setVisible(false);
+    return;
+  }
+  f.ink=0;c.setVisible(false);
+  if(f.ink<.71){f.dropShadow();c.contact.visible=false}
+}
 function settle(b,dt){
   const f=b.fall,u=f.unit,c=f.model;
   const active=!u.alive&&u.deathT===f.at&&u.char===c;
@@ -253,10 +356,26 @@ function settle(b,dt){
   }
   if(active){
     c.root.position.set(f.x,f.y,f.z);
-    c.update(dt,{dead:true,floor:landingFloor,landing:f.ground?f:null,collapse:f.clock,air:!f.ground,vy:f.vy,
+    const a=f.shove;
+    if(a){
+      a.age+=dt;
+      if(f.ground)a.rest+=dt;
+      a.up=THREE.MathUtils.smoothstep(a.rest,.012,.376);
+      a.w=THREE.MathUtils.smoothstep(a.age,0,.146)*(1-a.up);
+      if(a.up===1)f.shove=null;
+    }
+    c.update(dt,{dead:true,shove:a,floor:landingFloor,landing:f.ground?f:null,collapse:f.clock,air:!f.ground,vy:f.vy,
       flinch:Math.max(0,f.hit-4*(f.time-dt)),lod:c.far?1:0});
   }
+  if(f.restore&&(!active||!f.ground)){
+    f.restore();b.mesh.visible=false;b.pad.visible=true;f.slide=null;
+  }
   if(!f.ground)return;
+  if(active&&f.weapon&&!f.clack){
+    f.clack=true;
+    _p.setFromMatrixPosition(c.bones[20].matrixWorld);
+    if(_p.distanceToSquared(G.E.camera.position)<24**2)G.A?.contact(_p,footSurface(_p),'rifle');
+  }
   if(f.clock>.567&&!f.contact){
     f.contact=true;
     if(Math.hypot(f.x-G.player.x,f.z-G.player.z)<23){
@@ -265,16 +384,46 @@ function settle(b,dt){
       if(material==='sand')G.FX?.dust(f,4,[.56,.43,.31],1.22);
     }
   }
-  if(active&&f.clock>.799&&!f.haze){
+  if(active&&f.clock>.637&&f.clock<.906&&c.root.visible&&
+      (f.restore||Math.hypot(f.x-G.E.camera.position.x,f.z-G.E.camera.position.z)<30)){
+    if(!f.restore){
+      _p.setFromMatrixPosition(c.bones[1].matrixWorld);
+      if(Math.abs(floorAt(_p.x,_p.z,f.y,.049)-f.y)>.189)_p.copy(f);
+      placeCase(b,{x:f.x+.86*(_p.x-f.x),y:f.y,z:f.z+.86*(_p.z-f.z)});
+      b.age=-1;
+      slideKit(c,f,b);
+      transfer(f,c.root);
+    }
+    if(f.slide){
+      f.ink=1-THREE.MathUtils.smoothstep(f.clock,.646,.886);
+      if(f.ink<.71){f.dropShadow();c.contact.visible=false}
+      tossKit(f,b,f.clock);
+    }else{
+    f.ink=(1-THREE.MathUtils.smoothstep(f.clock,.707,.867))**1.33;
+    if(f.ink<.742){f.dropShadow();c.contact.visible=false}
+    const k=THREE.MathUtils.smoothstep(f.clock,.75,.896);
+    b.mesh.visible=k>.01;
+    b.mesh.scale.set(.53+.374*k,.047+.735*k,.44+.47*k);
+    b.mesh.position.y=b.y+.018;
+    }
+  }
+  if(active&&f.clock>.76&&!f.haze){
     f.haze=true;
     if(Math.hypot(f.x-G.player.x,f.z-G.player.z)<21){
       _p.setFromMatrixPosition(c.bones[1].matrixWorld);
+      G.A?.contact(_p,footSurface(f),'pack',f.slide?.483:1);
       G.FX?.trail(_p,[.522,.483,.415],.856,.351);
       _p.setFromMatrixPosition(c.bones[3].matrixWorld);
       G.FX?.trail(_p,[.49,.475,.446],.746,.388);
     }
   }
   if(f.clock<.906)return;
+  if(f.slide&&active){
+    b.age=0;
+    b.remains=f;b.fall=null;
+    return;
+  }
+  if(f.restore)f.restore();
   if(active){
     // Transfer the case at the torso, provided it is on the same ledge.
     _p.setFromMatrixPosition(c.bones[1].matrixWorld);
@@ -290,22 +439,21 @@ function settle(b,dt){
 export function openLoot(b,automatic=false) {
   if(b.empty||b.open||b.age<0)return;
   const P = G.player;
+  if (P.frags >= 4) {
+    if (!automatic) toast('破片手雷已满', .94);
+    return;
+  }
+  P.frags++;
   if (b.death) {
     b.empty = true;
-    P.items.cells += 2; P.items.batteries += 2; P.items.syringes += 2; P.items.medkits += 1; P.items.phoenix += 1;
-    const grenade=P.frags<4?1:0,gain=Math.min(P.shieldMax-P.shield,60);
-    P.frags+=grenade;P.shield+=gain;
     const t=G.t;
     let r=G.receipt;
-    if(!r||r.start<t-1.45)r=G.receipt={n:0,grenades:0,shield:0};
-    r.start=t;r.n++;r.grenades+=grenade;r.shield+=gain;
-    r.auto=automatic;r.tier=b.tier;
+    if(!r||r.start<t-1.45)r=G.receipt={n:0};
+    r.start=t;r.n++;r.auto=automatic;r.tier=b.tier;
     G.A?.caseSound(b,true,automatic);return;
   } else {
     b.open = true;b.pack?.removeFromParent();b.pack=null;
-    P.items.cells += 2; P.items.batteries += 1; P.items.syringes += 2; P.items.medkits += 1;
-    P.shield = Math.min(P.shieldMax, P.shield + 25);
-    toast((automatic?'自动拾取':'获得补给')+'　小电+2 · 大电+1 · 小血+2 · 大血+1', 1.8);
+    toast((automatic?'自动拾取':'获得补给')+'　破片手雷 +1', 1.46);
     for (let i = 0; i < 10; i++) G.FX?.glow(_p.set(b.x + (Math.random() - 0.5) * 1.1, b.y + 0.7, b.z + (Math.random() - 0.5) * 0.6), [0.5, 2.6, 4.2], 0.18, 0.7, 1 + Math.random() * 1.5);
   }
   if(!b.destroyed&&!automatic)G.A?.lootOpen(b);
@@ -315,13 +463,34 @@ export function openLoot(b,automatic=false) {
 export function updateLoot(dt) {
   resettle(dt);
   for(const b of G.deathBoxes){
+    if(b.remains)fadeBody(b);
     if(b.fall){
       settle(b,dt);
       if(b.fall)continue;
     }
     const age=b.age;
-    animateCase(b,dt,G.player);seatCase(b);
-    if(age<.274&&b.age>=.274&&b.near.visible&&b.mesh.visible){
+    // A scavenged lid can obstruct a reach or block the view of a
+    // casualty. A passing boot pushes it down against its soft stop.
+    if(b.empty&&b.openT>.936&&!b.lidOff&&b.closeT===undefined&&G.t>(b.checkAt||0)){
+      b.checkAt=G.t+.117;
+      const s=Math.sin(b.ry),c=Math.cos(b.ry);
+      if(G.units.some(u=>{
+        if(!u.alive||u.air||Math.abs(u.y-b.y)>.833)return false;
+        const x=u.x-b.x,z=u.z-b.z;
+        return Math.abs(x*c-z*s)<.955&&Math.abs(x*s+z*c+.483)<(u.down?.781:.497);
+      }))b.closeT=0;
+    }
+    const was=b.closeT;
+    animateCase(b,dt,G.player);
+    if(b.remains&&!b.deck&&!b.flight&&b.age<.263)tossKit(b.remains,b,.906+b.age);
+    else if(b.remains&&!b.flight){b.mesh.position.x=b.x;b.mesh.position.z=b.z;b.mesh.rotation.y=b.ry;b.pad.visible=true}
+    seatCase(b);
+    if(was<.303&&b.closeT>=.303&&G.A?.foleyLoaded){
+      const sp=G.A._spatial({x:b.x,y:b.y+.495,z:b.z,pickup:b},15,3.89);
+      if(sp)G.A._play('plateClack',{bus:'sfx',cat:'case',sp,gain:.349,rate:.824,wet:.116});
+    }
+    const contact=b.remains?.098:.274;
+    if(age<contact&&b.age>=contact&&!b.flight&&!b.deck&&b.bump==null&&b.near.visible&&b.mesh.visible){
       G.A?.caseSound(b,false);
       G.FX?.dust(_p.set(b.x,b.y,b.z),4,[.5,.43,.33],1.18);
     }

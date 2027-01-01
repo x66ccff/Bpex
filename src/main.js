@@ -8,9 +8,11 @@ import { Engine } from './render/engine.js';
 import { SUN_DIR } from './render/config.js';
 import { Audio } from './audio/audio.js';
 import { buildMap } from './world/map.js';
+import {Reel} from './game/reel.js';
+import {beginFall,fallTitle,showReel,reelTitle} from './game/ending.js';
 import {spectate} from './game/watch.js';
 import {updatePairs,clearPairs} from './game/interaction.js';
-import { revive,eliminate,updateRescues } from './game/combat.js';
+import { revive,eliminate,updateRescues,recoverVitals } from './game/combat.js';
 import { resetSupplies,updateSupplies } from './game/supplies.js';
 import { resetComms, updateComms } from './game/comms.js';
 import { newOpposition,updateOpposition } from './game/opposition.js';
@@ -26,7 +28,7 @@ import { makeUnit, squadsLeft, updateGrenades } from './game/combat.js';
 import { initPlayer,placeFlash,updateCamera,updatePlayer,placePing,betweenMags } from './game/player.js';
 import { initDrop, updateDrop } from './game/drop.js';
 import { initRing, updateRing } from './game/ring.js';
-import { buildLoot, resetLoot, openLoot, spawnDeathBox, updateLoot } from './game/loot.js';
+import { buildLoot, resetLoot, openLoot, spawnDeathBox, updateLoot, transfer } from './game/loot.js';
 import { HUD } from './ui/hud.js';
 import { UI } from './ui/menu.js';
 import { settings, saveSettings } from './core/settings.js';
@@ -49,9 +51,17 @@ function makeGrenadeMesh() {
 }
 
 function setMode(m) {
+  if(G.mode==='fall'&&G.fall){G.fall.close();G.fall=null}
+  if(G.mode==='reel'&&G.replay){
+    G.replay.close(m==='end');G.replay=null;
+  }
+  if(m!=='end'&&G.still){G.still.dispose();G.still=null}
+  if(m==='end'&&G.reel){G.reel.close();G.reel=null}
+  if(G.mode==='victory')G.E.post.params.fade=0;
   G.mode = m;
   ui.setMode(m);
   if (m === 'menu') {
+    G.reel?.close();G.reel=null;
     exitLock();
     G.E.drawVM = false;
     G.clinch=null;G.E.camera.zoom=1;G.E.camera.updateProjectionMatrix();
@@ -66,15 +76,52 @@ function setMode(m) {
   } else if (m === 'play') {
     G.E.inLobby = false;
     G.ui.map = G.ui.inv = false;
-    G.ui.wheel = G.ui.healWheel = null;
+    G.ui.wheel = null;
     if (!input.touch) requestLock(viewCanvas);
+  } else if (m==='fall'||m==='reel'){
+    G.E.inLobby=false;G.E.drawVM=false;
+    exitLock();
   } else if (m==='victory'){
     G.E.inLobby=true;G.E.drawVM=false;
     exitLock();
   } else if (m === 'paused' || m === 'end') {
     G.A?.endSpeech();
+    if(m==='end'){
+      if(G.result?.win)G.A?.medal();
+      ui.el('end').animate([{opacity:0},{opacity:1}],{duration:G.result?.win?796:468,easing:'ease-in-out'});
+    }
     exitLock();
   }
+}
+
+// compile() does not issue the shadow pass. Draw the squad with both
+// skeleton LODs into the existing HDR target while the loading card is up.
+function primeSquad(E){
+  const preview=E.camera.clone();
+  E.updateSun();
+  const at=E.sun.target.position;
+  preview.position.copy(at).add(new THREE.Vector3(0,1.144,3.52));
+  preview.rotation.set(0,0,0);
+  const trio=[G.drop.pilot,G.my[1].char,G.my[2].char];
+  const saved=trio.map((c,i)=>{
+    const state=[c.root.position.clone(),c.root.visible,c.low.map(m=>[m.visible,m.castShadow])];
+    c.root.position.copy(at);c.root.position.x+=(i-1)*1.05;
+    c.setVisible(true);
+    for(const m of c.low){m.visible=true;m.castShadow=!m.material.isMeshBasicMaterial}
+    return state;
+  });
+  // Exercise both opaque and blended armor while the loading card
+  // is up. A late program change would stall the first close elimination.
+  const fade={ink:.53};
+  transfer(fade,trio[1].root);
+  E.renderer.clear(true,true,false);
+  E.renderer.render(E.scene,preview);
+  fade.restore();
+  trio.forEach((c,i)=>{
+    const [pos,visible,parts]=saved[i];
+    c.root.position.copy(pos);c.setVisible(visible);
+    c.low.forEach((m,j)=>{[m.visible,m.castShadow]=parts[j]});
+  });
 }
 
 function startMatch() {
@@ -93,6 +140,7 @@ function startMatch() {
     E.renderer.compile(G.drop.pilot.root, E.camera, E.scene);
     if(!E.packed){
       E.renderer.compile(recoveryCase(E.M,1).mesh,E.camera,E.scene);
+      primeSquad(E);
       E.packed=true;
     }
     G.VM.visible=true;
@@ -117,8 +165,9 @@ function setupMatch() {
   G.killfeed = []; G.dmgNums = []; G.dirHits = [];
   G.hit = { t: -9, color: '#fff', kill: false, head: false };
   G.reveal = { scanUntil: -1, ultUntil: -1, scanned: new Set() };
-  G.buffs = { speedUntil: -1, healUntil: -1 };
-  G.ui = { map: false, inv: false, wheel: null, healWheel: null, cursor: { x: 0, y: 0 } };
+  G.buffs = { speedUntil: -1, linkUntil: -1 };
+  G.ui = { map: false, inv: false, wheel: null, cursor: { x: 0, y: 0 } };
+  G.reel?.close();G.reel=new Reel(G);
   G.result = null;
   for (const g of G.grenades) g.mesh?.removeFromParent();
   G.grenades = [];G.nextIncoming=12;
@@ -165,7 +214,8 @@ function setupMatch() {
   }
   G.squads.push(sq0); G.my = sq0;
 
-  // 19 enemy squads
+  // Keep adjacent jumpers from reserving the same landing spot.
+  const reserved=[];
   for (let s = 1; s < 20; s++) {
     let cx, cz;
     if (s <= 12) {
@@ -183,7 +233,8 @@ function setupMatch() {
       const nm = `${ENEMY_NAMES[(s * 3 + m) % ENEMY_NAMES.length]}·${String(s).padStart(2, '0')}`;
       const u = makeUnit({ name: nm, team: s, legend: leg });
       initBot(u);
-      u.goal = freeSpot(cx + (Math.random() - 0.5) * 14, cz + (Math.random() - 0.5) * 14);
+      u.goal = freeSpot(cx + (Math.random() - 0.5) * 14, cz + (Math.random() - 0.5) * 14,reserved);
+      reserved.push(u.goal);
       u.char = takeChar(leg, pal, false);
       G.units.push(u); G.bots.push(u); sq.push(u);
     }
@@ -198,7 +249,7 @@ function setupMatch() {
   saveSettings();
 }
 
-function endMatch(win, killer) {
+function endMatch(win, killer, victim) {
   if(G.mode!=='play'||G.clinch&&!win)return;
   G.E.camera.zoom=1;G.E.camera.updateProjectionMatrix();
   const decided=G.clinch?.at??G.t;
@@ -213,10 +264,21 @@ function endMatch(win, killer) {
   G.A?.reset();G.E.drawVM=false;
   ui.showEnd(G.result);
   if(win){
-    G.celebrate=0;setMode('victory');
-    podium(portrait,G.result,0,.001);
-    G.A?.victory();
-  }else{setMode('end');G.A?.defeat()}
+    if(!G.reel?.finish()){G.reel?.close();G.reel=null}
+    celebrate();
+  }else{
+    G.reel?.close();G.reel=null;
+    G.fall=beginFall(victim);setMode('fall');
+  }
+}
+function highlight(){
+  G.E.post.params.fade=0;
+  if(!G.reel)return setMode('end');
+  G.replay=showReel(G.reel);
+  setMode('reel');
+}
+function celebrate(){
+  G.celebrate=0;setMode('victory');G.A?.victory();
 }
 
 function handleVMEvents(events) {
@@ -243,12 +305,13 @@ function updatePost(dt) {
   const age=G.t-(P.concussionAt??-10);
   pp.shock=age<2.42?(P.concussion||0)*Math.min(1,age*18)*Math.max(0,1-age/2.42)**1.62:0;
   pp.damage = Math.min(1, P.hurt || 0);
+  pp.guard = P.guardHit?1:0;
   pp.lowHealth = P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0;
   pp.ads = P.ads || 0;
   pp.flash = P.fired ? (P.gun?.056:.035) : Math.max(0, pp.flash - dt * 1.16);
   if(G.clinch)pp.flash=Math.max(pp.flash,.173*THREE.MathUtils.smoothstep(G.clinch.age,.895,1));
   pp.outside = P.outside ? 1 : 0;
-  pp.boost = Math.min(1, (P.boost || 0) * 4.5);
+  pp.boost = Math.min(1,(P.boost||0)*4.5+.47*(P.cut?.surge||0));
   pp.scan = G.reveal.scanUntil > G.t || G.reveal.ultUntil > G.t ? 1 : 0;
   pp.down = P.down ? 1 : 0;
   pp.matchTime=G.t;pp.legend=G.legend;
@@ -298,13 +361,13 @@ function updateAudio(dt) {
       A.indoors=ceiling&&walls>=3;
     }
     A.setWind(P.air ? .2 : A.indoors ? .11 : .42);
-    A.setLowHealth(P.alive && !P.down && P.hp < 35 ? (35 - P.hp) / 35 : 0);
-    const inCombat = G.t - (P.lastHit || -9) < 6 || G.t - (P.lastShotT || -9) < 6;
+    A.setLowHealth(!G.watch&&P.alive?P.down?.227+.49*Math.max(1-P.hp*.01,1-(P.downUntil-G.t)/30):Math.max(0,1-P.hp/35):0);
+    const inCombat = P.outside || G.t - (P.lastHit || -9) < 6 || G.t - (P.lastShotT || -9) < 6;
     A.setCombatMusic(P.air ? 0 : inCombat ? 0.7 : 0.15);
   } else {
     A.setWind(G.mode==='menu'?.119:0);
     A.setCombatMusic(0);
-    A.setLowHealth(0);
+    A.setRingBuzz(0);A.setLowHealth(0);
   }
   A.update(dt);
 }
@@ -359,10 +422,10 @@ async function boot() {
   ui.setProgress(0.84, '装配第一人称武器与传奇角色骨骼...');
   await new Promise((r) => setTimeout(r, 16));
   G.VM = new ViewModel(E);
-  G.CF = new CharacterFactory(E,G.VM);
   G.VM.forge();
   G.VM.launcher(G.VM.guns[1]);
   for(const gun of G.VM.guns)G.VM.fitOrdnance(gun);
+  G.CF = new CharacterFactory(E,G.VM);
   // Prime weapon shaders in the same HDR target as the first frame after landing.
   E.renderer.setRenderTarget(E.post.scene);
   G.VM.blade.visible=true;
@@ -376,8 +439,16 @@ async function boot() {
   // Input hooks
   input.onKey = (code, pressed) => {
     if (!pressed) return;
+    if(G.mode==='reel'){
+      if(G.replay.age>.44&&['Enter','Space','Escape'].includes(code))setMode('end');
+      return;
+    }
+    if(G.mode==='fall'){
+      if(G.fall.age>.88&&['Enter','Space','Escape'].includes(code))setMode('end');
+      return;
+    }
     if(G.mode==='victory'){
-      if(G.celebrate>.41&&['Enter','Space','Escape'].includes(code))setMode('end');
+      if(G.celebrate>.41&&['Enter','Space','Escape'].includes(code))code==='Space'?highlight():setMode('end');
       return;
     }
     if (code === 'Escape') {
@@ -443,6 +514,19 @@ async function boot() {
         dt=0;
       }else dt*=.115+.622*THREE.MathUtils.smoothstep(final.age,.085,.916);
     }
+    if(G.mode==='fall'){
+      const f=G.fall;
+      f.age+=elapsed;
+      if(f.age>=4-1e-6)setMode('end');
+      else dt*=.018+.407*(1-THREE.MathUtils.smoothstep(f.age,1,1.556));
+    }
+    if(G.mode==='reel'){
+      const f=G.replay;
+      if(!final)f.age+=elapsed;
+      if(f.age>=f.finish-1e-6){setMode('end');dt=0}
+      else if(f.still)dt=0;
+    }
+    if(G.still)dt=0;
     G.rt += dt; G.dt = dt;
 
     // world ambience animations
@@ -451,15 +535,31 @@ async function boot() {
 
     if (G.mode === 'menu') {
       portrait.update(dt, G.rt);
+    } else if(G.mode==='fall'){
+      G.t+=dt;
+      // The last shot, moving rubble and the fallen squad stay in sync.
+      // No damage, scoring, navigation or respawns after the result.
+      G.fracture.tick(dt);
+      updateLoot(dt);
+      G.FX.update(dt,G.bots,E.camera.position,G.MAP.vents);
     } else if(G.mode==='victory'){
-      G.celebrate+=dt;
+      // Keep the rigs on the same clock as the CSS title and fanfare.
+      const from=G.celebrate;
+      if(!final)G.celebrate+=elapsed;
+      G.A?.ceremony(from,G.celebrate);
       podium(portrait,G.result,G.celebrate,dt);
-      if(G.celebrate>=6.87)setMode('end');
+      E.post.params.fade=THREE.MathUtils.smoothstep(G.celebrate,6.47,6.87);
+      if(G.celebrate>=6.87-1e-6)highlight();
     } else if (G.mode === 'play') {
       G.t += dt;
       const P = G.player;
-      G.A.setListener(P.x, P.y + P.eye, P.z, P.yaw);
+      // During a forced turn the visible ear can face away from input yaw.
+      if(P.action||P.rejoin||G.watch){
+        const ear=E.camera;
+        G.A.setListener(ear.position.x,ear.position.y,ear.position.z,ear.rotation.y);
+      }else G.A.setListener(P.x,P.y+P.eye,P.z,P.yaw);
       P.fired = false;
+      if(!G.clinch)recoverVitals(dt);
       updatePlayer(dt);
       updateDrop(dt);
       E.updateInterior(G.MAP.rooms,dt);
@@ -482,25 +582,35 @@ async function boot() {
       if(!G.clinch)updateComms();
 
       // ViewModel
-      const showVM=G.mode==='play'&&P.alive&&!P.action&&(!P.air||G.drop?.ready)&&!P.down;
-      E.drawVM = showVM;
-      G.VM.visible = showVM;
+      // Bring the actual equipped weapon back as the hand lets go.
+      // A shot on the first free frame already has a seated stock.
+      const ready=P.action&&(!P.action.finish||P.action.a===P)&&P.action.time>P.action.span-.268;
+      const showVM=G.mode==='play'&&P.alive&&(ready||!P.action&&!P.down&&(!P.air||G.drop?.ready));
+      if(ready){
+        if(!P.action.handOff&&!P.holster){
+          G.VM.letGo(G.drop.pilot,E.camera);
+          P.action.handOff=true;
+        }
+        G.drop.pilot.setVisible(false);
+      }
+      const crawling=G.mode==='play'&&P.alive&&P.down&&!P.action&&!P.air;
+      E.drawVM=showVM||crawling;
+      G.VM.visible=showVM;
+      G.VM.crawl(crawling?P:null,dt,G.t);
       if (showVM) {
         const W = equipped(P);
         const crouch = down('ControlLeft') || P.crouchT;
         const sprint = P.slide<=0 && !P.fired && G.rt-P.lastFire>.25 && (down('ShiftLeft') || down('ShiftRight') || input.touch) && P.speed > 7 && !P.adsOn && !crouch;
         const ev = G.VM.update(dt, {
-          gun:P.gun, flare:P.air?THREE.MathUtils.smoothstep(G.drop.alt,0,2.4):0,ordnance:P.ordnance, kit:P.kit,cut:P.cut,cast:P.cast, ads:P.ads, speed: P.speed, vertical:P.vy, sprint, grounded: P.ground, crouch,
+          gun:P.gun, brace:P.air?G.drop.viewAlt:0,flare:P.air?THREE.MathUtils.smoothstep(G.drop.viewAlt,0,3.72):0,ordnance:P.ordnance, kit:P.kit,cut:P.cut,cast:P.cast, ads:P.ads, speed: P.speed, vertical:P.vy, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
-          strafe:P.strafe, nearWall:P.nearWall, cable:P.ride, mantle:P.climb?Math.sin(P.climb.t*Math.PI):0,
+          strafe:P.strafe, nearWall:P.nearWall, cable:P.ride, mantle:P.climb?.w||0,climb:P.climb,shove:P.shove,
           lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick, returnAngle:P.pitchReturn,
           mode: P.semi ? 'semi' : 'auto',
           reload: P.reload >= 0 ? 1 - P.reload / P.reloadTotal : -1,
           swap: P.swap,
-          heal: P.heal >= 0 ? 1 - P.heal / P.healTotal : -1,
-          healType: P.healType ?? 0,
           inspect: P.inspect, punch: P.punch,
-          rescue:P.reviving?P.reviving.recover/3:-1,
+          reseat:ready&&!P.holster?(P.action.span-P.action.time)/.268:null,
           assist:P.interact?.kind==='revive'&&!P.reviving&&P.pitch<-.21&&P.fireT<=0,
           grenade: P.grenade, frags:P.frags, throwT: P.throwT,
           ammo: P.ammo[P.gun], magOut:betweenMags(P), cap: W.cap, land: P.land, holster: P.holster, time: G.t, choke: P.choke || 0,
@@ -537,12 +647,25 @@ async function boot() {
       }
       if(p.flashOrigin)placeFlash(p);
       G.FX.update(dt, G.bots, E.camera.position, G.MAP.vents);
+      if(E.drawVM&&G.VM.visible&&G.VM.blade.visible&&G.VM.rig.visible){
+        const slot=G.FX.lights.find(o=>o.t<=0);
+        if(slot){
+          const l=slot.l;l.color.setHex(0xff0919);l.distance=2.36;
+          l.position.set(0,.486,0).applyMatrix4(G.VM.blade.matrixWorld).applyMatrix4(E.camera.matrixWorld);
+          l.intensity=1.067+.941*(p.cut?.surge||0);
+        }
+      }
     }
-    if(G.mode==='victory'&&G.celebrate===0)podium(portrait,G.result,0,.001);
+
     updatePost(dt);
+    if(G.mode==='fall')G.fall.update();
+    if(G.mode==='reel')G.replay.update(dt);
     updateAudio(dt);
     E.render(dt);
     G.HUD.draw();
+    if(G.mode==='fall')fallTitle();
+    if(G.mode==='reel')reelTitle();
+    if(G.mode==='play'&&!document.hidden)G.reel?.sample(elapsed);
     endFrame();
   }
   requestAnimationFrame(frame);

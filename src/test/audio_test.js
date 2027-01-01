@@ -114,8 +114,7 @@ const groups = {
   'Items / world': [
     ['Grenade throw', () => A.grenadeThrow()], ['Grenade bounce', () => A.grenadeBounce(at(6, 10))],
     ['Explosion 8m', () => A.explosion(at(8, 30))], ['Explosion 80m', () => A.explosion(at(80, -40))], ['Explosion 300m', () => A.explosion(at(300, 0))],
-    ['Heal kit 4s', () => A.healStart(4, 0)], ['Shield cell 3s', () => A.healStart(3, 1)], ['Syringe 2s', () => A.healStart(2, 2)],
-    ['Heal done', () => A.healDone()], ['Heal cancel', () => A.healCancel()], ['Pickup', () => A.pickup()], ['Loot open', () => A.lootOpen(at(3, 0))],
+    ['Pickup', () => A.pickup()], ['Loot open', () => A.lootOpen(at(3, 0))],
   ],
   Abilities: [
     ['Dash-assault', () => A.ability(0, false)], ['Dash ULT', () => A.ability(0, true)], ['Recon sonar', () => A.ability(1, false)],
@@ -201,7 +200,6 @@ const CALLS = [
   ['footstep', 'sand', 1], ['footstep', 'metal', 0.6], ['footstep', 'concrete', 0.3], ['footstep', 'sand', 0.8, { x: 5, y: 0, z: 5 }], ['footstep', 'lava', 0.5, { x: 500, y: 0, z: 5 }],
   ['jump'], ['doubleJump'], ['land', 0.3], ['land', 1], ['slide', true], ['slide', false], ['jumpPad'], ['dash'],
   ['grenadeThrow'], ['grenadeBounce', { x: 3, y: 0, z: 3 }], ['explosion', { x: 10, y: 0, z: 10 }], ['explosion', { x: 200, y: 0, z: 10 }], ['explosion', null],
-  ['healStart', 3, 0], ['healCancel'], ['healStart', 2, 1], ['healDone'], ['healStart', 1, 2], ['healDone'],
   ['pickup'], ['lootOpen', { x: 3, y: 0, z: 0 }], ['lootOpen'],
   ['ability', 0, false], ['ability', 0, true], ['ability', 1, false], ['ability', 1, true], ['ability', 2, false], ['ability', 2, true],
   ['ringClosing'], ['ringDamageTick'], ['ping', 0], ['ping', 1], ['ping', 2], ['ping', 3], ['radio'],

@@ -141,25 +141,50 @@ function scout(k){
 // eyelids occupy a shallow curved surface, avoiding flat image impostors.
 function medic(k){
   const {B,P,A,V,F,G,team,box,oval,disc,panel,light,wrap,hinge,patch,tube}=k;
-  const skin=0xc7835b,hair=0x2d1e20;
-  wrap([[3,42,89,59,.6],[18,56,102,77],[57,76,103,100],[103,88,101,105],[123,90,99,111],[140,90,98,111],[157,91,101,114],[173,89,104,112],[190,84,99,106],[209,66,83,88],[230,37,53,61],[235,2,4,8]],skin,F,40,.85,
+  const skin=0xc6845e,hair=0x281a1c,S=k.m.skin;
+  wrap([[3,42,89,59,.6],[18,56,102,77],[57,76,103,100],[103,88,101,105],[123,90,99,111],[140,90,98,111],[157,91,101,114],[173,89,104,112],[190,84,99,106],[209,66,83,88],[230,37,53,61],[235,2,4,8]],skin,S,56,.85,
     (x,y,z,v,a)=>{
       const d=(Math.abs(x)-36)/23,u=(y-132)/17,eye=Math.exp(-(d*d+u*u)),front=Math.max(0,Math.cos(a));
       const nose=Math.exp(-x*x/166-((y-106)**2)/1360)*18;
-      return [x,y,z+(eye*5-nose)*front,v*(1-.43*eye+.13*front+.07*nose/18),1,.956-.15*eye,.94-.12*eye];
+      const cheek=Math.exp(-((Math.abs(x)-49)**2+(y-106)**2)/426)*front;
+      const shadow=Math.exp(-((y-161)**2)/178)*front;
+      const under=Math.max(0,Math.min(1,(y-126)/46))*Math.max(0,Math.min(1,(.34-Math.cos(a))*2.7));
+      return [x*(1-.105*under),y,z*(1-.128*under)+(eye*5-nose-3.1*cheek)*front,v*(1-.39*eye+.07*front+.09*nose/18-.26*shadow),
+        1+.092*cheek,.975-.128*eye-.128*cheek,.99-.066*eye-.093*cheek];
     });
-  // Head wrap and large tied twist gathered behind the right temple.
-  oval(110,103,113,0,168,37,hair,F,{seg:22});
-  for(const [cx,cy,cz,r] of [[-47,248,61,64],[-52,270,76,48],[-84,235,77,38],[-21,249,96,47],[-60,223,116,50]]) {
-    oval(r,r*.92,r*.94,cx,cy,cz,hair,F,{seg:16});
-    for(let i=-1;i<=1;i++)
-      tube([[cx+r*.69,cy,cz-i*9],[cx+r*.45,cy+r*.67,cz-15-i*7],[cx-r*.17,cy+r*.86,cz-21-i*4],[cx-r*.6,cy+r*.5,cz-10]],5.6,i===1?0x523634:0x3b2626,F,14,6);
+  // Sweep the roots round the crown into a twisted knot. The dark valleys
+  // follow the comb lines rather than using the sleeve's repeating weave.
+  const crown=Array.from({length:15},(_,j)=>{
+    const q=j/14*2.153-.59,z=Math.cos(q);
+    return [170+104*Math.sin(q),95*z,88*z,108*z];
+  });
+  wrap(crown,hair,S,104,1,(x,y,z,v,a,t)=>{
+    const ridge=.5+.5*Math.sin(17*a+2.35*t+.51*Math.sin(4*a+5*t));
+    const full=.986+.041*ridge;
+    return [x*full-34*t**3,y+ridge*1.94,z*full+7+62*t**3,.52+1.05*ridge];
+  });
+  oval(55,45,50,-36,255,83,hair,S,{seg:19});
+  for(let n=0;n<11;n++){
+    const locks=[],twine=[];
+    for(let j=0;j<=11;j++){
+      const t=j/11,h=Math.sin(t*PI),a=n*.5712+1.76*t+.11*Math.sin(7*t+n);
+      const radius=16+38*h+4*Math.sin(5*t+n*3),y=212+89*t+5*Math.sin(n+t*4);
+      const strand=(r,b)=>[-34+Math.sin(b)*r-8*t,y,78+Math.cos(b)*r];
+      locks.push(strand(radius,a));
+      twine.push(strand(radius+13*h,a+.13*Math.sin(13*t)));
+    }
+    tube(locks,16.4,n%2?0x372224:hair,S,14,8);
+    tube(twine,4.25,n%3===1?0x57352c:0x432927,S,14,5);
   }
+  for(let j=0;j<2;j++)tube(Array.from({length:19},(_,i)=>{
+    const a=i*PI/9;
+    return [-35+53*Math.sin(a),219+7*j+7*Math.sin(a),83+54*Math.cos(a)];
+  }),4,j?copper:coal,A,24,6);
   wrap([[134,101,109,125,.47],[151,110,119,136],[164,107,114,129,.68],[174,112,120,129],[188,109,114,130],[199,104,111,130,.7],[205,96,108,125],[211,90,107,131]],ivory,F,32,.82,
     (x,y,z,v,a,t)=>[x,y-23*Math.abs(Math.sin(a))**2+31*Math.cos(a)-9*t+6*Math.sin(2*a),z,v]);
   for(const s of [-1,1]){
     // Eye corners turn around the temples. Low-poly eyelids follow the
-    // iris sphere in depth, with a small glint on each cornea.
+    // eye surface. The fragment shader places the iris behind both lids.
     const eye=(u,t)=>{
       const h=Math.sin(u*PI)**.9,x=18+37*u;
       const y=129.75+3.9*u+h*(-4.9+11.67*t);
@@ -168,23 +193,20 @@ function medic(k){
     const head=B.bone;
     B.bone=25;
     const sclera=surface(18,6,(u,t)=>[...eye(u,t),.47+.38*(1-t)],s<0);
-    B.geo(sclera,0,0,0,0xf4dfd8,A,{keepColor:true});
-    B.bone=26;
-    const x=s*36.6,y=132.46;
-    oval(6.11,5.74,2.8,x,y,-99.31,0x41221c,F);
-    oval(4.94,5.15,2,x,y,-101.04,0x865638,A);
-    oval(3.66,4.03,2,x,y,-102.19,0x170f11,A);
-    light(oval(1.34,1.19,.79,x-1.65,y+2.06,-104.41,ivory,G),1.12);
-    B.bone=25;
+    const eyeMesh=B.geo(sclera,0,0,0,0xead7c9,S,{keepColor:true});
+    // The unused third weight is zero. Tag only the wet part of the eye
+    // so the lid and eye can share one skinned draw.
+    const ids=eyeMesh.attributes.skinIndex;
+    for(let i=0;i<ids.count;i++)ids.setZ(i,26);
     for(const [t,r,c] of [[1,1.45,0x271b20],[0,.72,0x783c31]]){
       const pts=Array.from({length:12},(_,i)=>eye(i/11,t));pts.forEach(p=>p[2]-=.96);
-      tube(pts,r,c,F,14,5);
+      tube(pts,r,c,S,14,5);
       const lid=surface(18,5,(u,v)=>{
         const [x,y,z]=eye(u,t),arc=Math.sin(u*PI);
-        const lift=(t?10:-8.6)*v;
-        return [x+s*4*v*(u-.5),y+lift,z-1.07-1.36*arc*Math.sin(v*PI)+5*v*v,.717+.33*v];
+        const lift=(t?9.7:-7.2)*v*(.33+.67*arc**.63);
+        return [x+s*4*v*(u-.5),y+lift,z-1.07-1.36*arc*Math.sin(v*PI)+(14-4*arc)*v*v,.746+.29*v];
       },(s<0)===(t===1));
-      const skinGeo=B.geo(lid,0,0,0,t?0x9d6146:0xc28160,F,{keepColor:true});
+      const skinGeo=B.geo(lid,0,0,0,t?0x9d6146:0xc28160,S,{keepColor:true});
       const {skinIndex:ids,skinWeight:w}=skinGeo.attributes;
       for(let i=0;i<ids.count;i++){
         const a=Math.floor(i/19)/5;
@@ -192,12 +214,23 @@ function medic(k){
       }
     }
     B.bone=head;
-    tube([[s*22,138,-100],[s*33,142,-101],[s*46,142,-97],[s*53,138,-90]],.91,0x763b30,F,9,5);
-    tube([[s*13,149,-104],[s*23,152,-101],[s*42,159,-94],[s*54,159,-87],[s*66,152,-77]],3.06,hair,F,14,6);
-    tube([[s*18,147,-104],[s*28,151,-100],[s*44,156,-94],[s*54,157,-87]],2.75,hair,F,10,5);
-    tube([[s*53,136,-88],[s*59,138,-84],[s*63,142,-81]],1.1,coal,F,5,4);
+    tube([[s*22,138,-100],[s*33,142,-101],[s*46,142,-97],[s*53,138,-90]],.91,0x763b30,S,9,5);
+    // The brow has a thick inner arch and tapers around the temple.
+    const brow=surface(23,4,(u,v)=>{
+      const a=Math.sin(PI*u),w=(.5-v)*(.64+5.61*(1-u)+3.63*a)*Math.min(.46+11*u,1);
+      const x=13+54*u;
+      return [s*x,148.8+9.53*Math.sin(2.86*u)+w,-105.4+.0065*x*x-1.52*Math.sin(PI*v),.57+.45*a];
+    },s>0);
+    B.geo(brow,0,0,0,hair,S,{keepColor:true});
+    for(let j=0;j<3;j++)tube(Array.from({length:9},(_,i)=>{
+      const u=i/9,x=14+53*u;
+      return [s*x,147+j*1.85+9.72*Math.sin(2.84*u)+u*(1.5-j),-106.7+.0065*x*x];
+    }),.68,j===2?0x4f322a:hair,S,13,4);
+    B.bone=25;
+    tube([[s*52.7,135,-89.6],[s*57.2,136,-86.5],[s*61,139.2,-82.3]],1.1,coal,S,5,4);
+    B.bone=head;
     for(const [yy,xx] of [[120,54],[123,60],[117,61],[116,46],[113,56]]){
-      oval(.86,.85,.95,s*xx,yy,-102+.0058*xx*xx,0x77402d,F,{seg:6});
+      oval(.86,.85,.95,s*xx,yy,-102+.0058*xx*xx,0x77402d,S,{seg:6});
     }
     // Gasket band and audio headset.
     tube([[s*75,92,-52],[s*92,140,-28],[s*92,168,3],[s*73,213,6]],14,P.armor2,F);
@@ -214,9 +247,9 @@ function medic(k){
         const t=j/12;
         const p=[s*(74+n*9+15*t+Math.sin(5*t)*4),195-t*(122+n*28),-69+n*5-Math.sin(t*3+.3)*8];
         pts.push(p);
-        oval(6.2,9.4,6.6,p[0]+1.4*(j%2),p[1],p[2],j%2===0?0x54312b:hair,F,{seg:8,rz:.48*s});
+        oval(6.2,9.4,6.6,p[0]+1.4*(j%2),p[1],p[2],j%2===0?0x54312b:hair,S,{seg:8,rz:.48*s});
       }
-      tube(pts,5.7,hair,F,13);
+      tube(pts,5.7,hair,S,13);
       const p=pts[11];B.cyl(.007,.007,.012,p[0]*.001,p[1]*.001,p[2]*.001,copper,A,{seg:9});
     }
   }
@@ -230,8 +263,8 @@ function medic(k){
   box(18,26,13,0,201,-142,ivory,A,3);
   box(12,14,3,0,203,-149,P.accent,A);
   // The mask edge rises to the nasal bridge, then slopes towards the ears.
-  wrap([[0,40,81,58,.61],[16,66,113,67,.7],[41,81,120,72],[75,87,115,69],[89,89,111,69],[94,89,112,72,.74],[97,89,111,71]],0x234340,F,30,.78,
-    (x,y,z,q,a,t)=>[x,y+24*Math.exp(-x*x/425)*t*t*Math.max(0,Math.cos(a)),z,q]);
+  wrap([[0,40,81,58,.61],[16,66,113,67,.7],[41,81,120,72],[75,87,115,69],[89,89,111,69],[94,89,119,72,.74],[97,89,121,71]],0x234340,F,44,.78,
+    (x,y,z,q,a,t)=>[x,y+24*Math.exp(-x*x/425)*t*t*Math.max(0,Math.cos(a)),z-6*t*t*Math.exp(-x*x/580),q]);
   for(const s of [-1,1]){
     panel(mirrored([[6,31],[60,56],[74,84],[31,89],[3,100]],s),19,0,0,-111,ivory,A,2,{ry:-s*.34});
     box(26,5,4,s*54,73,-106,P.accent,A,1.2,{ry:-s*.38,rz:s*.47});

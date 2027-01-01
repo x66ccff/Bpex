@@ -45,13 +45,13 @@ export function bed(s,ms,stereo=false){
       a+=l*(src[i]-a);b+=l*(a-b);to[i+j]+=b*gain;
     }
   }
-  function finish(drive=1,width=0,cut=34,thump=0){
+  function finish(drive=1,width=0,cut=34,thump=0,diffuse=false){
     if(stereo){
       const other=buffer.getChannelData(1);other.set(d);
-      const src=d.slice(0,start(142));
+      const src=d.slice(0,diffuse?n:start(142));
       for(const dst of [d,other]){
         for(let i=0;i<12;i++)
-          bounce(dst,src,rr(.6,2.5)+i*i*width*.674,rr(.046,.114)*(r()<.5?-1:1),rr(1300,6800)/(1+i*.054));
+          bounce(dst,src,rr(.6,2.5)+i*i*width*.674,(diffuse?rr(.166,.381):rr(.046,.114))*(r()<.5?-1:1),rr(1300,6800)/(1+i*.054));
       }
     }
     for(let ch=0;ch<buffer.numberOfChannels;ch++){
@@ -155,6 +155,29 @@ export function report(s,kind){
     spray(28,.256,3.6,745,6246);
   }
   finish(1.364,large?1.31:.94,large?29:38,large?1.52:1.02);
+}
+
+// Scattered reflection trains. The high end dies first as each path
+// crosses more surfaces or a larger expanse of open air.
+export function returnField(s,inside){
+  const {d,rr,start,spray,modes,bounce,finish}=bed(s,inside?579:882,true);
+  const t=inside?.71:1;
+  spray(0,.65,6,916,inside?7900:4430,1.9);
+  spray(.8,.82,14,247,1550,3);
+  spray(3,.765,24,61,529,4.5);
+  const pulse=d.slice(0,start(76));
+  for(let i=1;i<=34;i++){
+    const u=(3.4*i+.184*i*i)*t*rr(.84,1.18);
+    bounce(d,pulse,u,rr(-1,1)*1.39/(1+u*.011), (inside?7400:4220)/(1+u*.016));
+  }
+  if(inside){
+    modes(9,.515,steel,.584,10.36);
+    modes(26,.374,steel,.414,12.19);
+    spray(4,.51,76,773,4280,14);
+  }
+  spray(4,.941,111*t,220,1210,20);
+  spray(17,.851,166*t,56,352,42);
+  finish(.674,t,inside?74:48,.42,true);
 }
 
 // A clustered first reflection followed by the lower, diffuse return.
@@ -560,4 +583,57 @@ export function sheetSound(s,land){
     spray(7,.28,73,1974,7030,31);
   }
   finish(1.243,0,land?41:64,land?.69:.54);
+}
+
+// The contact patch spreads under a loaded forearm, then pressure trails
+// off as the body catches up. Grit rolls on past the fabric. A steel panel
+// has its own modes, with the resonance persisting between surface ridges.
+export function scuff(s,kind){
+  const {d,spray,modes,rr,finish}=bed(s,568);
+  const sand=kind===0,steel=kind===3,tar=kind===1;
+  const end=rr(343,418),step=steel?8.2:sand?2.53:tar?6.36:4.2;
+  const tone=rr(.878,1.08),press=rr(82,159),span=rr(38,87);
+  for(let t=0;t<end;t+=rr(.48,1.72)*step*(1+t/end)){
+    const x=t/end,v=rr(.29,1.08),speed=1-.38*x;
+    if(sand){
+      spray(t,.121*v,rr(1.2,8),384,rr(770,2710)*speed,1.94);
+      if(rr(0,1)<.139)spray(t+rr(0,71),.22*v,2.2,1800,6451,.62);
+    }else if(steel){
+      spray(t,.131*v,6,570,rr(1687,4182),2.9);
+      if(rr(0,1)<.28)modes(t,v,[[346,.29,11],[764,.19,7],[1362,.122,14],[2315,.063,13]],tone);
+    }else if(tar){
+      spray(t,.293*v,9,108,942*speed,2.68);
+      modes(t,v,[[rr(233,418),.202,12],[561,.102,6]],tone);
+      if(rr(0,1)<.43)spray(t,.177*v,4,216,2188);
+    }else{
+      spray(t,.177*v,6.5,1132*speed,rr(2922,5450)*speed,1.33);
+      modes(t,v,[[rr(784,1141),.14,7],[2318,.094,6]],tone);
+    }
+  }
+  for(let i=0;i<6;i++){
+    const t=i*end/6;
+    spray(t,rr(.12,.364),39,84,578,18);
+    spray(t+26,.081,31,334,tar?803:1722,8);
+  }
+  const k=1000/s.c.sampleRate;
+  for(let i=0;i<d.length;i++){
+    const t=i*k,p=(t-press)/span;
+    d[i]*=Math.min(1,t/53)*(.43+.47*Math.exp(-p*p)+.36*Math.exp(-(((t-.77*end)/65)**2)))*
+      Math.max(0,Math.min(1,(end+63-t)/149));
+  }
+  finish(1.34,0,92,.06);
+}
+
+// A buckle or wrist guard strikes a short span of ribbed deck. Separate
+// the first rim strike from the wider, lower contact with the steel.
+export function bracket(s){
+  const {shock,spray,rr,modes,finish}=bed(s,220);
+  const t=rr(12,24);
+  shock(0,.762,.274);
+  spray(.1,.439,5,1107,6174,.31);
+  modes(0,.86,steel,1.212,1.21);
+  spray(t,.31,9,417,3328,.51);
+  modes(t,1,[[216,.266,19],[473,.337,31],[832,.17,23],[1538,.196,22],[2345,.114,14],[3096,.106,9]],rr(.91,1.12));
+  modes(t+rr(14,39),.62,steel,.722);
+  finish(1.62,0,129);
 }

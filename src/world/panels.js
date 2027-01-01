@@ -61,6 +61,18 @@ function lay(p,at,q){
   world.makeTranslation(-p.origin.x,-p.origin.y,-p.origin.z);
   movePart(p,pose.multiply(world));
   if(p.ink)p.ink(p,at,q);
+  if(p.load&&!p.proxy.broken){
+    // The case and both of its hit surfaces share the falling lid's pose.
+    p.proxy.speed=p.age<p.time?Math.max(0,p.age*20.5-.239):0;
+    for(const {b,offset,rest} of p.load){
+      if(b.deck!==p.proxy)continue;
+      const v=b.mesh.position.copy(offset).applyQuaternion(q).add(at);
+      b.mesh.quaternion.copy(q).multiply(rest);
+      const r=b.mesh.rotation;
+      b.x=v.x;b.y=v.y;b.z=v.z;b.ry=r.y;b.rx=r.x;b.rz=r.z;
+      b.adjust=true;
+    }
+  }
   if(p.proxy&&!p.proxy.broken){
     pose.compose(at,baseQ.copy(q).multiply(p.orient||p.basis),one);
     poseSheet(p.proxy,p.original,pose);
@@ -370,7 +382,13 @@ export function panels(G,debris){
     if(f.wall)weather.split(f);
     const big=f.kind==='container',lite=!!(f.cache||f.releaseCase||f.drum);
     const v=scratch.copy(hit).sub(f.center).setY(0).normalize();
+    // An impact inside a hollow tray can be on the opposite side of
+    // its centre. Carry momentum along the shot instead of back at the eye.
+    if(f.releaseCase&&f.push&&f.push.x**2+f.push.z**2>.04)v.copy(f.push).setY(0).normalize().negate();
     const scale=lite?.63:big?1.65:1;
+    const riders=f.shell&&G.deathBoxes.filter(b=>!b.fall&&!b.flight&&!b.deck&&
+      Math.abs(b.y-f.bounds.max.y)<.139&&b.x>=f.bounds.min.x&&b.x<=f.bounds.max.x&&
+      b.z>=f.bounds.min.z&&b.z<=f.bounds.max.z);
     const original=parts(f,hit);
     if(f.drum)toss(f,original,hit);
     const near=f.center.distanceToSquared(G.E.camera.position)<77**2;
@@ -413,9 +431,16 @@ export function panels(G,debris){
       }
       s.flip=base?0:lid?(lite?(Math.random()<.5?PI:-PI):0):
         (force>.71||Math.random()<.37?-1:1)*PI*.5;
+      if(riders?.length){
+        if(lid){
+          s.dest.lerp(s.origin,.872);s.spin*=.146;
+          s.load=riders.map(b=>({b,rest:b.mesh.quaternion.clone(),
+            offset:V(b.x,b.y,b.z).sub(s.origin)}));
+        }else if(!base)s.flip=PI*.5;
+      }
       s.flat=swing(s,1,0).clone();
       s.end=Q();s.bank=Q();
-      s.lean=base?0:chunk===1?rng(-.264,-.114):lid&&!lite?rng(.102,.237):rng(-.028,.039);
+      s.lean=base||s.load?0:chunk===1?rng(-.264,-.114):lid&&!lite?rng(.102,.237):rng(-.028,.039);
       if(s.neutral){
         s.undo=s.neutral.clone().multiply(s.orient.clone().invert());s.flat.multiply(s.undo);
       }else if(lite&&lid&&f.cache?.beforeHit){
@@ -427,12 +452,20 @@ export function panels(G,debris){
       s.dest.y=settle(s);
       s.weight=big?1.55:lite?.63:1;
       s.color=f.shell?.color||f.drum?.color||0x436078;
-      s.lidRoll=lid&&!lite?(right.dot(v)>0?1:-1)*(big?.483:.694):0;
+      s.lidRoll=s.load?.046:lid&&s.pickup?.death?.26:lid&&!lite?(right.dot(v)>0?1:-1)*(big?.483:.694):0;
       attach(s);
-      const v0=base?0:lid?(mass?.34:lite?rng(2.34,3.27):rng(1.47,2.19)):rng(.12,1.57)+force*.79;
+      if(s.load)for(const {b} of s.load)b.deck=s.proxy;
+      const v0=s.load?.239:base?0:lid?(mass?.34:lite?rng(2.34,3.27):rng(1.47,2.19)):rng(.12,1.57)+force*.79;
       const fall=Math.max(0,s.origin.y-s.dest.y);
       s.time=(v0+Math.sqrt(v0*v0+41*fall))/20.5;
-      s.age=base?0:-((1-force)*rng(.046,.189)+(lid?.037:0));
+      s.age=base||s.load?0:-((1-force)*rng(.046,.189)+(lid?.037:0));
+      // A hit unzips the near seam first. The opposite end stays on its
+      // last fastener until the corner between the plates has buckled.
+      if(big&&s.j<4&&!s.halved){
+        const side=right.dot(v);
+        s.age=-((1-force)*.061+.151*Math.max(0,side));
+        s.lidRoll=.157*side;
+      }
       lay(s,point.copy(s.origin).addScaledVector(n,s.dent||0),rot.setFromAxisAngle(s.right,-(s.tilt||0)));
       if(s.time>.041)moving.push(s);
       else {lay(s,s.dest,s.end);shade.mark(s)}
@@ -522,7 +555,7 @@ export function panels(G,debris){
       const t=clamp(s.age/s.time),after=s.age-s.time;
       const u=1-(1-t)**1.48;
       const bounce=s.j===5?0:clamp(after/.275);
-      const rock=Math.sin(bounce*PI*2)*(1-bounce);
+      const rock=Math.sin(bounce*PI*2)*(1-bounce)*(s.load?.471:1);
       point.lerpVectors(origin,dest,u);
       point.y=origin.y*(1-t)+dest.y*t+10.25*s.time*s.time*t*(1-t)+Math.abs(rock)*.143;
       if(s.dent)point.addScaledVector(s.outward,s.dent*(1-t));
@@ -533,9 +566,10 @@ export function panels(G,debris){
       lay(s,point,q);
       if(after>=0&&!s.hit){
         s.hit=true;
+        if(s.load)for(const {b} of s.load)G.A?.caseSound(b,false);
         if(s.j!==5&&dest.distanceToSquared(G.E.camera.position)<2025){
           G.FX.dust(dest,s.compact?2:5,[.56,.461,.345],1.47);
-          if(s.j===4||s.halved===1||s.j===1&&!s.halved)G.A?.plate(dest,s.weight,true);
+          if(s.j===4||s.halved===1||s.j===1&&!s.halved||s.weight>1.45&&s.j===3&&!s.halved)G.A?.plate(dest,s.weight,true,s.pickup?.death&&s.pickup);
         }
       }
       if(after>=.275){

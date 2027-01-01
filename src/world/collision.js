@@ -79,6 +79,18 @@ export function floorAt(x, z, y, r = 0.38) {
 }
 // Match the sound to the actual supporting collider, including low floors.
 const boot=new THREE.Vector3(),downward=new THREE.Vector3(0,-1,0);
+// World-space palm seat shared by the arm solver and contact foley.
+export function palmSeat(v,p,j,reach=0,impact=0){
+  const c=Math.cos(p.yaw),s=Math.sin(p.yaw),sign=j?-1:1;
+  const side=sign*(.376+.069*reach+.041*(1-p.drag));
+  const front=.684-.113*j*(1-p.drag)+.07*impact-.094*reach;
+  v.set(p.x+side*c-front*s,p.y,p.z-side*s-front*c);
+  if(!freeAt(v.x,v.z,.085,p.y)) {
+    v.x=p.x+(v.x-p.x)*.512;v.z=p.z+(v.z-p.z)*.512;
+  }
+  v.y=floorAt(v.x,v.z,p.y,.065);
+  return v;
+}
 export function footSurface(u,debris=false) {
   query(u.x-.31,u.z-.31,u.x+.31,u.z+.31,_q);
   if(debris)for(const b of _q){
@@ -103,12 +115,13 @@ export function acousticWall(o, p) {
   const d = acousticDir.set(p.x-o.x,(p.y??o.y)-o.y,p.z-o.z);
   const len=d.length();
   if (len<1) return false;
-  d.divideScalar(len);
+  d.divideScalar(len);invertRay(_inv,d);
   query(Math.min(o.x,p.x),Math.min(o.z,p.z),Math.max(o.x,p.x),Math.max(o.z,p.z),_q);
   for (const b of _q) {
-    if ((b.ghost&&!b.shot)||b.noShot||b.y1<Math.min(o.y,p.y)) continue;
+    if (b.broken||(p.pickup&&b.frame?.pickup===p.pickup)||(b.ghost&&!b.shot)||b.noShot||b.y1<Math.min(o.y,p.y)) continue;
     if (rayBox(o,d,b,len-.18)>=0) return true;
   }
+  for(const b of falling)if(traceTriangles(o,d,b,len-.18)>0)return true;
   return false;
 }
 // is a point free of solid boxes (for spawn spots)
@@ -225,6 +238,9 @@ export function moveUnit(u, dt, r = 0.4, boundR = 176) {
 const _inv = new THREE.Vector3();
 const probe=new THREE.Ray(), ta=new THREE.Vector3(),tb=new THREE.Vector3(),tc=new THREE.Vector3(),thit=new THREE.Vector3();
 const crossNormal=new THREE.Vector3();
+// Detached structural panels participate in sight, shots and acoustic
+// occlusion. They have no standing surface or route-blocking footprint.
+export const falling=new Set();
 // Merged scenery retains a small spatial index of only the irregular faces used as cover.
 // Movers keep their simpler stepped supports. Shots and sight lines use the visible silhouette.
 export function traceSurface(geo,kind='rock',rigid=false){
@@ -241,16 +257,108 @@ export function traceSurface(geo,kind='rock',rigid=false){
     ghost:true,shot:true,noAO:true,kind,chunks,attr,index,contact:new THREE.Vector3()
   });
 }
+// Intersect protruding armour, canopy lips and broken wall faces with
+// shots and sight lines. Movement still uses the navigable shell. Each
+// local hierarchy is flat. A miss skips a whole subtree without allocating.
+export function trimCover(frame,patch){
+  const parts=[];
+  function part(attr,index,begin,end){
+    const bb=new THREE.Box3();
+    for(let i=begin;i<end;i++)bb.expandByPoint(ta.fromBufferAttribute(attr,index?index[i]:i));
+    const {x,y,z}=bb.getSize(ta);
+    if(!patch&&Math.max(x*y,x*z,y*z)<.124)return;
+    parts.push({attr,index,begin,end,bb});
+  }
+  if(patch){
+    patch.traverse(o=>{
+      if(!o.geometry||o.material.transparent)return;
+      const a=o.geometry.attributes.position,idx=o.geometry.index?.array,n=idx?idx.length:a.count;
+      for(let i=0;i<n;i+=72)part(a,idx,i,Math.min(i+72,n));
+    });
+  }else for(const r of frame.ranges){
+    if(!r.index)continue;
+    let i=r.first;
+    for(const cut of r.cuts){
+      const start=i;
+      while(i<r.after&&r.index[i]<cut/3)i++;
+      if(i>start)part(r.a,r.index,start,i);
+    }
+  }
+  if(!parts.length)return;
+  const chunks=[];
+  function split(q){
+    if(q.length===1){chunks.push(q[0]);return}
+    const bb=new THREE.Box3(),node={bb};
+    chunks.push(node);
+    for(const t of q)bb.union(t.bb);
+    const {x,y,z}=bb.getSize(ta),k=x>y&&x>z?'x':y>z?'y':'z';
+    q.sort((a,b)=>a.bb.min[k]+a.bb.max[k]-b.bb.min[k]-b.bb.max[k]);
+    split(q.splice(q.length>>1));split(q);node.skip=chunks.length;
+  }
+  split(parts);
+  const bb=chunks[0].bb,{min:l,max:h}=bb;
+  const b={minX:l.x,minZ:l.z,maxX:h.x,maxZ:h.z,y0:l.y,y1:h.y,bb,frame,patch,
+    ghost:true,shot:true,noAO:true,kind:'trim',chunks,contact:new THREE.Vector3()};
+  indexBox(b,true);
+  if(patch)return ()=>indexBox(b,false);
+}
+
+// Cache reciprocals per ray. The hierarchy probes thousands of boxes
+// during a firefight. A parallel ray exactly on the face is still inside.
+function invertRay(v,d){
+  v.x=Math.abs(d.x)<1e-9?0:1/d.x;
+  v.z=Math.abs(d.z)<1e-9?0:1/d.z;
+  v.y=Math.abs(d.y)<1e-9?0:1/d.y;
+  return v;
+}
+function entry(o,v,bb,limit){
+  let t=0;
+  const l=bb.min,h=bb.max;
+  if(v.x){
+    const a=(l.x-o.x)*v.x,b=(h.x-o.x)*v.x;
+    t=Math.max(t,Math.min(a,b));limit=Math.min(limit,Math.max(a,b));
+    if(t>limit)return -1;
+  }else if(o.x<l.x||o.x>h.x)return -1;
+  if(v.z){
+    const a=(l.z-o.z)*v.z,b=(h.z-o.z)*v.z;
+    t=Math.max(t,Math.min(a,b));limit=Math.min(limit,Math.max(a,b));
+    if(t>limit)return -1;
+  }else if(o.z<l.z||o.z>h.z)return -1;
+  if(v.y){
+    const a=(l.y-o.y)*v.y,b=(h.y-o.y)*v.y;
+    t=Math.max(t,Math.min(a,b));limit=Math.min(limit,Math.max(a,b));
+    if(t>limit)return -1;
+  }else if(o.y<l.y||o.y>h.y)return -1;
+  return t;
+}
+
+const localO=new THREE.Vector3(),localD=new THREE.Vector3(),localV=new THREE.Vector3(),orient=new THREE.Quaternion();
 function traceTriangles(o,d,b,limit){
+  let inv=_inv;
+  if(b.slab){
+    const {position,quaternion}=b.slab.obj;
+    localO.subVectors(o,position);
+    const t=Math.min(limit,Math.max(0,-localO.dot(d)));
+    if(localD.copy(localO).addScaledVector(d,t).lengthSq()>b.radius2)return -1;
+    orient.copy(quaternion).invert();
+    o=localO.applyQuaternion(orient);
+    d=localD.copy(d).applyQuaternion(orient);
+    inv=invertRay(localV,d);
+  }else if(b.motion&&entry(o,inv,b.bb,limit)<0)return -1;
   probe.set(o,d);
-  const {attr,index}=b;
   let closest=limit;
-  for(const chunk of b.chunks){
-    if(!probe.intersectsBox(chunk.bb))continue;
+  for(let k=0;k<b.chunks.length;){
+    const chunk=b.chunks[k++];
+    if(entry(o,inv,chunk.bb,closest)<0){
+      if(chunk.skip)k=chunk.skip;
+      continue;
+    }
+    if(chunk.skip)continue;
+    const {attr,index}=chunk.attr?chunk:b;
     for(let i=chunk.begin;i<chunk.end;i+=3){
-      ta.fromBufferAttribute(attr,index[i]);
-      tb.fromBufferAttribute(attr,index[i+1]);
-      tc.fromBufferAttribute(attr,index[i+2]);
+      ta.fromBufferAttribute(attr,index?index[i]:i);
+      tb.fromBufferAttribute(attr,index?index[i+1]:i+1);
+      tc.fromBufferAttribute(attr,index?index[i+2]:i+2);
       if(!probe.intersectTriangle(ta,tb,tc,false,thit))continue;
       const dist=thit.sub(o).dot(d);
       if(dist<0||dist>=closest)continue;
@@ -260,24 +368,24 @@ function traceTriangles(o,d,b,limit){
       b.contact.copy(crossNormal);
     }
   }
+  if(b.slab&&closest<limit)b.contact.applyQuaternion(b.slab.obj.quaternion);
   return closest<limit?closest:-1;
 }
 
 function rayBox(o, d, b, tmax) {
-  let t0 = 0, t1 = tmax;
-  for (const [oa, da, mn, mx] of [[o.x, d.x, b.minX, b.maxX], [o.y, d.y, b.y0, b.y1], [o.z, d.z, b.minZ, b.maxZ]]) {
-    if (Math.abs(da) < 1e-9) { if (oa < mn || oa > mx) return -1; continue; }
-    let ta = (mn - oa) / da, tb = (mx - oa) / da;
-    if (ta > tb) { const t = ta; ta = tb; tb = t; }
-    if (ta > t0) t0 = ta; if (tb < t1) t1 = tb;
-    if (t0 > t1) return -1;
-  }
-  return b.chunks ? traceTriangles(o,d,b,tmax) : t0;
+  // A breached skin is a separate mesh descending along Y. Its XZ cells
+  // stay fixed, so transform the ray once, keeping every triangle in sync.
+  if(b.patch){
+    localO.copy(o);localO.y-=b.patch.position.y;o=localO;
+  }else if(b.frame?.folding)return -1;
+  const t=entry(o,_inv,b.bb,tmax);
+  return t<0||!b.chunks?t:traceTriangles(o,d,b,tmax);
 }
 // returns distance to first hit (boxes + terrain) up to max; sets lastHit info
 export const hitInfo = { box: null, terrain: false, normal: new THREE.Vector3() };
 export function raycast(o, d, max = 300, { terrain = true, skipGhost = true, omit = null } = {}) {
   let best = max; hitInfo.box = null; hitInfo.terrain = false;
+  invertRay(_inv,d);
   // DDA over grid cells
   stamp++;
   let x = o.x, z = o.z;
@@ -297,6 +405,10 @@ export function raycast(o, d, max = 300, { terrain = true, skipGhost = true, omi
       }
     }
     if (tx < tz) { t = tx; tx += dtx; i += sx; } else { t = tz; tz += dtz; j += sz; }
+  }
+  for(const b of falling){
+    const h=traceTriangles(o,d,b,best);
+    if(h>=0&&h<best){best=h;hitInfo.box=b}
   }
   if (terrain) {
     // march terrain

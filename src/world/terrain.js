@@ -1,3 +1,4 @@
+import {edited} from './assemblies.js';
 import {gradeCore} from './grading.js';
 import {paving} from './paving.js';
 // Heightfield terrain: dunes + flattened plateaus + canyon rise, splat-shaded (sand / road / rock).
@@ -426,6 +427,10 @@ function excavate(geo,seg,crop){
       const r=(compact?2.41:3.09)*(.59+.41*power);
       const m=Math.ceil(r*1.41),cx=Math.round(x)+HALF,cz=Math.round(z)+HALF;
       const depth=power*(compact?.574:.961);
+      if(edited)for(let j=cz-m-1;j<=cz+m+1;j++){
+        const start=((j+crop)*row+cx-m-1+crop)*3;
+        for(const a of [pos,nor,burn])edited(a,start,start+(2*m+3)*3);
+      }
       for(let j=cz-m;j<=cz+m;j++){
         for(let i=cx-m;i<=cx+m;i++){
           const k=j*COUNT+i,u=(j+crop)*row+i+crop;

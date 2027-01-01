@@ -102,7 +102,7 @@ export class Decals {
     const mat = new THREE.MeshStandardMaterial({ map: tex, vertexColors: true, roughness: 0.7, metalness: 0.05, transparent: false, alphaTest: 0.4, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     if(this.spans)for(const [part,start] of this.spans){
       range(part,g.attributes.position,start,start+18);
-      if(part.shell){
+      if(part.shell||part.kind==='house'||part.kind==='hangar'){
         const r=part.ranges.at(-1);
         r.geometry=g;r.material=mat;r.normal=g.attributes.normal;
         (r.indices??=[]).push(start/3,start/3+6);

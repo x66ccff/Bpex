@@ -1,7 +1,7 @@
 import {assemble} from '../world/assemblies.js';
 import * as THREE from 'three';
 import {G,toast} from './state.js';
-import {poseSheet,traceSurface,addBoxC,removeBox,freeAt,ground,topAt,query,lineOfSight} from '../world/collision.js';
+import {poseSheet,floorAt,traceSurface,addBoxC,removeBox,freeAt,ground,topAt,query,lineOfSight} from '../world/collision.js';
 import {cargoModel,relayModel,rupture} from './payload.js';
 import {advanceArmor,makeUnit,alive} from './combat.js';
 import {initPlayer} from './player.js';
@@ -16,6 +16,8 @@ const range=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
 const ease=t=>t*t*(3-2*t);
 
 export function resetSupplies(){
+  for(const c of G.salvage||[])c.group.removeFromParent();
+  G.salvage=[];
   for(const pod of G.supplies||[]){
     if(pod.block){if(!pod.block.broken)obstacle(pod.block,-1);removeBox(pod.block)}
     pod.group.removeFromParent();
@@ -196,6 +198,48 @@ function emit(c,dt) {
     }
   }
 }
+// A fallen kit is a transfer of the original two magazines. It never
+// spends a delivery slot or grants another shield or recall charge.
+export function dropArms(u,slot){
+  if(!u.ordnance)return;
+  const kit=u.kit||1,ammo=u.ammo?.slice()||[100,ORDNANCE[kit].cap];
+  if(u.ai)ammo[u.gun||0]=u.ai.mag;
+  u.ordnance=false;
+  const {stock,beam,ring,pack}=cargoModel(G.E.M),group=new THREE.Group();
+  const c={kit,ammo,group,beam,stock,ring,x:u.x,y:u.y,z:u.z,vy:0,landed:true,salvaged:true,start:G.t};
+  if(slot){c.x=slot.x;c.y=slot.y;c.z=slot.z;c.start-=.33}
+  else for(let i=0;i<14;i++){
+    const a=u.yaw+1.57+i*2.4,x=u.x+1.17*Math.sin(a),z=u.z+1.17*Math.cos(a);
+    if(!freeAt(x,z,.451,u.y)||G.salvage.some(b=>Math.hypot(b.x-x,b.z-z)<1.42)||
+       !lineOfSight(u.x,u.y+.73,u.z,x,u.y+.73,z))continue;
+    c.x=x;c.z=z;break;
+  }
+  stock.remove(pack);
+  stock.visible=true;
+  G.CF.armory.rack(stock,kit);
+  stock.rotation.y=slot?.stock.rotation.y??u.yaw;
+  beam.material=scarlet??=new THREE.MeshBasicMaterial({color:new THREE.Color(2.44,.006,.023),transparent:true,opacity:.84,depthWrite:false,fog:false});
+  const glow=beam.clone();
+  glow.material=haze??=new THREE.MeshBasicMaterial({color:0xff0015,transparent:true,opacity:.21,blending:THREE.AdditiveBlending,depthWrite:false,fog:false});
+  glow.scale.set(2.7,1,2.7);glow.position.y=0;beam.add(glow);beam.scale.y=2;
+  ring.scale.setScalar(.357);ring.position.y=.046;
+  group.add(stock,beam,ring);
+  G.salvage.push(c);G.E.scene.add(group);seat(c,0);
+}
+let scarlet,haze;
+function seat(c,dt){
+  const h=floorAt(c.x,c.z,c.y,.09);
+  c.y=Math.max(h,c.y+(c.vy-=23*dt)*dt);
+  if(c.y===h)c.vy=0;
+  const k=Math.min(1,(G.t-c.start)*3.1);
+  const d=range(c,G.watch?.unit||G.player),s=THREE.MathUtils.smoothstep;
+  c.beam.position.y=82.631+1.86*(1-s(d,2.5,6))+.39*(1-k*k);
+  c.beam.scale.x=c.beam.scale.z=.65+.51*s(d,2,12)+1.33*s(d,19,126)+.083*Math.sin(G.t*5);
+  c.ring.rotation.y=G.t*.73;
+  c.stock.position.y=.39*(1-k*k);
+  c.group.position.set(c.x,c.y,c.z);
+}
+const nightmare=()=>(G.opposition?.base??G.difficulty)===3;
 export function updateSupplies(dt) {
   const p=G.player;
   if(G.mode!=='play'||p.air&&!G.drop.reentry)return;
@@ -203,7 +247,10 @@ export function updateSupplies(dt) {
   if(G.t>=G.nextSupply&&G.supplies.length<3&&G.ring.r>28)inbound();
   for(const c of G.supplies){
     emit(c,dt);
-    if((G.opposition?.base??G.difficulty)===3&&!c.open)contest(c,dt);
+    if(nightmare()&&!c.open)contest(c,dt);
+  }
+  for(let i=G.salvage.length-1;i>=0;i--){
+    const c=G.salvage[i];seat(c,dt);contest(c,dt);
   }
   if(G.watch)recoverPlayer(dt);
   if(G.relay&&G.t>G.relay.until){G.relay.mesh.removeFromParent();removeBox(G.relay.block);G.relay=null}
@@ -211,6 +258,8 @@ export function updateSupplies(dt) {
 
 // Doors, reach, visibility and ownership are shared by all three claimants.
 function reachable(p,c){
+  if(c.salvaged)return !c.vy&&range(p,c)<2.58&&Math.abs(p.y-c.y)<1.38&&
+    lineOfSight(p.x,p.y+Math.min(1.4,p.eye||1.4),p.z,c.x,c.y+.64,c.z);
   const x=p.x-c.x,z=p.z-c.z;
   if(Math.hypot(x,z)>3.46||Math.abs(p.y-c.y)>2.63)return false;
   if(p.y>c.y+2.18)return true;
@@ -219,20 +268,31 @@ function reachable(p,c){
 }
 function issue(p,c){
   c.open=true;c.openAt=G.t;c.owner=p.id;
-  advanceArmor(p,0,true);
-  p.ordnance=true;p.kit=c.kit||1;p.beacons=(p.beacons||0)+1;
+  if(p.ordnance)dropArms(p,c.salvaged?c:null);
+  if(c.salvaged){
+    c.group.removeFromParent();G.salvage.splice(G.salvage.indexOf(c),1);
+  }else{
+    advanceArmor(p,0,true);p.beacons=(p.beacons||0)+1;
+  }
+  p.ordnance=true;p.kit=c.kit||1;
+  p.ammo=c.ammo||[ORDNANCE[0].cap,ORDNANCE[p.kit].cap];
   if(p.ai){
     const a=p.ai;
-    a.mag=ORDNANCE[0].cap;a.reload=a.healT=a.brain=0;
+    p.gun=1;
+    a.mag=p.ammo[1];a.reload=a.brain=0;
+    p.fireTimer=Math.max(.391,p.fireTimer);
+    a.drawAt=G.t;a.prevArm=0;
+    a.burst=7;a.blockedTube=a.shift=0;
     a.route=a.dropGoal=a.flank=a.cover=null;
   }
   for(const m of G.bots)if(m.objective===c||m.ai?.dropGoal?.pod===c){
     m.objective=m.ai.dropGoal=m.ai.route=null;m.ai.brain=0;
   }
   c.raider=null;
-  G.A?.openPod(c);
+  if(c.salvaged){if(p===G.player)G.A?.pickup(false)}else G.A?.openPod(c);
 }
 function approach(u,c){
+  if(c.salvaged)return {x:c.x,y:c.y,z:c.z,pod:c,kind:'relay',until:G.t+.85};
   let best=null,min=Infinity;
   for(let i=0;i<12;i++){
     const a=i*Math.PI/6;
@@ -246,28 +306,39 @@ function approach(u,c){
 }
 function contest(c,dt){
   let u=c.raider;
-  const fit=m=>m&&m.team&&alive(m)&&!m.air&&!m.action&&!m.ordnance&&m.ai&&!m.ai.reviving&&!m.ai.guarding;
-  if(!fit(u)||range(u,c)>97||G.t>c.retry||range(c,G.ring)>G.ring.r-3){
+  const fit=m=>m&&(m.team?nightmare():c.salvaged)&&
+    alive(m)&&!m.air&&!m.action&&!m.shove&&!m.ordnance&&m.ai&&!m.ai.reviving&&!m.ai.guarding;
+  // A distant runner cannot reserve a rack against someone already there.
+  if(c.salvaged&&c.raider&&(!fit(u)||!reachable(u,c))&&G.t>=(c.scan||0)){
+    c.scan=G.t+.16;
+    for(const m of G.bots)if(m!==u&&fit(m)&&!m.ai.dropGoal&&reachable(m,c)){
+      if(u.ai.dropGoal?.pod===c)u.ai.dropGoal=u.ai.route=null;
+      u.ai.brain=0;u=c.raider=m;c.take=0;c.retry=G.t+8;break;
+    }
+  }
+  const outside=range(c,G.ring)>G.ring.r-3;
+  if(!fit(u)||range(u,c)>97||G.t>c.retry||outside&&(!c.salvaged||!reachable(u,c))){
     if(u?.ai){u.ai.dropGoal=null;u.ai.brain=0;u.ai.route=null}
     c.raider=null;c.take=0;
     if(G.t<(c.check||0))return;
     c.check=G.t+.44;
-    if(range(c,G.ring)>G.ring.r-3)return;
-    let close=94;
+    if(outside&&!c.salvaged)return;
+    let close=c.salvaged?34:94;
     for(const m of G.bots){
       if(!fit(m)||m.ai.dropGoal)continue;
       const d=range(m,c);
-      if(d<close){close=d;c.raider=m}
+      if(d<close&&(m.team||d<11)&&(!outside&&!m.ai.mission||reachable(m,c))){close=d;c.raider=m}
     }
     u=c.raider;
     if(!u)return;
     c.retry=G.t+24;
   }
   const ai=u.ai;
-  if(!ai.dropGoal||G.t>=ai.dropGoal.until){
+  if(!ai.mission&&(!ai.dropGoal||G.t>=ai.dropGoal.until)){
     ai.dropGoal=approach(u,c);ai.brain=0;
   }
-  if(!c.landed||!u.ground||ai.throwing||ai.slideT>0||u.ride||!reachable(u,c)){
+  if(c.salvaged&&!u.team&&alive(G.player)&&!G.player.ordnance&&range(c,G.player)<4&&G.t-c.start<4||
+    !c.landed||!u.ground||ai.throwing||ai.slideT>0||u.ride||!reachable(u,c)){
     c.take=0;return;
   }
   // Give the player a chance to contest the crate. Exactly one owner
@@ -275,22 +346,35 @@ function contest(c,dt){
   c.take=(c.take||0)+dt;
   if(c.take<.69)return;
   issue(u,c);
-  if(range(c,G.watch?.unit||G.player)<61)toast('敌方夺取空投  ·  '+ORDNANCE[u.kit].name,1.94,'kill');
+  if(range(c,G.watch?.unit||G.player)<61)toast((c.salvaged?(u.team?'敌方':u.name)+'拾取':'敌方夺取空投')+'  ·  '+ORDNANCE[u.kit].name,1.94,'kill');
 }
 
-export function claimPod(p,canAct) {
-  const c=G.supplies.find(c=>c.landed&&!c.open&&reachable(p,c));
+export function claimPod(p,canAct,box) {
+  let c=G.supplies.find(c=>c.landed&&!c.open&&reachable(p,c));
+  if(G.salvage.length){
+    const offset=a=>{
+      const d=range(p,a),f=((p.x-a.x)*Math.sin(p.yaw)+(p.z-a.z)*Math.cos(p.yaw))/Math.max(.01,d);
+      return 8*(1-f)+.36*Math.abs(p.pitch-Math.atan2(a.y+(a.salvaged?.52:a.death?.42:1.19)-p.y-p.eye,d))+.061*d;
+    };
+    let best=c?offset(c):Infinity;
+    if(box&&offset(box)<best){best=offset(box);c=null}
+    for(const a of G.salvage)if(reachable(p,a)){
+      const s=offset(a);
+      if(s<best){best=s;c=a}
+    }
+  }
   if(!c)return false;
   const special=ORDNANCE[c.kit||1];
-  p.interact={kind:'supply',pod:c,text:c.destroyed?'回收空投物资':'接收轨道空投'};
+  p.interact={kind:'supply',pod:c,text:c.salvaged?(p.ordnance?'交换整套 · 放下熔芯和'+ORDNANCE[p.kit].name:'拾取空投武器'):c.destroyed?'回收空投物资':'接收轨道空投'};
   if(!canAct||!hit('KeyE')||p.throwPending)return true;
   issue(p,c);
-  p.ammo=[ORDNANCE[0].cap,special.cap];
   p.adsOn=p.holster=p.grenade=p.semi=false;
   p.cut=null;p.fireBuffer=p.autoReloadAt=0;p.inspect=p.reload=-1;p.recoilIdx=0;
+  if(c.salvaged)p.gun=1;
   p.swap=1;p.raising=true;p.fireT=.28;
+  if(!p.ammo[p.gun])p.autoReloadAt=G.t+.36;
   p.interact=null;
-  toast('熔芯  ·  '+special.name+'  ·  便携式复活器 +1',2.75,'knock');
+  toast('熔芯  ·  '+special.name+(c.salvaged?'':'  ·  便携式复活器 +1'),2.75,'knock');
   return true;
 }
 
@@ -399,7 +483,7 @@ function recoverPlayer(dt) {
         w.status='正在寻找开阔落点';return;
       }
       ai.transmit={start:t,pos,x:runner.x,z:runner.z};
-      ai.slideT=ai.healT=0;
+      ai.slideT=0;
       runner.vx=runner.vz=0;
       G.A?.aidKit();
     }

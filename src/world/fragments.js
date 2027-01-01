@@ -13,6 +13,8 @@ export function fragments(G){
   }
   geo.computeVertexNormals();
   const mesh=new THREE.InstancedMesh(geo,new THREE.MeshStandardMaterial({roughness:.934,metalness:.078}),n);
+  // Fix the instance-color shader layout before the first cover breaks.
+  mesh.setColorAt(0,new THREE.Color());
   mesh.castShadow=mesh.receiveShadow=true;mesh.count=0;mesh.frustumCulled=false;
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   G.E.scene.add(mesh);
@@ -21,8 +23,8 @@ export function fragments(G){
   function spray(part,hit,large){
     const {center:p,size:s,mat}=part;
     const timber=mat==='wood',metal=mat==='steel',stone=mat==='stone';
-    const grit=mat==='cement'&&part.kind==='sheet';
-    const count=grit?9:large?61:timber?17:metal?21:part.wall?21:26;
+    const rubble=part.rubble,grit=mat==='cement'&&part.kind==='sheet';
+    const count=rubble?7:grit?9:large?61:timber?17:metal?21:part.wall?21:26;
     const colors=large&&part.accent?[part.accent,0x76655b,0xc7b59c,0x787671,0x676359]:timber?[0x745035,0xd79a56,0x4d301f]:metal?[0x535965,0x3a4043,0x9e5535,0x929090]:stone?[0x815238,0xb18761,0x635347]:[0x736960,0xa09388,0x504940,0xa47f60];
     const a=Math.min(s.x,21),b=Math.min(s.z,20);
     const h=ground(p.x,p.z);
@@ -31,12 +33,12 @@ export function fragments(G){
     for(let i=0;i<count;i++){
       const j=next++%n;
       const ang=random()*6.28,x=p.x+(random()-.5)*a,z=p.z+(random()-.5)*b;
-      const v=(large?6:3.75)*(.4+random()*.93);
-      const size=(grit?.046:part.wall?.075:large?.264:.088)*(.54+random()**2*1.73);
+      const v=(rubble?1.47:large?6:3.75)*(.4+random()*.93);
+      const size=(rubble?.133:grit?.046:part.wall?.075:large?.264:.088)*(.54+random()**2*1.73);
       const thick=size*(metal?.193:timber?.38:.592);
       const y=(large?h+Math.min(s.y,12)*random()*.71:Math.max(ground(x,z)+.1,p.y+s.y*(random()-.5)));
       const len=timber?2.32:metal?1.611:1.283;
-      const m=pool[j]={j,x,y,z,u:Math.sin(ang)*v,w:Math.cos(ang)*v,vy:(grit?2.5:large?4.5:6.31)*random(),
+      const m=pool[j]={j,x,y,z,u:Math.sin(ang)*v,w:Math.cos(ang)*v,plate:rubble,vy:(rubble?2.013:grit?2.5:large?4.5:6.31)*random(),
         ax:random()*3,az:random()*2,ay:ang,spin:random()*13-6.5,sgn:i%2?-1:1,
         scale:new THREE.Vector3(len*size,thick,size*(timber?.34:.58+random()*.48)),age:0,
         delay:large?random()*.472:0,park:0};
@@ -45,7 +47,7 @@ export function fragments(G){
       t.scale.copy(m.scale);t.rotation.set(m.ax,ang,m.az);t.updateMatrix();mesh.setMatrixAt(j,t.matrix);
     }
     mesh.count=pool.length;mesh.instanceColor.needsUpdate=mesh.instanceMatrix.needsUpdate=true;moving=true;
-    if(proximity<89)cloud(part,grit?2:large?18:5,large?.39:0);
+    if(!rubble&&proximity<89)cloud(part,grit?2:large?18:5,large?.39:0);
   }
   function cloud(p,n,delay){
     const fx=G.FX,d=p.mat==='wood'?[.59,.372,.173]:p.mat==='steel'?[.31,.346,.382]:p.mat==='stone'?[.64,.399,.239]:[.541,.484,.406];
@@ -91,7 +93,7 @@ export function fragments(G){
     G.FX.dust(hit,5,[.394,.354,.31],1.97);
     G.A?.impact(hit,'metal');
   }
-  return {spray,cloud,shred,scatter(pt){
+  return {geo,spray,cloud,shred,scatter(pt){
     for(const a of pool){
       const x=a.x-pt.x,z=a.z-pt.z,d=Math.hypot(x,z,a.y-pt.y);
       if(d>6.45||a.age<a.delay)continue;

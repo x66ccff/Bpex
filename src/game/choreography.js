@@ -29,7 +29,9 @@ function sound(r,key,gain,rate=1,when=0,pan=0){
   if(!a)return;
   const sp=r.local?null:a._spatial(r.a,23,4);
   if(!r.local&&!sp)return;
-  return a._play(key,{bus:'sfx',cat:'pair',cap:16,gain:gain*(r.local?1:.59),rate,when,pan,sp,wet:.094});
+  const v=a._play(key,{bus:'sfx',cat:'pair',cap:16,gain:gain*(r.local?1:.59),rate,when,pan,sp,wet:.094});
+  if(v&&r.local&&r.finish)(r.foley??=[]).push(v);
+  return v;
 }
 export function posePair(r,dt,cue){
   const A=actorModel(r.a),B=actorModel(r.b);
@@ -81,24 +83,29 @@ function cuff(r,A,w){
 function pullUp(r,A,B,dt,cue){
   const {a,b,time:t}=r,s=(x,y)=>smooth(t,x,y);
   const blend=s(.014,.534),dip=s(.035,.712),brace=dip*(1-s(1.335,2.325));
-  const getUp=s(1.217,2.583),knee=s(.848,1.786),feet=s(1.77,2.64);
-  const seated=1-s(.728,1.554),back=s(1.144,2.001)*(1-s(2.165,2.91));
+  const getUp=s(1.192,2.46),knee=s(.848,1.733),feet=s(1.639,2.476);
+  const seated=1-s(.728,1.554),back=s(1.144,1.962)*(1-s(2.268,2.916));
   const load=arc(t,.827,1.784),push=arc(t,1.392,2.55);
-  const release=s(2.341,2.867),idle=Math.sin(t*5.74);
-  const grip=s(.171,.744)*(1-s(2.426,2.855));
+  const release=s(2.256,2.866),idle=Math.sin(t*5.74);
+  // Keep the wrist under tension through the final planted foot. The
+  // supporting hand peels off first and returns to the chest buckle.
+  const grip=s(.171,.744)*(1-s(2.546,2.839)),haul=arc(t,1.734,2.825);
+  const q=r.aside;
+  const step=q?Math.sin(Math.PI*q.first)+Math.sin(Math.PI*q.last):0;
+  const shift=q?q.first-q.last:0;
   const fwd=.282*brace-.039*back;
   body(A,a,dt,{
-    blend,kneel:0,sling:dip,rise:0,
-    height:.909-.293*brace-.037*load+.028*back,
+    blend,kneel:0,sling:s(-.052,.369),rise:0,
+    height:.909-.293*brace-.037*load+.028*back-(q?.u===a?.05*step+.127*shift:0),
     x:-.067*brace+.063*back,z:-.073*brace+.069*back,
-    lean:.092+fwd+.031*load-.047*back,roll:-.135*brace+.051*back,
+    lean:.092+fwd+.031*load-.047*back,roll:-.135*brace+.051*back-(q?.u===a?q.side*(.099*step-.214*shift):0),
     twist:-.151*brace+.227*back,shoulder:-.19*brace+.138*back,
     chest:-.079*brace-.012*load,nod:-.696+.563*getUp,
     look:.066*load,bank:-.074*brace
   });
   body(B,b,dt,{
     blend,kneel:0,sling:1,rise:getUp,
-    height:.161+.251*knee+.502*feet+.017*idle,
+    height:.161+.251*knee+.502*feet+.017*idle-(q?.u===b?.05*step+.127*shift:0),
     x:-.206*seated+.043*push,z:.032+.097*seated-.048*push,
     lean:-.424*seated+.239*push+.096*feet,
     roll:.763*seated+.096*push,twist:.28*seated-.129*push,
@@ -106,32 +113,52 @@ function pullUp(r,A,B,dt,cue){
     nod:.456*seated+.198*push-.135*feet,look:.17*seated,
     bank:.375*seated-.14*push
   });
-  A.boot(true,-.203,.088,-.295+.174*release,blend,.025,-.086);
-  A.boot(false,.234,.093+.088*load,.235-.103*release,blend,-.435*load,.32);
+  const gather=s(1.853,2.414),tip=arc(t,1.848,2.42);
+  A.boot(true,-.203+.051*gather,.088+.069*tip,-.295+.175*gather,blend,.025-.18*tip,-.093);
+  A.boot(false,.234-.082*gather,.093+.088*load,.235-.131*gather,blend,-.435*load,.32-.21*gather);
   B.boot(true,-.282+.128*feet,.094+.037*push,-.424+.37*feet,blend,.29*seated,.18,.77);
   B.boot(false,.21,.12-.032*feet,-.368+.64*knee-.16*feet,blend,.14*seated-.86*push,.115,.57,-.82*push);
+  if(q){
+    // The leading boot clears the ground first. Keep its partner in
+    // place through weight transfer, then bring it under the hip.
+    const o=q.u===a?A:B;
+    for(const side of [-1,1]){
+      const u=q.side*side>0?q.first:q.last,h=Math.sin(Math.PI*u);
+      const k=u-(q.first+q.last)*.5;
+      const fore=side<0?-.12:.104;
+      const rear=q.u===b?1-u:0;
+      o.boot(side<0,side*(.152+(side<0?.002:.058)*rear)+k*q.side,.089+h*.112,
+             fore+q.back*k+rear*(side<0?.066:.008),1,-.324*h,side*.108,.46,0,side*h*.128);
+    }
+    if(cue(2.762))sound(r,'road',.203,.88);
+    if(cue(2.956))sound(r,'webbing',.185,1.145);
+  }
   at(left,A,7);at(right,B,11);
   hand.lerpVectors(left,right,.506-.051*back);
-  hand.y-=.094-.057*load+.118*feet;
+  hand.y-=.094-.057*load+.094*feet-.13*haul;
   hand.addScaledVector(ray.set(Math.cos(a.yaw),0,-Math.sin(a.yaw)),.028-.087*push);
-  A.reach(true,hand,grip,.518-.372*back,t<.615||t>2.518,.166);
+  A.reach(true,hand,grip,.518-.372*back,t<.615||t>2.61,.166);
   at(point,A,9,.025,-.034,-.045);
-  point.lerp(at(v,A,8,0,-.157,0),.549*arc(t,.676,2.697));
-  B.reach(false,point,grip,.465,t<.633||t>2.506,.21);
+  point.lerp(at(v,A,8,0,-.157,0),.549*arc(t,.676,2.789));
+  B.reach(false,point,grip,.465,t<.633||t>2.574,.21);
   // The second hand catches the upper arm; it never mirrors the casualty.
   at(palm,B,12,.008,-.152,-.013);
   palm.lerp(at(v,A,9,.017,-.027,.012),.206);
-  const peel=s(2.163,2.592),out=arc(t,2.156,2.668);
+  const peel=s(2.303,2.685),out=arc(t,2.285,2.752);
   // The supporting palm rolls off to the outside before the first grip opens.
   palm.addScaledVector(ray.set(Math.cos(a.yaw),0,-Math.sin(a.yaw)),.048+.175*out);
   palm.y+=.061-.036*load+.064*out;
-  A.reach(false,palm,s(.485,.989)*(1-peel),.248+.197*load-.28*peel,t<.857||t>2.269,.185);
+  palm.lerp(local(v,A,.317,1.211,-.341),peel);
+  A.reach(false,palm,s(.351,.946),.248+.197*load-.28*peel,t<.857||t>2.393,.185);
   local(point,B,-.462+.181*feet,.069+.893*feet+.216*knee,.148-.484*knee);
   B.reach(true,point,blend*(1-release),-.215+.594*knee,true,.32);
   if(t>2.312){
     for(const o of [A,B])for(const side of [-1,1]){
-      local(point,o,side*.315,1.012,-.246);
-      o.reach(side<0,point,s(2.456,2.851),-.093,true);
+      const pulling=(o===A)===(side<0);
+      if(pulling)local(point,o,side*.282,1.052,-.264);
+      else if(o===A)local(point,o,.193,1.216,-.217);
+      else local(point,o,-.362,.994,-.275);
+      o.reach(side<0,point,pulling?s(2.569,2.892):s(2.419,2.91),pulling?-.079:.243,pulling||t<2.81);
     }
   }
   if(t>2.91)B.s.fall=B.s.stand=B.s.down=A.s.help=0;
@@ -174,7 +201,7 @@ function fight(r,A,B,dt,cue){
   const chamber=wave(.432,.245,.245),vault=arc(t,.497,1.189);
   const step=s(.042,.305),reset=s(5.55,5.924);
   const punch=s(1.52,1.922)*(1-s(4.389,4.715));
-  let l=0,j=0,hook=0,bodyShot=0,reaction=0,shake=0,bias=0;
+  let l=0,j=0,hook=0,bodyShot=0,reaction=0,shake=0,bias=0,fold=0,stagger=0;
   const age=t-4.967,load=wave(4.694,.396,.28),rise=wave(5.18,.405,.52);
   const impact=wave(4.967,.207,.135),hop=arc(t,4.915,5.552);
   const ko=s(4.96,5.094),drop=s(5.366,5.929);
@@ -190,6 +217,14 @@ function fight(r,A,B,dt,cue){
       if(i===4||i===7||i===11)hook=w;
       if(i===3||i===6||i===8)bodyShot=w;
     }
+    // A body shot folds the torso for the following hook. Carry weight
+    // across the combination instead of returning to guard on every beat.
+    if(i>=2&&i<12&&d>=0&&d<.69){
+      const bend=i===3||i===6||i===8;
+      const trail=s(mark,mark+.105)*(1-s(mark+.183,mark+(bend?.679:.507)));
+      if(bend)fold+=trail;
+      else stagger+=trail*side*(i===4||i===7||i===11?1.22:.71);
+    }
     if(d>=0&&d<.43){
       const strength=i===12?2.4:i<2?1.58:i===11?1.37:1;
       const rec=s(mark-.01,mark+.077)*(1-s(mark+.077,mark+(i<2?.357:.22)));
@@ -200,6 +235,8 @@ function fight(r,A,B,dt,cue){
       r.hits=i+1;r.impact=t;r.sign=side;
     }
   }
+  bias+=.463*stagger;
+  const wear=s(1.99,4.375)*(1-s(4.61,4.966));
   const cross=j-l,snap=Math.max(j,l),breath=.015*Math.sin(t*8.21);
   r.shake=shake;
   r.swing=.282*arc(t,.218,.711)-.156*arc(t,.692,1.206)+.151*k2-.072*cross+.102*load-.091*rise;
@@ -220,14 +257,14 @@ function fight(r,A,B,dt,cue){
   },spin);
   body(B,b,dt,{
     blend:s(.016,.465),kneel:0,sling:1,rise:tall*(1-drop),
-    height:.384+.067*s(.483,.874)+.236*tall+.041*reaction+.026*breath+launch-.503*drop+.045*bounce,
+    height:.384+.067*s(.483,.874)+.236*tall+.041*reaction+.026*breath-.079*wear-.061*fold+launch-.503*drop+.045*bounce,
     x:.092*bias+.042*Math.sin(7*t)*guard-.269*drop,
-    z:.058-.014*tall+.054*reaction-.026*load+Math.min(.405,r.back)*s(4.974,5.714),
-    lean:.22-.101*tall-.033*bodyShot-.169*reaction+.066*load-.834*fall-1.25*drop,
+    z:.058-.014*tall+.054*reaction-.026*load+.068*wear+Math.min(.405,r.back)*s(4.974,5.714),
+    lean:.22-.101*tall+.206*fold+.087*wear-.183*reaction+.066*load-.834*fall-1.25*drop,
     roll:.082+.174*bias-.127*load+.354*fall+.681*drop,
-    twist:-.11+.136*bias-.22*drop,
-    shoulder:.32*bias-.19*load+.182*fall,
-    chest:-.012-.041*load+.108*reaction+.127*fall,nod:.276-.158*tall+.339*reaction-.265*load+.867*fall+1.185*drop,
+    twist:-.11+.136*bias+.106*stagger-.22*drop,
+    shoulder:.32*bias+.134*stagger-.19*load+.182*fall,
+    chest:-.012-.041*load-.122*fold+.108*reaction+.127*fall,nod:.276-.158*tall+.339*reaction+.132*fold-.265*load+.867*fall+1.185*drop,
     look:.332*bias-.17*drop,bank:.197*bias+.54*fall+.73*drop
   });
   // Fold the support leg under the jumper. Aim the boot, not the toe,
@@ -267,7 +304,7 @@ function fight(r,A,B,dt,cue){
     A.reach(L,hand,closeHands,.752-.356*w+.752*sw,false,.199+.388*hook*w);
     // Deflect one glove while the other stays high. Thrown arms go slack.
     local(point,B,sign*(.213+.091*reaction+.297*fall)-.164*drop+.075*bias,
-      .84+.32*tall+.065*sign+.104*reaction+launch*.694-.97*drop+.075*Math.sin(10*t+sign)*guard,
+      .84+.32*tall+.065*sign+.104*reaction-.171*fold-(L?.284:.145)*wear+launch*.694-.97*drop+.075*Math.sin(10*t+sign)*guard,
       -.312+.129*reaction+.454*fall+.63*drop+.056*Math.sin(t*7+sign));
     B.reach(L,point,s(.143,.66),.663-.465*fall,true,.16+.35*reaction);
   }
@@ -288,13 +325,20 @@ function combatFX(r,A,B,cue,kick,load,rise){
   if(cue(1.165))sound(r,'road',.32,.883);
   if(cue(1.694))sound(r,'armorThud',.27,.736);
   if(cue(4.377)){
-    r.charge=sound(r,'flywheel',.338,1.235);
+    sound(r,'flywheel',.338,1.235);
     sound(r,'webbing',.539,.689,.108);
   }
   if(cue(4.811))sound(r,'jetPiston',.523,1.61);
   if(cue(5.872)){
     sound(r,'slab',.423,.676);sound(r,'armorThud',.452,.664,.043);
-    fx.dust(point.set(r.b.x,r.b.y,r.b.z),8);
+    fx.dust(point.set(r.b.x,r.b.y,r.b.z),7,undefined,2.21,.663);
+  }
+  // The helmet breaks on contact. Reserve the short body impact
+  // and the shield refill for a completed takedown.
+  if(t>=r.span&&r.prev<r.span){
+    at(point,B,3,0,.054,-.061);fx.shieldHit(point,color,false);
+    sound(r,'armorThud',.336,.76);
+    if(r.local&&G.A?._ok())G.A._busyUntil=G.A._now()+.831;
   }
   // Short streaks follow the leading boot or knuckles, not a screen overlay.
   const striking=kick>.1||rise>.091||load>.164;
@@ -317,22 +361,26 @@ function combatFX(r,A,B,cue,kick,load,rise){
     const pan=(r.b===G.player?-1:1)*side*.189;
     const stress=i===4||i===8||i===11,heavy=last||i<2||stress;
     const bodyHit=i===3||i===6||i===8;
-    sound(r,'strike',strength*(heavy?.912:bodyHit?.61:.79),rate*(heavy?.84:1.048),0,pan);
-    if(bodyHit)sound(r,'bodyStrike',strength*.684,rate*.92,.009,pan);
+    sound(r,'strike',strength*(heavy?.912:bodyHit?.279:.697),rate*(heavy?.84:bodyHit?.749:1.168),0,pan);
+    if(bodyHit)sound(r,'bodyStrike',strength*1.14,rate*.851,.004,pan);
     if(heavy)sound(r,'armorThud',strength*.55,rate*.838,.021,pan);
     if(i<2||last)sound(r,'punch',strength*.81,rate,0,pan);
     if(i<2)sound(r,'strike',.678,.603,.021,pan);
     if(bodyHit)sound(r,'armorThud',.317,.724,.026,pan);
     else if(i>1&&!last)sound(r,'punch',i===11?.417:.246,1.146,.011,pan);
-    if(stress||i<2)sound(r,'plateClack',strength*.339,rate+.119,.037,pan);
+    if(stress||i<2)sound(r,'plateClack',strength*.435,rate+.119,.023,pan);
+    else if(i===2||i===9)sound(r,'snap',strength*.424,1.257,.009,-pan);
+    if(i===4||i===7||i===11)sound(r,'shear',i===11?.352:.254,i===4?1.366:1.12,.016,pan);
     if(i===6||i===9)sound(r,'webbing',.172,.79,.045,-pan);
     at(center,B,i===3||i===6||i===8?3:5,0,.034,-.136);
     fx.light(center,color,last?(r.b===G.player?3.48:5.21):strength*.976,last?.134:.081,2.7);
     if(last){
-      fx.shieldHit(center,color,true);fx.glow(center,hdr,r.b===G.player?.236:.323,.111,.29);
-      fx.dust(point.set(r.b.x,r.b.y,r.b.z),7);
-      sound(r,'plateFracture',.78,.852,.032);sound(r,'split',.46,1.13,.062);
-      if(r.local&&G.A?._ok())G.A._busyUntil=G.A._now()+1.85;
+      fx.shieldHit(center,color,r.a===G.player);fx.glow(center,hdr,r.b===G.player?.236:.323,.111,.29);
+      fx.dust(point.set(r.b.x,r.b.y,r.b.z),6,undefined,2.18,.735);
+      sound(r,'bodyStrike',.496,.724,.022);
+      sound(r,'handRush',.347,.689,.06);
+      sound(r,'plateFracture',r.a===G.player?.728:.397,.883,0,pan);
+      sound(r,'split',.417,1.141,.023,-pan);
     }else{
       fx.glow(center,hdr,.133*strength,.095,.569);
       for(let j=0;j<4;j++){
@@ -386,7 +434,7 @@ export function pairedCamera(r,dt){
     at(hand,own,lead?9:13);
     at(right,other,lead?13:9);
     hand.lerp(right,.5);
-    aim.lerp(hand,(lead?.626:.212)*s(.033,.652)*(1-s(2.165,2.816)));
+    aim.lerp(hand,(lead?.626:.212+.177*arc(t,1.541,2.691))*s(.033,.652)*(1-s(2.345,2.794)));
   }
   if(f&&lead){
     aim.y-=.085+.146*arc(t,.373,1.65);
@@ -405,15 +453,18 @@ export function pairedCamera(r,dt){
     x+=impulse*.061+.42*s(4.97,5.286);
     z+=s(5.089,5.927)*.612;
   }else if(lead)x-=impulse*.021;
-  const u=s(lead?.154:0,lead?.422:.326)*(1-((!f||lead)?end:0));
-  const home=point.set(p.x,p.y+(t<.75?(p.down?.62:1.645):1.645),p.z);
+  // A downed player may be facing away or staring over a ledge. Start
+  // at the real eye and progressively focus on the incoming hand.
+  const wait=r.firstView??=Math.max(0,t-dt);
+  const enter=s(wait,(lead?wait+.363:.428)+.088*Math.abs(angDiff(r.yaw,yaw)));
+  const u=enter*(1-((!f||lead)?end:0));
+  const home=enter<1?r.origin:point.set(p.x,p.y+1.65,p.z);
   cam.position.lerp(home,1-u);
-  if(!lead&&t<.326)cam.position.copy(c);
-  cam.rotation.set(lerp(!lead&&t<.326?Math.max(f?.43:.568,r.pitch):r.pitch,clamp(x,-1.353,1.391),u),lerp(r.yaw,r.yaw+angDiff(r.yaw,yaw),u)+angDiff(yaw,y)*u,z*u,'YXZ');
+  cam.rotation.set(lerp(r.pitch,clamp(x,-1.353,1.391),u),r.yaw+(angDiff(r.yaw,yaw)+angDiff(yaw,y))*u,lerp(r.roll*(1-enter),z,u),'YXZ');
   r.baseFov??=cam.fov;
   cam.fov=lerp(r.baseFov,(f?88:86)+Math.abs(bank)*13+impulse*2,u);
   cam.updateProjectionMatrix();cam.updateMatrixWorld(true);
-  own.povArms(cam,lead&&f?(1-s(.792,1.031))*(1-.743*arc(t,0,.354)):0);
+  own.povArms(cam,lead&&f?(1-s(.792,1.031))*(1-.743*arc(t,0,.354)):1-s(.081,.526));
 }
 export function resetPairCamera(r){
   const p=G.player,A=G.drop.pilot;

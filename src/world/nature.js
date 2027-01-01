@@ -55,7 +55,10 @@ export function mesaGeometry(radius, height, seed = 1, o = {}) {
       k*=.966/Math.pow(facet,.54);
       k*=1+.055*Math.floor(3*noise3(ca*4.6,seed,sa*4.9));
     }
-    if (height>15) {
+    // Playable mesas need enough width for the stepped cap. Retain
+    // chipped rims, but centre the walkable surface on the support plane.
+    if(onTop&&o.crown)k=Math.max(.734,k);
+    if (height>15&&!o.crown) {
       v.x+=Math.sin(seed)*t*height*(.086+.057*Math.cos(seed*7));
       v.z+=Math.cos(seed)*t*height*.077;
       v.y+=smooth(.15,1,t)*height*(.089*lobes+.048*gully+.079*Math.sin(a+seed));
@@ -65,6 +68,10 @@ export function mesaGeometry(radius, height, seed = 1, o = {}) {
       const rim = r0 / (radius * topK);
       v.y += lobes * height * 0.02 + noise3(v.x * 0.25, seed, v.z * 0.25) * 0.7 - Math.pow(rim, 6) * 0.8;
     } else v.y += noise3(ca * 3, t * 4 + seed, sa * 3) * 0.4;
+    if(o.crown){
+      if(onTop)v.y=o.crown+(r0?.045*gully-.061:.009);
+      else v.y=Math.min(o.crown-.107,v.y*o.crown/height);
+    }
     if (t < 0.001) v.y = -4;
     pos.setXYZ(i, v.x, v.y, v.z);
   }
@@ -169,15 +176,36 @@ function grassTexture() {
   });
 }
 function leafTexture() {
-  return TextureFactory.canvas(256, 256, (c, w, h) => {
-    c.clearRect(0, 0, w, h);
-    const R = makeRng(9);
-    for (let i = 0; i < 900; i++) {
-      const a = R() * PI * 2, r = Math.sqrt(R()) * w * 0.46;
-      const x = w / 2 + Math.cos(a) * r, y = h / 2 + Math.sin(a) * r * 0.8;
-      const g = 70 + R() * 60;
-      c.fillStyle = `rgb(${Math.round(g * 0.62)},${Math.round(g * 0.78)},${Math.round(g * 0.32)})`;
-      c.beginPath(); c.ellipse(x, y, 3 + R() * 4, 1.5 + R() * 2, R() * PI, 0, PI * 2); c.fill();
+  // Small sprays on branching stems retain a broken silhouette in the
+  // distance and show individual veins when the camera brushes past.
+  return TextureFactory.canvas(512,512,(c,w,h)=>{
+    const R=makeRng(9);
+    c.translate(w/2,h/2);c.scale(1,.866);
+    const leaf=(x,y,a,k,b)=>{
+      c.save();c.translate(x,y);c.rotate(a);c.scale(k,k);
+      const tint=(g,r)=>'rgb('+[g*.645,g*.816,g*r].map(Math.round)+')';
+      c.beginPath();c.moveTo(0,0);c.bezierCurveTo(9,-9,16,-8,26,-3);
+      c.bezierCurveTo(18,5,10,6,0,0);
+      const grad=c.createLinearGradient(0,-6,1,4);
+      grad.addColorStop(0,tint(b+.18*b,.386));
+      grad.addColorStop(.51,tint(b,.338));
+      grad.addColorStop(.54,tint(.72*b,.286));
+      grad.addColorStop(1,tint(.884*b,.322));c.fillStyle=grad;c.fill();
+      c.beginPath();c.moveTo(0,0);c.quadraticCurveTo(10,-.43,22,-2.58);
+      c.lineWidth=.88;c.strokeStyle=tint(b+32,.413);c.stroke();c.restore();
+    };
+    for(let i=0;i<123;i++){
+      const a=i*2.39996+R()*.617,r=Math.sqrt(R())*142;
+      const base=72+R()*58+15*r/144;
+      c.save();c.rotate(a);c.translate(r,0);c.rotate(R()*1.67-.807);
+      c.scale(.64+R()*.54,.96);
+      c.beginPath();c.moveTo(-19,3);c.quadraticCurveTo(12,-5,63,3);c.strokeStyle='#503f1e';c.lineWidth=1.86;c.stroke();
+      for(let j=0;j<8;j++){
+        const x=j*7.88+R()*5;
+        leaf(x,.08*x-1,(j%2?-1:1)*(.69+R()*.56),.668+R()*.63,base+R()*32);
+      }
+      leaf(58,3,R()*.61,.866+R()*.47,base+26);
+      c.restore();
     }
   });
 }
@@ -186,6 +214,22 @@ function windPatch(mat, strength, key) {
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (s) => {
     s.uniforms.uTime = mat.userData.wind.uTime;
+    // Keep smoke and physical cover intact. The near edge of a leaf
+    // card can otherwise fill the whole view, even across the muzzle.
+    s.fragmentShader=s.fragmentShader.replace('#include <alphatest_fragment>',`
+      #include <alphatest_fragment>
+      if(vViewPosition.z<5.4){
+        float radius=dot(vViewPosition.xy,vViewPosition.xy);
+        float w=1.-smoothstep(.01,.246,radius/max(.001,dot(vViewPosition,vViewPosition)));
+        float range=length(vViewPosition);
+        // Thin the fronds by their own leaf and vein pattern, keeping
+        // the transition attached to the plant as the camera turns.
+        float mass=texture2D(map,vMapUv).g;
+        float blade=clamp(mass*3.6+.038,.09,.95);
+        if(range<.398+2.07*w+(1.25+1.28*w)*(1.-blade))discard;
+      }
+    `);
+
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>
         {

@@ -127,9 +127,13 @@ export class Portrait {
       r.readRenderTargetPixels(rt,0,0,N,N,bytes);
       const cv=document.createElement('canvas');
       cv.width=cv.height=N;
-      const ctx=cv.getContext('2d'), data=ctx.createImageData(N,N);
+      const ctx=cv.getContext('2d',{willReadFrequently:true}), data=ctx.createImageData(N,N);
       for(let j=0;j<N;j++) data.data.set(bytes.subarray(j*4*N,(j+1)*4*N),4*N*(N-1-j));
       ctx.putImageData(data,0,0);
+      // The HUD always presents portraits in a slanted frame.
+      ctx.globalCompositeOperation='destination-in';
+      ctx.beginPath();ctx.moveTo(.11*N,0);ctx.lineTo(N,0);
+      ctx.lineTo(.89*N,N);ctx.lineTo(0,N);ctx.closePath();ctx.fill();
       return cv;
     });
     r.toneMapping=mapping;
@@ -141,6 +145,7 @@ export class Portrait {
     this.u.win.value=0;this.rim.intensity=11;
     this.actors.forEach((a,j)=>{a.setVisible(i===j);a.root.position.set(0,0,0);a.root.rotation.set(0,Math.PI,0)});
     this.actor=this.actors[i];
+    this.actor.gear.clench(false);
     this.u.ink.value.set([0xe83812,0x008ba8,0x0f9e75][i]);
     this.rim.color.copy(this.u.ink.value);
     this.entry=1;

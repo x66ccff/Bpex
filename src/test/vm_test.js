@@ -28,21 +28,20 @@ const vm = new ViewModel(E);
 window.__E = E; window.__vm = vm;
 
 const base = () => ({ gun: 0, ads: 0, speed: 0, sprint: false, grounded: true, crouch: false, slide: 0, step: 0, lookDX: 0, lookDY: 0, fired: false, kick: 0, mode: 'auto',
-  reload: -1, swap: 0, heal: -1, inspect: -1, punch: -1, grenade: false, throwT: -1, ammo: 24, cap: 30, land: 0, holster: false, time: 0 });
+  reload: -1, swap: 0, inspect: -1, punch: -1, grenade: false, throwT: -1, ammo: 24, cap: 30, land: 0, holster: false, time: 0 });
 const S = base();
 window.__state = {};
 window.__events = [];
 
 // ---------- interactive controller
 const keys = {};
-let mouseL = false, mouseR = false, adsS = 0, kick = 0, fireCd = 0, timers = { reload: -1, swap: 0, heal: -1, inspect: -1, punch: -1, throwT: -1 };
+let mouseL = false, mouseR = false, adsS = 0, kick = 0, fireCd = 0, timers = { reload: -1, swap: 0, inspect: -1, punch: -1, throwT: -1 };
 addEventListener('keydown', (e) => {
   keys[e.code] = true;
   if (e.code === 'Digit1' || e.code === 'Digit2') { const g = e.code === 'Digit1' ? 0 : 1; if (g !== S.gun) { S.gun = g; S.cap = g ? 5 : 30; S.ammo = S.cap; timers.swap = 1; } S.grenade = false; }
   if (e.code === 'KeyR' && timers.reload < 0) timers.reload = 0;
   if (e.code === 'KeyF') timers.inspect = 0;
   if (e.code === 'KeyV') timers.punch = 0;
-  if (e.code === 'KeyH') timers.heal = 0;
   if (e.code === 'KeyG') S.grenade = !S.grenade;
   if (e.code === 'KeyC') S.crouch = !S.crouch;
   if (e.code === 'Space' && S.grounded) { S.grounded = false; setTimeout(() => { S.grounded = true; S.land = 1; }, 600); }
@@ -67,11 +66,11 @@ function liveState(dt) {
     S.fired = true; S.ammo--; fireCd = S.gun ? 0.75 : 1 / 12; kick = Math.min(1.5, kick + (S.gun ? 0.9 : 0.16));
   }
   kick *= Math.exp(-dt * 5); S.kick = kick;
-  const dur = { reload: S.gun ? 2.06 : 1.63, heal: 3.0, punch: 0.53, throwT: 0.9 };
-  for (const k of ['reload', 'heal', 'punch', 'throwT']) if (timers[k] >= 0) { timers[k] += dt / dur[k]; if (timers[k] >= 1) { timers[k] = -1; if (k === 'reload') S.ammo = S.cap; } }
+  const dur = { reload: S.gun ? 2.06 : 1.63, punch: 0.53, throwT: 0.9 };
+  for (const k of ['reload', 'punch', 'throwT']) if (timers[k] >= 0) { timers[k] += dt / dur[k]; if (timers[k] >= 1) { timers[k] = -1; if (k === 'reload') S.ammo = S.cap; } }
   if (timers.inspect >= 0) { timers.inspect += dt; if (timers.inspect > 2) timers.inspect = -1; }
   if (timers.swap > 0) timers.swap = Math.max(0, timers.swap - dt / 0.24);
-  S.reload = timers.reload; S.heal = timers.heal; S.punch = timers.punch; S.throwT = timers.throwT; S.inspect = timers.inspect; S.swap = timers.swap;
+  S.reload = timers.reload; S.punch = timers.punch; S.throwT = timers.throwT; S.inspect = timers.inspect; S.swap = timers.swap;
   S.land *= Math.exp(-dt * 8);
   Object.assign(S, window.__state);
 }

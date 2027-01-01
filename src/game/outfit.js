@@ -21,6 +21,32 @@ export function torso(k,id){
     panel([[-101,12],[-59,24],[0,20],[59,24],[101,12],[92,3],[21,-9],[-21,-9],[-92,3]],12,0,y,-124,flight?0x48494a:cloth,flight?A:F,2);
     box(68,4,5,0,y+4,-131,i===2?safety:gun,A,1.9);
   }
+  // Webbing on the sides follows the vest. The belt and thigh holster
+  // stay on the pelvis so they move in opposition to these pockets.
+  const tape=medic?0x466659:scout?0x665748:0x686351;
+  {
+    for(let j=0;j<3;j++){
+      const w=164+j*3,h=j*43-122;
+      wrap([[h-16,w-11,120,122,.61],[h-12,w,133,136],[h+10,w,133,136],[h+14,w-6,123,128,.64]],j===1?tape:cloth,F,18,.78,
+       (x,y,z,v,a)=>[x+2*Math.sin(9*a),y+Math.sin(2*a)*4,z,v]);
+      for(let i=-2;i<=2;i++)box(17,30,14,42*i,h,132-2*i*i,i===-2?gun:tape,F,2.1);
+    }
+  }
+  for(const s of [-1,1]){
+    // A folded magazine pocket and metal pull tabs on one side, a slim
+    // layered panel on the other. Both sit below the elbow arc.
+    B.push(s*.149,-.081,s*.017,-s*1.37,-.079,s*.04);
+    box(139,143,s>0?41:64,0,0,0,tape,F,14);
+    for(const u of [-1,1]){
+      const x=u*31,z=s>0?-23:-34;
+      box(59,98,27,x,-7,z,cloth,F,9);
+      box(62,55,33,x,34,z-3,tape,F,11,{rx:-.12});
+      box(19,108,6,x,5,z-18,coal,F,2);
+      box(28,31,12,x,-9,z-21,gun,A,3);
+      box(18,9,5,x,-6,z-28,u===s?iron:P.accent,A,1.2);
+    }
+    B.pop();
+  }
   // Short, padded collar with piping; the collar remains behind the chin.
   wrap([[193,122,88,90,.65],[213,139,114,121,.86],[235,146,123,129],[271,118,103,116,.91],
     [291,107,103,110,.63],[328,102,96,112],[342,86,87,99,.64]],
@@ -89,6 +115,10 @@ function pilotRig(k){
     disc(25,22,103*s,253,42,copper);
     disc(19,13,103*s,253,27,gun);
   }
+  box(167,142,26,0,134,225,gun,A,9);
+  box(139,61,15,0,96,239,coal,A,5);patch(12,105,45,0,96,247,{ry:0});
+  for(let i=0;i<5;i++)box(122,8,16,0,147+12*i,237,i===4?copper:black,A,2);
+  for(const s of [-1,1])tube([[s*92,107,218],[s*79,137,252],[s*81,221,249],[s*122,259,201]],7,s<0?iron:P.accent,A);
   patch(0,72,32,53,149,-161,{ry:Math.PI-.196});
   // Flight computer on a quick release plate.
   panel([[-41,52],[35,52],[49,28],[39,-42],[18,-58],[-27,-58],[-47,-31]],25,0,22,-163,coal,A,5);
@@ -120,6 +150,9 @@ function scoutRig(k) {
   };
   wrap(rings,0x3b5058,F,52,.84,drape);
   wrap(rings.slice(0,3).map(([y,w,f,b,q])=>[y,w+1.6,f+1.6,b+1.6,q]),P.accent,F,52,.84,(x,y,z,q,a,t)=>drape(x,y,z,q,a,t*2/(rings.length-1)));
+  box(133,102,21,0,147,199,0x384043,F,7);
+  patch(6,106,49,0,142,211,{ry:0});
+  for(const s of [-1,1])tube([[s*47,104,204],[s*62,117,213],[s*69,171,212],[s*45,200,186]],4.5,0x877966,F);
   // Scarf in a restrained warm neutral to separate it from the optics.
   for(let j=0;j<5;j++){
     const y=177+j*24,r=203-j*16,d=172-6*j;
@@ -152,6 +185,31 @@ function signalHarness(k){
 
 function rescueRig(k){
   const {B,P,A,F,G,team,box,disc,panel,light,wrap,hinge,patch,tube}=k;
+  // Recessed medical case, compression straps, buckles and bleed valves.
+  box(249,304,59,0,78,298,0x49534b,F,24);
+  box(167,161,20,0,101,319,P.armor,A,9);
+  box(144,137,14,0,101,328,0x41413a,A,8);
+  box(158,53,29,0,-14,326,coal,F,9);
+  patch(5,111,41,0,-14,341,{ry:0});
+  for(const s of [-1,1]){
+    const x=s*110;
+    box(32,336,23,x,86,310,coal,F,6);
+    box(21,329,8,x,86,322,0x9c906f,F,2);
+    for(const y of [13,177]){
+      box(46,61,22,x,y,322,gun,A,5);
+      box(27,37,8,x,y,333,coal,A,2);
+      box(23,7,8,x,y+6,337,P.accent,A,2);
+    }
+    for(let i=0;i<3;i++)box(19,8,23,x,70+28*i,318,iron,A,2);
+    for(let j=0;j<3;j++){
+      const y=j*96-29;
+      B.cyl(.049,.049,.022,s*.19,y*.001,.21,coal,F,{seg:12});
+      box(32,19,14,s*190,y,257,j===1?P.accent:iron,A,2.6);
+    }
+    tube([[s*25,244,306],[s*72,281,301],[s*137,251,273],[s*186,224,226],[s*190,214,209]],7,s===1?P.accent:iron,F);
+  }
+  box(125,24,27,0,234,302,gun,A,4);
+  for(let j=-2;j<=2;j++)box(14,13,4,j*21,235,317,j<1?0xc0bda9:black,A,2);
   // Cross-body trauma vest with a bright inset sign, packed dressings,
   // cartridge rack and a coiled insulated line.
   wrap([[5,151,118,119,.64],[27,172,137,145,.94],[102,172,144,143],[177,178,130,144],
@@ -187,7 +245,7 @@ export function shoulder(k,id,s){
   const {B,P,A,F,G,box,oval,disc,panel,light,wrap,hinge,patch,tube}=k;
   const heavy=id===0&&s<0, scout=id===1;
   const base=scout?0x3a4445:id===2?0x3c524a:0x454345;
-  const color=P.name?(s<0?P.armor:0xb92716):id===0?s===1?ivory:P.accent:id===2?ivory:0x63808b;
+  const color=P.name?(s<0?P.armor:0x8b3a25):id===0?s===1?ivory:P.accent:id===2?ivory:0x63808b;
   wrap([[-268,59,59,60,.57],[-252,60,64,64],[-245,58,57,59,.69],[-237,66,67,65],
     [-210,65,69,67,.76],[-184,71,71,70],[-168,69,74,68],[-140,68,72,75],[-118,71,71,73,.59],
     [-106,75,78,75],[-89,75,74,75,.81],[-64,75,81,76],[-48,74,84,81,.8],[-30,77,87,84],[13,84,85,84],[57,27,25,28]],
@@ -198,22 +256,25 @@ export function shoulder(k,id,s){
   box(61,39,15,s*9,-162,-73,gun,F,4);
   patch(id===2?3:id,54,29,s*9,-162,-81.5);
   // Rounded overlapping shoulder scales follow the upper arm roll.
-  const R=heavy?107:scout?80:93;
-  B.push(s*.019,.005,0,0,0,s*.27);
+  const R=heavy?101:scout?84:92;
+  B.push(s*.012,.003,0,0,0,s*.16);
+  oval(R*.97,83,R*1.03,0,-11,0,base,F);
+  // The lower lip turns back into the lining instead of ending in a sheet.
+
   for(let n=0;n<(heavy?3:scout?1:2);n++){
     const off=27*n,rad=R+3*n;
-    wrap([[-87+off,rad-13,rad-3,rad-4,.51],[-81+off,rad,rad+5,rad+4,.91],
+    wrap([[-79+off,rad*.62,rad*.73,rad*.72,.33],[-87+off,rad-13,rad-3,rad-4,.51],[-81+off,rad,rad+5,rad+4,.91],
       [-73+off,rad+1,rad+6,rad+5],[-42+off,rad,rad+5,rad+4],[-23+off,rad-3,rad+1,rad,.74]],
       n===0?gun:n===1?P.armor2:color,A,16,.74,(x,y,z,q,a)=>[x,y+s*x*.23,z,q]);
   }
-  wrap([[-44,R,R+7,R+7,.54],[-35,R+4,R+10,R+10,.87],[12,R,R+6,R+7],
+  wrap([[-39,R*.69,R*.82,R*.83,.4],[-44,R,R+7,R+7,.54],[-35,R+4,R+10,R+10,.87],[12,R,R+6,R+7],
     [45,R*.91,R*.95,R*.93],[70,R*.65,R*.68,R*.7],[79,32,37,35],[81,4,5,4]],
     color,A,20,scout?.91:.72,(x,y,z,q,a,t)=>[x,y+s*(1-t)*x*.36,z,q]);
-  wrap([[-59,R+5,R+9,R+9,.73],[-53,R+7,R+11,R+11],[-26,R+6,R+11,R+11],[-21,R+4,R+8,R+8,.76]],
-    P.name?0xff4f21:color,A,18,.74,(x,y,z,q,a,t)=>[x,y+s*x*.18,z,q]);
+  wrap([[-46,R*.79,R*.84,R*.85,.36],[-59,R+5,R+9,R+9,.73],[-53,R+7,R+11,R+11],[-26,R+6,R+11,R+11],[-21,R+4,R+8,R+8,.76]],
+    P.name?0xb4401e:color,A,18,.74,(x,y,z,q,a,t)=>[x,y+s*x*.18,z,q]);
   for (const sign of [-1,1]){
     box(84,23,12,0,16,sign*(R+8),coal,A,3.2,{rz:s*.11});
-    light(box(78,14,8,0,17,sign*(R+13),k.team,G,2,{rz:s*.11}),2.49);
+    light(box(62,8,7,0,17,sign*(R+13),k.team,G,2,{rz:s*.11}),2.49);
   }
   light(box(15,13,85,s*(R+1),-32,0,k.team,G,3,{rx:.05}),1.91);
   box(82,44,15,0,-9,-R-8,coal,A,5.1,{rz:s*.11});
@@ -231,4 +292,40 @@ export function shoulder(k,id,s){
     for(let j=0;j<3;j++)box(14,8,93,s*(R-2),14-j*15,6,j===1?P.accent:gun,A,2.9);
   }
   B.pop();
+}
+
+// The wrist tapers down into the glove. One watch and two split cuffs,
+// with cloth visible in the gaps so the forearms can fold at the elbow.
+export function bracelet(k,id,s){
+  const {P,A,F,G,wrap,box,light,disc,patch}=k;
+  const c=id===2?0xbac4ad:id===0?P.armor:0x455350;
+  wrap([[-274,27,29,29,.57],[-260,35,36,35],[-253,38,40,39,.79],[-243,35,38,37,.56],
+    [-237,42,44,43,.81],[-226,44,46,45,.91],[-221,42,43,42,.69],[-213,43,44,46,.59],
+    [-161,49,52,54],[-99,57,61,61],[-62,61,64,62],[-48,59,59,61,.78],
+    [-41,56,55,57,.61],[-29,61,58,62,.87],[-17,54,54,57,.68],[14,42,45,47]],0x45413b,F,16,.84,
+    (x,y,z,v,a,t)=>[x,y+6*Math.sin(3*a+14*t),z,v]);
+  wrap([[-197,43,46,47,.53],[-190,51,52,53,.79],[-184,54,53,55],[-86,60,62,64],[-76,59,61,62],[-66,53,54,56,.57]],c,A,16,.72,
+    (x,y,z,v,a,t)=>[x,y+8*Math.cos(a)-s*x*.12,z,v]);
+  for(const j of [-1,1]){
+    const y=-135+j*69,r=56+8*j;
+    wrap([[y-16,r-5,r-4,r-3,.64],[y-13,r,r+2,r+3],[y+9,r+1,r+4,r+4],[y+13,r-4,r-3,r-2,.59]],coal,F,16,.84);
+    box(45,26,10,0,y,-r-1,iron,A,3);box(32,16,6,0,y,-r-7,coal,F,2);
+    box(7,17,7,5,y,-r-8,P.accent,A,1);
+  }
+  // Compression cuff, elbow gusset and two overlapping splints. Keep the
+  // point of the elbow round even when it flexes back against the sleeve.
+  k.oval(57,69,59,0,3,4,0x393a35,F);
+  k.oval(48,58,32,0,12,42,P.armor2,A);
+  for(const d of [-1,1]){
+    box(18,54,59,d*48,2,14,gun,A,7,{rz:d*.04,rx:-.23});
+    box(9,31,38,d*55,6,9,P.armor2,A,4,{rx:-.23});
+  }
+  wrap([[-248,36,38,39,.57],[-245,43,44,44],[-228,45,45,46],[-223,43,43,44,.61]],0x272722,F,15,.87);
+  box(29,21,12,29*s,-232,-34,id===2?ivory:iron,A,3,{ry:-s*.62});
+  for(let i=0;i<3;i++)box(59-6*i,17,13,0,26-21*i,72,gun,A,5,{rx:.055*i});
+  box(74,96,13,0,-135,-56,P.armor2,A,5,{rx:-.076});
+  if(s<0){
+    box(61,67,10,0,-135,-63,black,A,3);
+    for(let i=0;i<5;i++)light(box(39-i*4,3,4,-2*i,-156+10*i,-69,i?0x51a798:0xf1bc65,G),1.46);
+  }else patch(id===2?3:7,63,31,0,-138,-64);
 }

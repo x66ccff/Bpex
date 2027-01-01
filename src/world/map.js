@@ -1,3 +1,4 @@
+import {reserveRoutes,routes} from './crossings.js';
 import {track,assemble,linkFrames,frames} from './assemblies.js';
 import {decks,roofs} from './access.js';
 import {groundDamage} from './debris.js';
@@ -14,7 +15,7 @@ import { GeoBuilder } from './geo.js';
 import { Decals } from './decals.js';
 import { boxes, freeAt, addBox, traceSurface } from './collision.js';
 import * as S from './structures.js';
-import { geology,groves } from './geology.js';
+import { geology,groves,shelf,bankStone,screeSkin,footing } from './geology.js';
 import { planDistricts, buildDistricts } from './districts.js';
 import { mesaGeometry, boulderGeometry, canyonGeometry, farMountains, buildVegetation, buildDustMotes } from './nature.js';
 
@@ -43,6 +44,7 @@ function minH(x, z, r) { let m = heightAt(x, z); for (let i = 0; i < 8; i++) { c
 export function planMap() {
   // core plaza is flat by construction; settlements get flattened pads
   planDistricts(MAP);
+  reserveRoutes(MAP);
   for (let e = -1; e <= 1; e += 2) for (let t = -1; t <= 1; t += 2) footprint(32 * e, 26 * t, 30);
   footprint(0, 0, 16);
 }
@@ -132,6 +134,7 @@ export function buildMap(E, onProgress = () => {}) {
   S.northSpan(newW());
   onProgress(0.5);
   buildDistricts(MAP,newW,SETTLEMENT_NAMES);
+  routes(MAP,newW);
   onProgress(0.62);
   // ---- landmarks ----
   {
@@ -144,7 +147,7 @@ export function buildMap(E, onProgress = () => {}) {
     }
     BILLBOARDS.forEach(([x, z], i) => { S.billboard(W, x, z, heightAt(x, z), i % 2 ? PI / 2 : 0,i); footprint(x, z, 5); });
     for (let k = 0; k < 4; k++) {
-      const a=k*PI/2+[.47,.098,.32,.32][k], x=Math.cos(a)*68,z=Math.sin(a)*68;
+      const a=k*PI/2+[.47,.296,.32,.32][k], x=Math.cos(a)*68,z=Math.sin(a)*68;
       S.mast(W, x, z, heightAt(x, z), 42); footprint(x, z, 3);
     }
     // power poles along roads
@@ -170,8 +173,8 @@ export function buildMap(E, onProgress = () => {}) {
       if(overlaps(x,z,s*.6)||roadDist(x,z)<s*.6+4.44) continue;
       const g = mesaGeometry(s * 0.62, h, x * 0.37 + z, { radial: 28, vseg: 16, terraces: 3 });
       assemble('rock',()=>{
-        traceSurface(W.B.geo(g, x, heightAt(x,z),z,0xffffff,'rock',{keepColor:true,ry:x+z}));
-        addBox(x - s / 2, z - s / 2, x + s / 2, z + s / 2, heightAt(x, z) - 1, heightAt(x, z) + h, { kind: 'rock',noShot:true });
+        traceSurface(shelf(W.B.geo(g,x,heightAt(x,z),z,0xffffff,'rock',{keepColor:true,ry:x+z}),x,z,s*.5,h,28,16));
+        addBox(x - s / 2, z - s / 2, x + s / 2, z + s / 2, footing(x,z,s*.5,s*.5,heightAt(x,z)-1), heightAt(x, z) + h, { kind: 'rock',noShot:true });
       });
       footprint(x, z, s * 0.7);
     }
@@ -183,8 +186,8 @@ export function buildMap(E, onProgress = () => {}) {
       const h = R.range(14, 33), rad = R.range(5.2, 7.2);
       const g = mesaGeometry(rad, h, k * 1.7 + 0.3, { radial: 44, vseg: 28 });
       assemble('rock',()=>{
-        traceSurface((k%2?W:W2).B.geo(g,x,minH(x,z,rad*1.17)-.6,z,0xffffff,'rock',{keepColor:true,ry:k}));
-        addBox(x - rad * 0.95, z - rad * 0.95, x + rad * 0.95, z + rad * 0.95, heightAt(x, z) - 1, heightAt(x, z) + h, { kind: 'rock',noShot:true });
+        traceSurface(shelf((k%2?W:W2).B.geo(g,x,minH(x,z,rad*1.17)-.6,z,0xffffff,'rock',{keepColor:true,ry:k}),x,z,rad*.95,h,44,28));
+        addBox(x - rad * 0.95, z - rad * 0.95, x + rad * 0.95, z + rad * 0.95, footing(x,z,rad*.95,rad*.95,heightAt(x,z)-1), heightAt(x, z) + h, { kind: 'rock',noShot:true });
       });
       footprint(x, z, rad + 2);
     }
@@ -197,8 +200,10 @@ export function buildMap(E, onProgress = () => {}) {
       const WW = x > 0 ? W : W2;
       assemble('rock',()=>{
         const model=WW.B.geo(bgeo[i % 5], x, minH(x,z,s*.52), z, 0xffffff, 'rock', { keepColor: true, ry: R() * 6, sx: s, sy: s * R.range(0.7, 1.2), sz: s * R.range(0.8, 1.3) });
+        if(s>1)bankStone(model,x,z,s*.8,s*.8,minH(x,z,s*.52),heightAt(x,z)+s*.55);
+        else screeSkin(model);
         traceSurface(model);
-        if (s > 1.0) addBox(x - s * 0.8, z - s * 0.8, x + s * 0.8, z + s * 0.8, heightAt(x, z) - 0.5, heightAt(x, z) + s * 0.55, { kind: 'rock',noShot:true, noAO: true });
+        if (s > 1.0) addBox(x - s * 0.8, z - s * 0.8, x + s * 0.8, z + s * 0.8, footing(x,z,s*.8,s*.8,heightAt(x,z)-.5), heightAt(x, z) + s * 0.55, { kind: 'rock',noShot:true, noAO: true });
       });
     }
   }

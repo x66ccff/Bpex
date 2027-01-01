@@ -11,7 +11,21 @@ void main(){
   float c = cos(iData.y), s = sin(iData.y);
   vec2 p = mat2(c, -s, s, c) * (position.xy * iData.x);
   vCorner=p/max(iData.x,.0001)*2.;
-  if(iData.z>10.5)p.y*=.31;
+  if(iData.z>11.5){
+    // The nozzle and wake are projected in world space. Facing a jet
+    // head on foreshortens the plume without turning it into a flat sprite.
+    vec3 tail=(modelViewMatrix*vec4(iVel,0.)).xyz;
+    vec2 d=tail.xy*(-mv.z)+mv.xy*tail.z;
+    vec2 side=vec2(-d.y,d.x)/max(.0001,length(d));
+    mv.xyz+=tail*uv.x;
+    if(iData.z>12.5){
+      float sideView=smoothstep(.045,.388,length(d)/max(.03,-mv.z*length(tail)));
+      vCol.a*=.18+.82*sideView;
+      vCol.a*=1.-(1.-sideView)*smoothstep(.07,.51,vAge);
+    }
+    p=side*position.y*iData.x*(iData.z>12.5?1.0:.38+uv.x);
+    vCorner=vec2(iData.y,length(d)/max(.25,-mv.z));
+  }else if(iData.z>10.5)p.y*=.31;
   if(iData.z>1.1&&iData.z<1.5){
     // Foreshortening of a gas jet: nearly round head-on, a short cone
     // with its root on the brake from an oblique view.
@@ -21,6 +35,14 @@ void main(){
     vec2 n=vec2(-f.y,f.x);
     p=iData.x*(f*(position.x*(.665+.416*side)+.281*side)+n*position.y*.706);
     vCorner=vec2(side,iData.y);
+  }
+  if(iData.z>1.1 && iData.z<1.5 || iData.z>.15 && iData.z<.25){
+    // A brake pointed into the eye has a tiny bright core. Keep the
+    // larger gas envelope and bloom for oblique angles in the periphery.
+    float side=smoothstep(.032,.18,length(mv.xy)/max(.3,-mv.z));
+    float broad=side+(1.-side)*.18*smoothstep(6.,28.,-mv.z);
+    p*=mix(.686,1.,broad);
+    vCol.rgb*=mix(iData.z<.5?.298:.543,1.,broad);
   }
   if(iData.z>4.5 && iData.z<5.5 || iData.z>9.5 && iData.z<10.5) {
     // Project actual spark velocity for a short, foreshortened streak.
@@ -39,6 +61,28 @@ float n2(vec2 p){ vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3. - 2. * f
 void main(){
   vec2 q = vUv * 2. - 1.; float r = length(q);
   float a = 0.;
+  if(vType>12.5){
+    // Continuous smoke filament from the nose back to its last position.
+    float y=q.y+.47*(n2(vec2(vCorner.x+vUv.x,q.y+vAge))-.5)*vAge;
+    float opacity=exp(-5.7*y*y)*(1.-smoothstep(.69,1.,abs(y)));
+    float core=exp(-y*y*37.)*exp(-vAge*14.);
+    float light=.69+.321*q.y+.31*n2(vec2(y*3.,vAge*2.+vUv.x));
+    gl_FragColor=vec4(vCol.rgb*(opacity*light+core*.88),opacity*vCol.a)*smoothstep(.002,.087,vCorner.y);
+    return;
+  }
+  if(vType>11.5){
+    float t=vUv.x,b=vCorner.x;
+    vec2 coord=vec2(t*5.79-b,q.y*2.44+.31*b);
+    float noise=.72*n2(coord)+.28*n2(coord*2.91);
+    float y=q.y+.47*(noise-.5)+.071*sin(17.6*t-2.61*b);
+    float seam=1.-smoothstep(.30,.934,abs(y));
+    float fuel=(.356+.91*noise)*seam*pow(1.-t,1.46);
+    float hot=exp(-y*y*34.)*exp(-t*3.53);
+    float spark=.74+.232*cos(51.*t-1.9*b)*exp(-t*5.);
+    vec3 light=vCol.rgb*(fuel*.46+hot*spark)+vec3(.37,.57,.84)*hot*vCol.a;
+    gl_FragColor=vec4(light*smoothstep(0.,.049,t)*smoothstep(.013,.28,vCorner.y),0.);
+    return;
+  }
   if (vType < .5) { a = exp(-r * r * 3.5) * (1. - smoothstep(.85, 1., r)); }                 // soft glow
   else if(vType>1.1&&vType<1.5){
     float side=vCorner.x,t=vAge;
@@ -49,15 +93,14 @@ void main(){
     float fuel=1.-field*1.6+(n-.53)*1.5-t*.662;
     float port=abs(p.x-.076*side-.332*abs(p.y));
     float jet=(1.-smoothstep(.009,.104,port))*max(0.,.655-abs(p.y))*smoothstep(.29,.59,n);
-    float core=exp(-dot(p,p)*24.);
+    float core=exp(-dot(p,p)*(39.-15.*side));
     float e=(.107+.96*max(0.,fuel))*smoothstep(.017,.42,fuel)+.91*core+.7*jet;
     e*=1.-smoothstep(.768,.996,r);
     vec3 c=mix(vCol.rgb*vec3(1.09,.723,.49),vCol.rgb*vec3(1.,1.33,1.59),core);
     gl_FragColor=vec4(c*e,e*vCol.a);return;
   }else if (vType < 1.5) {                                                                   // spark at impact
-    float ang = atan(q.y, q.x);
-    float spikes = pow(abs(cos(ang * 3.)), 18.) * (1. - r) * 1.6;
-    a = max(exp(-r * r * 9.) * 1.4, spikes) * (1. - smoothstep(.9, 1., r));
+    float hot=exp(-dot(q,q)*12.);
+    a=hot*(1.66+.62*n2(q*8.));
   } else if (vType < 2.5) {                                                                   // shield hex burst
     vec2 grid = vec2(1.0, 1.73205);
     vec2 uv = q * 3.6;
@@ -65,7 +108,7 @@ void main(){
     vec2 cell = abs(dot(h0,h0)<dot(h1,h1) ? h0 : h1);
     float hex = max(cell.x, dot(cell,vec2(.5,.866025)));
     float shatter=step(2.2,vType);
-    float hole=.092+shatter*min(.42,vAge*1.07);
+    float hole=.147+shatter*min(.391,.083+vAge*1.01);
     float ring=smoothstep(hole,hole+.257,r)*(1.-smoothstep(.55,1.,r));
     vec2 id=uv-(dot(h0,h0)<dot(h1,h1)?h0:h1);
     float flake=shatter*smoothstep(.021,.26,vAge);
@@ -91,7 +134,7 @@ void main(){
     float plume=(1.-smoothstep(.28,.94,edge))*(1.-smoothstep(.76,1.,r));
     float billow=.37+1.12*n+.76*max(.0,vCorner.y-.39*vCorner.x)+.21*smoothstep(.5,.76,edge);
     vec3 rgb=vCol.rgb*billow;
-    if(vType<8.5){
+    if(vType<8.16){
       rgb+=vCol.a*vec3(.407,.078,.011)*pow(max(0.,1.-t*3.6),2.)*(1.-n);
     }
     gl_FragColor=vec4(rgb*plume,vCol.a*plume);return;
@@ -158,11 +201,32 @@ class Particles {
     this.mesh.renderOrder = additive ? 20 : 10;
     scene.add(this.mesh);
     this.list = [];this.socket=new THREE.Vector3();
+    this.haze=[];this.exhaust=[];
+  }
+  // The same non-additive billboards that reach the GPU attenuate sight.
+  // Test the segment, so dust beyond the target or below a ledge is harmless.
+  obscures(ax,ay,az,bx,by,bz,tracking=false){
+    if(!this.haze.length)return false;
+    const x=bx-ax,y=by-ay,z=bz-az,len=x*x+y*y+z*z;
+    if(len<.47)return false;
+    let light=1;
+    for(const i of this.haze){
+      const p=this.list[i],u=p.x-ax,v=p.y-ay,w=p.z-az;
+      const k=(u*x+v*y+w*z)/len;
+      if(k<=0||k>=1)continue;
+      const h=v-k*y,d=(u-k*x)**2+(w-k*z)**2+h*h*(p.type===11?10.4:1);
+      const radius=this.data[i*4]*.5;
+      if(d>=radius*radius)continue;
+      const q=Math.min(1,(1-Math.sqrt(d)/radius)*1.19);
+      light*=1-.91*this.col[i*4+3]*q*q*(3-2*q);
+      if(light<(tracking?.125:.235))return true;
+    }
+    return false;
   }
   spawn(p) { if (this.list.length < this.max) this.list.push(p); else this.list[(Math.random() * this.max) | 0] = p; return p; }
   update(dt) {
     let k = 0;
-    const L = this.list;
+    const L = this.list;this.haze.length=0;
     for (let i = 0; i < L.length; i++) {
       const p = L[i];
       // Brief transients must survive their first render even at 20 FPS.
@@ -195,12 +259,34 @@ class Particles {
       const energy = this.additive ? fade : fade * p.a;
       this.col[k * 4] = p.r * energy; this.col[k * 4 + 1] = p.gg * energy; this.col[k * 4 + 2] = p.b * energy; this.col[k * 4 + 3] = (p.a ?? 1) * fade;
       this.data[k * 4] = size; this.data[k * 4 + 1] = p.rot + (p.spin || 0) * p.age; this.data[k * 4 + 2] = p.type;this.data[k * 4 + 3]=t;
+      if(!this.additive&&size>1.14&&energy>.079&&(p.type===3||p.type===8||p.type===11))this.haze.push(k);
       L[k] = p; k++;
     }
-    L.length = k; this.n = k;
+    L.length = k;
+    // Two moving sockets per jet pack. Reuse particle buffers without
+    // allocating particles on every simulation step or adding draw calls.
+    for(const rig of this.exhaust){
+      for(const b of rig.jets){
+        if(k===this.max)break;
+        const m=b.matrixWorld.elements,d=rig.plumeRange,a=rig.plumePower;
+        const w=k*4,i=k*3,l=.94+.026*d;
+        this.pos[i]=m[12]-.076*m[4];
+        this.pos[i+1]=m[13]-.076*m[5];
+        this.pos[i+2]=m[14]-.076*m[6];
+        this.vel[i]=-m[4]*l;this.vel[i+1]=-m[5]*l;this.vel[i+2]=-m[6]*l;
+        this.data[w]=.241+.011*d;this.data[w+1]=rig.t*6.11;
+        this.data[w+2]=12;this.data[w+3]=0;
+        this.col[w]=(rig._ally===false?3.9:.449)*a;
+        this.col[w+1]=(rig._ally===false?.872:2.11)*a;
+        this.col[w+2]=(rig._ally===false?.307:3.61)*a;
+        this.col[w+3]=a;
+        k++;
+      }
+    }
+    this.exhaust.length=0;this.n = k;
     this.mesh.geometry.instanceCount = k;
     this.aPos.needsUpdate = this.aCol.needsUpdate = this.aData.needsUpdate = true;
-    if(this.additive&&k){this.aVel.needsUpdate=true;this.aVel.clearUpdateRanges();this.aVel.addUpdateRange(0,k*3);}
+    if(k){this.aVel.needsUpdate=true;this.aVel.clearUpdateRanges();this.aVel.addUpdateRange(0,k*3);}
     this.aPos.clearUpdateRanges(); this.aPos.addUpdateRange(0, k * 3);
     this.aCol.clearUpdateRanges(); this.aCol.addUpdateRange(0, k * 4);
     this.aData.clearUpdateRanges(); this.aData.addUpdateRange(0, k * 4);
@@ -282,11 +368,11 @@ export class FX {
   P(o) {
     return { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 0, life: 0.3, s0: 0.2, s1: 0.4, r: 1, gg: 1, b: 1, a: 1, rot: Math.random() * 6.28, type: 0, ...o };
   }
-  tracer(a, b, color = 0xffd9a0, width = 0.025, life = 0.06, intensity = 6,ads=-1) {
+  tracer(a, b, color = 0xffd9a0, width = 0.025, life = 0.06, intensity = 6,ads=-1,incoming=false) {
     // A local volley shares the final muzzle point for this frame.
     const start=ads<0?a.clone():a;
     ads=Math.max(0,ads);
-    this.tlist.push({ a:start, b: b.clone(), c: new THREE.Color(color).multiplyScalar(intensity*(1-.39*ads)), w: width*(1-.285*ads), life, age: 0 });
+    this.tlist.push({ incoming,a:start, b: b.clone(), c: new THREE.Color(color).multiplyScalar(intensity*(1-.39*ads)), w: width*(1-.285*ads), life, age: 0 });
     if (this.tlist.length > 256) this.tlist.shift();
   }
   light(p, color = 0xffa050, intensity = 40, life = 0.08, range = 12) {
@@ -300,7 +386,7 @@ export class FX {
     this.add.spawn(this.P({x,y,z,barrel,axis:dir.clone(),life:.052,s0:.674*s,s1:.831*s,
       r:color[0]*7.21,gg:color[1]*7.21,b:color[2]*7.21,type:1.18,ease:.38}));
     this.add.spawn(this.P({x,y,z,barrel,life:.062,s0:.34*s,s1:.588*s,
-      r:2.31,gg:1.243,b:.611,type:0,ease:.716}));
+      r:2.31,gg:1.243,b:.611,type:.2,ease:.716}));
     if(close){
       if(barrel&&distance<16){
         const v=this.tail;
@@ -327,7 +413,7 @@ export class FX {
   }
   impact(p, n, kind = 'sand', local=false, distance=0, secondary=false, box=null,dir=null) {
     // Leave marks only on planar, supported faces and keep their margins inside the edge.
-    if (box && !box.frame?.shell && !box.frame?.cache && !box.frame?.supply && box.frame?.kind!=='sheet' && (kind==='metal'||kind==='concrete') && !['barrel','tower','pole','prop','trunk'].includes(box.kind)) {
+    if (box && box.frame?.kind!=='house'&&box.frame?.kind!=='hangar'&&!box.frame?.broken && !box.frame?.shell && !box.frame?.releaseCase && !box.frame?.cache && !box.frame?.supply && box.frame?.kind!=='sheet' && (kind==='metal'||kind==='concrete') && !['barrel','tower','pole','prop','trunk'].includes(box.kind)) {
       const dx=Math.min(p.x-box.minX,box.maxX-p.x);
       const dy=Math.min(p.y-box.y0,box.y1-p.y);
       const dz=Math.min(p.z-box.minZ,box.maxZ-p.z);
@@ -348,15 +434,22 @@ export class FX {
     const scale=(secondary?.62:1)*(local?1+Math.min(.66,distance*.011):.78);
     const dust=metal?[.31,.30,.29]:loose?[.67,.41,.22]:rock?[.54,.28,.17]:[.49,.46,.42];
     const at={x:p.x+n.x*.038,y:p.y+n.y*.038,z:p.z+n.z*.038};
+    // Steel flashes at the pit. Carry the longer highlights on chips
+    // skating out of the mark, particularly along a grazing shot.
+    const distant=local&&metal?Math.min(1,Math.max(0,(distance-7)*.145)):0;
+    const oblique=metal&&dir?Math.min(0,dir.dot(n)):0;
     if(metal) {
-      this.add.spawn(this.P({...at,life:.091,s0:.52*scale,s1:.16*scale,r:8,gg:3.15,b:.71,type:1}));
-      this.add.spawn(this.P({...at,life:.12,s0:.92*scale,s1:.3,r:1.5,gg:.51,b:.11,type:0}));
+      const core=scale*(.087+near*.176+distant*.101);
+      this.add.spawn(this.P({...at,life:.055+distant*.021,s0:core,s1:.38*core,r:8,gg:3.57,b:1.1,type:1,ease:.43}));
+      this.add.spawn(this.P({...at,life:.074,s0:core*2.27,s1:core*.91,r:.69,gg:.245,b:.061,type:0,ease:.42}));
     }
     const sparks=metal?(secondary?4:local?17:7):loose?0:secondary?1:3;
     for(let i=0;i<sparks;i++){
       const v=this._v.set(n.x+(Math.random()-.5)*2.72,n.y+Math.random()*1.72-.36,n.z+(Math.random()-.5)*2.72).normalize().multiplyScalar(4+Math.random()*9.5);
+      if(distant)v.multiplyScalar(1+.427*distant);
+      if(oblique&&i%4)v.addScaledVector(dir,5.47).addScaledVector(n,-5.47*oblique);
       this.add.spawn(this.P({...at,vx:v.x,vy:v.y,vz:v.z,g:18,drag:3.1,life:.104+Math.random()*.255,
-        s0:.033*scale*near,s1:.005,r:11,gg:3.7+Math.random()*3,b:1,type:10,ricochet:true}));
+        s0:(.033+.013*distant)*scale*near,s1:.005,r:11,gg:3.7+Math.random()*3,b:1,type:10,ricochet:true}));
     }
     for(let i=0;i<(metal||secondary?2:local?8:4);i++){
       const v=this._v.set(n.x+(Math.random()-.5)*1.97,n.y*.81+Math.random()*1.3,n.z+(Math.random()-.5)*1.97).normalize().multiplyScalar(1.3+Math.random()*5);
@@ -400,7 +493,7 @@ export class FX {
     const dx=Math.cos(yaw),dz=-Math.sin(yaw);
     const bias=target?Math.max(-.69,Math.min(.69,((p.x-target.x)*dx+(p.z-target.z)*dz)*2.44)):0;
     const range=player?Math.hypot(p.x-player.x,p.z-player.z):9;
-    const power=(1-sight*.54)*Math.min(1,.61+range*.081);
+    const power=(1-sight*.54)*Math.min(1,.61+range*.081)*(player?.79+.19*sight:1);
     c.multiplyScalar(power);
     const base={x:p.x,y:p.y,z:p.z};
     this.add.spawn(this.P({...base,life:broken?.165:.108,s0:broken?.32:.18,s1:broken?1.04:.62,grow:true,
@@ -412,11 +505,11 @@ export class FX {
       const a=j*2.399+Math.random()*.69,v=(3.41+Math.random()*5.41)*k;
       const side=(Math.cos(a)+.715*bias)*v,vy=Math.sin(a)*v*.693+.91+side*bank;
       const z=(Math.random()-.5)*v*.92;
-      const reach=broken?.13+.094*sight:.024;
+      const reach=broken?.227+sight*(.047+Math.max(0,Math.min(.143,(range-8)*.012))):.04;
       const v0={x:p.x+reach*dx*Math.cos(a),y:p.y+reach*Math.sin(a),z:p.z+reach*dz*Math.cos(a),
         vx:side*dx-dz*z,vy,vz:side*dz+dx*z,g:16.7,drag:3.61};
       if(broken||j<3){
-        this.add.spawn(this.P({...v0,life:(.147+Math.random()*.244)*k,delay:j%4*.0025,s0:(.068+.115*Math.random())*k*(1-.28*sight)*Math.min(1,.76+range*.044)*(broken&&Math.abs(side)>4.1?1.33:1),s1:.014,
+        this.add.spawn(this.P({...v0,life:(.147+Math.random()*.244)*k,delay:j%4*.0025,s0:(.062+.107*Math.random())*k*(1-.24*sight)*Math.min(1,.656+range*.051)*(broken&&Math.abs(side)>4.1?1.33:1),s1:.014,
           type:j%4?8.7+.157*(j%5):9.43,ricochet:true,r:c.r*3.67,gg:c.g*3.67,b:c.b*3.67,spin:Math.random()*19-9.5}));
       }
       if(j%2===0)this.add.spawn(this.P({...v0,life:.119+Math.random()*.112,s0:.029*k,s1:.006,
@@ -490,11 +583,28 @@ export class FX {
       else this.alpha.spawn(this.P({...dir,life:.722+rnd()*.667,s0:.061+rnd()*.145,s1:.038,r:.066,gg:.05,b:.037,a:.978,type:6,spin:17+rnd()*22}));
     }
   }
-  dust(p, n = 6, color = [0.66, 0.5, 0.36], spread = 2.5) {
+  dust(p, n = 6, color = [0.66, 0.5, 0.36], spread = 2.5, span=1) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * 6.28;
-      this.alpha.spawn(this.P({ x: p.x, y: p.y + 0.15, z: p.z, vx: Math.cos(a) * spread, vy: Math.random() * 0.8, vz: Math.sin(a) * spread, drag: 2.2, life: 1 + Math.random() * 0.8, s0: 0.4, s1: 2.2, grow: true, r: color[0], gg: color[1], b: color[2], a: 0.5, type: 3 }));
+      this.alpha.spawn(this.P({ x: p.x, y: p.y + 0.15, z: p.z, vx: Math.cos(a) * spread, vy: Math.random() * 0.8, vz: Math.sin(a) * spread, drag: 2.2, life: (1 + Math.random() * 0.8)*span, s0: 0.4, s1: 2.2*span, grow: true, r: color[0], gg: color[1], b: color[2], a: 0.5, type: 3 }));
     }
+  }
+  jet(rig,range,power){
+    if(range>125||power<.022)return;
+    rig.plumeRange=Math.min(range,69);
+    rig.plumePower=power*(1-THREE.MathUtils.smoothstep(range,82,125));
+    this.add.exhaust.push(rig);
+  }
+  wake(g,x,y,z){
+    const d=this._v.set(x-g.x,y-g.y,z-g.z),at=g.ticks;
+    // Leave the sight line clean before the projectile clears the muzzle.
+    if(at>147||d.lengthSq()<.001)return;
+    const drift=.13*Math.sin(at*1.317);
+    this.alpha.spawn(this.P({x:g.x,y:g.y,z:g.z,axis:d.clone(),grow:true,
+      s0:.192,s1:.588,vy:.138,life:.685,r:1.574,gg:1.619,b:1.661,a:.593,type:13,rot:at}));
+    this.alpha.spawn(this.P({x,y,z,life:.642+drift,drag:1.8,vx:.183+drift,
+      vy:.363+drift,vz:-drift,s0:.296,s1:.922+drift,spin:-1.22,rot:1.7*at,
+      grow:true,r:1.35,gg:1.39,b:1.46,a:.259,type:8.31}));
   }
   trail(p, color, size = 0.6, life = 1.4) {
     this.alpha.spawn(this.P({ x: p.x, y: p.y, z: p.z, vx: (Math.random() - 0.5) * 0.3, vy: 0.2, vz: (Math.random() - 0.5) * 0.3, drag: 1, life, s0: size * 0.6, s1: size * 2.2, grow: true, r: color[0], gg: color[1], b: color[2], a: 0.55, type: 3 }));
@@ -504,7 +614,7 @@ export class FX {
   }
   reset() {
     this.chip = this.chips.count = this.feet.count = this.tracers.count = 0;
-    this.add.list.length = this.alpha.list.length = this.tlist.length = 0;
+    this.alpha.haze.length=this.add.exhaust.length=this.add.list.length = this.alpha.list.length = this.tlist.length = 0;
     for(const p of [this.add,this.alpha])p.mesh.geometry.instanceCount=p.n=0;
     for(const l of this.lights)l.t=l.l.intensity=0;
   }
@@ -540,10 +650,26 @@ export class FX {
       const f = 1 - t.age / t.life;
       const d = this._v.subVectors(t.b, t.a); const len = d.length();
       // travel: segment slides from a to b over life
-      const head = Math.min(1, (t.age / t.life) * 1.6 + 0.35), tail = Math.max(0, head - 0.55);
-      const p0 = this.tail.copy(t.a).addScaledVector(d, tail);
-      q.setFromUnitVectors(forward, d.normalize());
-      m.compose(p0, q, s.set(t.w, t.w, len * (head - tail)));
+      let head=Math.min(1,t.age/t.life*1.6+.35);
+      const tail=Math.max(0,head-.55);
+      d.normalize();
+      // End the visible streak before its end cap expands across the lens.
+      // Only the mesh is shortened. Keep the original flight and hit point.
+      let width=t.w;
+      if(t.incoming){
+        const eye=this.tail.subVectors(camera,t.a),along=eye.dot(d);
+        const range=eye.lengthSq(),cross=range-along*along;
+        // A nearby report still needs a short, thin travel cue.
+        const radius=Math.min(.64,Math.max(.048,.127*range));
+        if(along>0&&cross<radius){
+          head=Math.min(head,(along-Math.sqrt(radius-cross))/len);
+          width*=.41+.59*Math.sqrt(radius/.64);
+          if((head-tail)*len<.045)continue;
+        }
+      }
+      const p0 = this.tail.copy(t.a).addScaledVector(d, tail*len);
+      q.setFromUnitVectors(forward,d);
+      m.compose(p0, q, s.set(width,width,len*(head-tail)));
       this.tracers.setMatrixAt(k, m);
       this.tracers.setColorAt(k, this._c.copy(t.c).multiplyScalar(f));
       L[k] = t; k++;

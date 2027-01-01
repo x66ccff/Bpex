@@ -233,7 +233,8 @@ export function building(W, x, z, y, w, d, h, o = {}) {
       }
     }
   }
-  solid(W, 0, h - 0.36, 0, w, 0.36, d, { kind: 'roof' });
+  // The asphalt skin extends six centimetres above the structural slab.
+  solid(W, 0, h - .36, 0, w, .42, d, { kind: 'roof' });
   for (let i=0;i<floors;i++) {
     const floor = i*H1, ceiling = i===floors-1 ? h : H1;
     W.rooms.push({x,z, w:w/2, d:d/2, y0:y+floor, y1:y+ceiling, lightY:y+ceiling-.64, tint:i?0xb0e3ff:0xffdeb5});
@@ -424,7 +425,7 @@ export function building(W, x, z, y, w, d, h, o = {}) {
     B.sphere(0.09, axn, h + 4.6, azn, 0, 'glow:ff2a14:8');
     W.beacons?.push(local2world(W, axn, h + 4.6, azn));
   }
-  roofs.push({x,z,w:w*.5,d:d*.5,y:y+h,doors:doorSides,link:o.linkSide});
+  roofs.push({x,z,w:w*.5,d:d*.5,y:y+h+.06,doors:doorSides,link:o.linkSide});
   B.pop();
   const lootPts = interiorPts;
   W.loot.push(...lootPts.map((p) => ({ x: p.x, y: p.y, z: p.z, indoor: true })));

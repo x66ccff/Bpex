@@ -1,4 +1,5 @@
-// Static game definitions: legends, weapons, healing items, ring phases, names, colors.
+// Static game definitions: legends, weapons, ring phases, names, colors.
+export const DASH_SPEED=26,DASH_TIME=.226;
 export const LEGENDS = [
   { name: '岚锋', en: 'GALE', role: '突击', roleEn: 'ASSAULT', color: '#ff762c', hex: 0xff762c,
     q: { name: '矢量突进', desc: '沿移动方向高速冲刺约 6 米', cd: 7 },
@@ -10,7 +11,7 @@ export const LEGENDS = [
     lore: '退役侦察兵，峡谷里没有她看不见的东西。' },
   { name: '白鹭', en: 'EGRET', role: '支援', roleEn: 'SUPPORT', color: '#8ef6bb', hex: 0x8ef6bb,
     q: { name: '修复脉冲', desc: '为 22 米内的队友立即修复 45 点护盾', cd: 15 },
-    z: { name: '生命链接', desc: '立即扶起倒地队友，全队持续恢复 10 秒', cd: 68 },
+    z: { name: '生命链接', desc: '扶起全队，自动回血与伤害回甲效率翻倍 10 秒', cd: 68 },
     lore: '战地医师，从不放弃任何一名队友。' },
 ];
 
@@ -34,15 +35,9 @@ export const ORDNANCE = [
   {...WEAPONS[1],name:'赤霄',id:'LS-12',type:'激光重剑',cap:1,delay:.721,dmg:200,pellets:0,loose:true,
     color:'#ff434b',ammo:'光刃',range:2.64,recoil:{...WEAPONS[1].recoil,v:0,h:0}},
 ];
-export const equipped=(p,i=p.gun)=>p.ordnance?ORDNANCE[i?(p.kit||1):0]:WEAPONS[i];
-
-export const MEDS = [
-  { key: 'cells', name: '小电', full: '护盾电池', time: 1.3, hp: 0, sh: 25, color: '#38c8ff' },
-  { key: 'batteries', name: '大电', full: '大型护盾电池', time: 2.2, hp: 0, sh: 125, color: '#2b8cff' },
-  { key: 'syringes', name: '小血', full: '注射器', time: 1.5, hp: 25, sh: 0, color: '#5eff8a' },
-  { key: 'medkits', name: '大血', full: '医疗箱', time: 2.4, hp: 100, sh: 0, color: '#22d86a' },
-  { key: 'phoenix', name: '凤凰', full: '凤凰治疗包', time: 3.2, hp: 100, sh: 125, color: '#c47dff' },
-];
+// World rig slots: AR, SG, rotary, pulse, launcher, blade and free hands.
+export const weaponSlot=(u,i=u.gun)=>u.ordnance?(i?2+(u.kit||1):2):i||0;
+export const equipped=(p,i=p.gun??0)=>p.ordnance?ORDNANCE[i?(p.kit||1):0]:WEAPONS[i];
 
 // [targetRadius, waitSec, closeSec], dps index by phase
 export const RING = [[111, 44, 42], [63, 28, 37], [29, 21, 25], [10, 14, 23], [0, 10, 19]];

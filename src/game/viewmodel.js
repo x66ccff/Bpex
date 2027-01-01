@@ -1,10 +1,12 @@
-// First-person viewmodel: AR-30 "疾隼", SG-08 "碎岩", frag grenade, heal cell and skinned gloved arms.
+import {ignite,ribbon,slash} from '../render/blade.js';
+// First-person viewmodel: AR-30 "疾隼", SG-08 "碎岩", frag grenade and skinned gloved arms.
 // Everything is procedural (GeoBuilder + canvas textures). Hands are skinned to a 17-bone rig and
 // placed every frame by blending "sockets" (Object3Ds parented to weapon parts), forearms auto-aim at elbows.
 import * as THREE from 'three';
 import {muzzleJets,Fumes} from './muzzle.js';
 import {Emitter} from './emitter.js';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import {palmSeat} from '../world/collision.js';
 import { dressHands } from './gloves.js';
 import { GeoBuilder } from '../world/geo.js';
 import { TextureFactory } from '../render/textures.js';
@@ -208,13 +210,12 @@ export class ViewModel {
       const c = w / 2;
       // A low-luminance backing keeps the glass readable against bright terrain.
       for(const border of [true,false]){
-        g.strokeStyle=g.fillStyle=border?'rgba(15,10,13,.61)':'#ff551b';
-        const w=g.lineWidth=border?9.4:4.9;
+        g.strokeStyle=g.fillStyle=border?'rgba(10,7,10,.926)':'#ff631d';
+        const w=g.lineWidth=border?10.96:5.47;
         for(let j=0;j<4;j++){
-          g.beginPath();g.arc(c,c,77,j*HP+.24,(j+1)*HP-.24);g.stroke();
-          g.save();g.translate(c,c);g.rotate(j*HP);g.fillRect(-w/2,-111,w,34);g.restore();
+          g.beginPath();g.arc(c,c,84,j*HP-.348,j*HP+.348);g.stroke();
+          g.save();g.translate(c,c);g.rotate(j*HP);g.fillRect(-w/2,-110,w,26);g.restore();
         }
-        g.beginPath();g.arc(c,c,border?5.64:3.79,0,TAU);g.fill();
       }
     });
     this.reticleMat = new THREE.MeshBasicMaterial({ map: this.reticleTex, color: new THREE.Color(2.52, 2.57, 2.44), transparent: true, blending: THREE.NormalBlending, depthWrite: false, toneMapped: false, fog: false });
@@ -222,9 +223,6 @@ export class ViewModel {
     this.guns = [this.buildAR(), this.buildSG()];
     for (const g of this.guns) { g.root.visible = false; this.rig.add(g.root); }
     this.gren = this.buildGrenade(); this.root.add(this.gren.root);
-    this.heal = this.buildHeal(); this.root.add(this.heal.root);
-    // Keep the point light count constant across gun, heal and grenade poses.
-    this.root.add(this.heal.light);
     this.hands = [this.buildHand(1), this.buildHand(-1)];
     for (const h of this.hands) this.root.add(h.grp);
     // free sockets in camera space
@@ -251,7 +249,7 @@ export class ViewModel {
     this.bounce = new Spring3(150, 11);
     this.recP = new Spring3(420, 30);
     this.recR = new Spring3(380, 26);
-    this.prev = { reload: -1, heal: -1, inspect: -1, punch: -1, throwT: -1 };
+    this.prev = { reload: -1, inspect: -1, punch: -1, throwT: -1 };
     this.rl = this.regrip = null; this.leverT = 9; this.flashT = 9; this.trigT = 9;
     this._P = V3(); this._R = V3(); this._v = V3(); this._v2 = V3(); this._q = new THREE.Quaternion(); this._q2 = new THREE.Quaternion(); this._m = new THREE.Matrix4();
     this._lookQ = new THREE.Quaternion(); this._e = new THREE.Euler();
@@ -278,9 +276,9 @@ export class ViewModel {
     }
     // soft camera-side fill so the faces turned towards the player read in back-lit situations
     const fill = new THREE.DirectionalLight(0xffe7c5,1.17);this.fill=fill;
-    fill.position.set(-1.2,.45,.53); this.root.add(fill);
+    fill.position.set(-1.2,.45,.53); this.E.vmScene.add(fill);
     const rim = new THREE.DirectionalLight(0xc7efff,1.29);
-    rim.position.set(.2,.53,-.83); this.root.add(rim);
+    rim.position.set(.2,.53,-.83); this.E.vmScene.add(rim);
   }
 
   // -------------------------------------------------------------- AR-30 "疾隼"
@@ -709,93 +707,6 @@ export class ViewModel {
     return { root, body, rHold };
   }
 
-  // -------------------------------------------------------------- Bpex heal items (0: Shield Cell, 1: Syringe, 2: Phoenix Kit)
-  buildHeal() {
-    const m = this.mat, C = COL;
-    const root = new THREE.Group(); root.rotation.order = 'YXZ';
-    const light = new THREE.PointLight(0x38c8ff, 0, 1.1, 2);
-    light.position.set(0, 0.04, 0.08);
-    root.add(light);
-
-    // ---- 0: Shield Cell (glowing cyan battery) ----
-    const cell = new THREE.Group();
-    const BC = new GeoBuilder(this.E.M);
-    BC.cyl(0.036, 0.038, 0.026, 0, -0.062, 0, C.steelD, m.gun, { seg: 24 });
-    BC.cyl(0.032, 0.036, 0.012, 0, -0.08, 0, C.steel, m.gun, { seg: 24 });
-    BC.cyl(0.036, 0.036, 0.022, 0, 0.062, 0, C.steelD, m.gun, { seg: 24 });
-    for (let i = 0; i < 4; i++) {
-      BC.push(0, 0, 0, (i / 4) * TAU + 0.4);
-      BC.box(0.011, 0.115, 0.008, 0, 0, 0.034, C.steel, m.gun, { bevel: 0.002 });
-      BC.pop();
-    }
-    BC.cyl(0.037, 0.037, 0.008, 0, -0.044, 0, 0x1b6ea8, m.paint, { seg: 24 });
-    BC.cyl(0.037, 0.037, 0.007, 0, 0.046, 0, 0x1b6ea8, m.paint, { seg: 24 });
-    cell.add(BC.build({ name: 'shieldCell' }));
-    const cellGlow = new THREE.MeshBasicMaterial({ color: 0x38c8ff, toneMapped: false });
-    const cellCore = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.095, 20), cellGlow);
-    cell.add(cellCore);
-    const cellRings = new THREE.Group();
-    for (const yy of [-0.028, 0, 0.028]) {
-      const rg = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.0032, 8, 24), cellGlow);
-      rg.rotation.x = HP; rg.position.y = yy; cellRings.add(rg);
-    }
-    cell.add(cellRings);
-    const cellGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.096, 20, 1, true), m.lens);
-    cell.add(cellGlass);
-    const cellCap = new THREE.Group(); cellCap.position.y = 0.08; cell.add(cellCap);
-    const BCC = new GeoBuilder(this.E.M);
-    BCC.cyl(0.03, 0.033, 0.016, 0, 0, 0, C.steel, m.gun, { seg: 12 });
-    BCC.cyl(0.017, 0.017, 0.008, 0, 0.01, 0, 0x38c8ff, m.glow ? m.glow : 'glow:38c8ff:5', { seg: 16 });
-    cellCap.add(BCC.build());
-    root.add(cell);
-
-    // ---- 1: Syringe (green medical injector with draining fluid & pushing plunger) ----
-    const syr = new THREE.Group();
-    const BS = new GeoBuilder(this.E.M);
-    BS.cyl(0.022, 0.022, 0.022, 0, -0.055, 0, C.steelD, m.gun, { seg: 18 });
-    BS.cyl(0.022, 0.022, 0.018, 0, 0.058, 0, C.steelD, m.gun, { seg: 18 });
-    BS.cyl(0.008, 0.014, 0.028, 0, -0.078, 0, C.steel, m.gun, { seg: 12 });
-    BS.cyl(0.0028, 0.0028, 0.052, 0, -0.115, 0, 0xd8dfe6, m.gun, { seg: 8 }); // needle
-    for (const s of [-1, 1]) BS.box(0.007, 0.11, 0.007, s * 0.022, 0, 0, 0xd8e0dc, m.paint, { bevel: 0.0018 });
-    BS.box(0.062, 0.008, 0.024, 0, 0.064, 0, C.steel, m.gun, { bevel: 0.002 }); // finger flange
-    syr.add(BS.build({ name: 'syringe' }));
-    const syrGlow = new THREE.MeshBasicMaterial({ color: 0x5eff8a, toneMapped: false });
-    const syrFluid = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.017, 0.095, 16), syrGlow);
-    syr.add(syrFluid);
-    const syrGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.021, 0.096, 18, 1, true), m.lens);
-    syr.add(syrGlass);
-    const plunger = new THREE.Group(); plunger.position.y = 0.09; syr.add(plunger);
-    const BP = new GeoBuilder(this.E.M);
-    BP.cyl(0.007, 0.007, 0.085, 0, -0.01, 0, C.steel, m.gun, { seg: 10 });
-    BP.cyl(0.024, 0.022, 0.012, 0, 0.036, 0, 0x38d86a, m.paint, { seg: 14 });
-    plunger.add(BP.build());
-    root.add(syr);
-
-    // ---- 2: Phoenix Kit (unfolding purple-gold core) ----
-    const phx = new THREE.Group();
-    const BPH = new GeoBuilder(this.E.M);
-    BPH.box(0.095, 0.07, 0.052, 0, 0, 0, C.steelD, m.gun, { bevel: 0.012 });
-    BPH.box(0.102, 0.014, 0.056, 0, -0.03, 0, 0xd8a82e, m.paint, { bevel: 0.003 });
-    BPH.box(0.102, 0.014, 0.056, 0, 0.03, 0, 0xd8a82e, m.paint, { bevel: 0.003 });
-    phx.add(BPH.build({ name: 'phoenix' }));
-    const phxGlow = new THREE.MeshBasicMaterial({ color: 0xc47dff, toneMapped: false });
-    const phxCore = new THREE.Mesh(new THREE.OctahedronGeometry(0.032, 1), phxGlow);
-    phx.add(phxCore);
-    const wings = [];
-    for (const s of [-1, 1]) {
-      const wg = new THREE.Group(); wg.position.set(s * 0.05, 0, 0);
-      const BW = new GeoBuilder(this.E.M);
-      BW.box(0.016, 0.085, 0.044, s * 0.012, 0, 0, 0x382848, m.paint, { bevel: 0.004 });
-      BW.box(0.005, 0.062, 0.012, s * 0.022, 0, -0.008, 0xc47dff, 'glow:c47dff:5');
-      wg.add(BW.build()); phx.add(wg); wings.push(wg);
-    }
-    root.add(phx);
-
-    const lHold = sock(root, [-0.052, -0.048, -0.01], { f: [0.65, 0.15, -1], p: [1, 0.1, 0] }, [0, -0.032, -0.055], POSE.hold);
-    const rPress = sock(root, [0.065, 0.038, -0.02], { f: [-0.75, -0.1, -1], p: [-1, -0.2, 0] }, [0, -0.022, -0.048], POSE.open);
-    return { root, light, cell, cellCap, cellGlow, cellRings, syr, syrFluid, syrGlow, plunger, phx, phxCore, phxGlow, wings, lHold, rPress };
-  }
-
   // -------------------------------------------------------------- gloved hand + forearm (skinned)
   buildHand(sd) {
     const m = this.mat, C = COL;
@@ -822,7 +733,7 @@ export class ViewModel {
   // -------------------------------------------------------------- effects
   buildFX() {
     this.flash=muzzleJets();
-    this.light = new THREE.PointLight(0xffa457, 0, 2.5, 2); this.root.add(this.light);
+    this.light = new THREE.PointLight(0xffa457, 0, 2.5, 2); this.E.vmScene.add(this.light);
 
     // brass + shell casings
     const BB = new GeoBuilder(this.E.M);
@@ -897,32 +808,8 @@ export class ViewModel {
     this.rig.add(blade);
     blade.r=sock(blade,[0,0,0],RGRIP,[0,-.026,-.066],POSE.jog);
     blade.l=sock(blade,[0,-.112,0],{f:[.52,.08,-1],p:[1,.04,-.21]},[0,-.026,-.064],POSE.jog);
-    // Cubic light falloff, projected on the moving edge in view space.
-    const v=[],k=[],ix=[];
-    for(const [x,a] of [[-.119,0],[-.067,.393],[-.051,1.384],[-.032,.19],[.014,0]]){
-      const i=v.length/3;
-      v.push(x,.112,.019,x,1.309,.019);k.push(a,0,.036*a,a,0,.036*a);
-      if(i)ix.push(i-2,i-1,i,i-1,i,i+1);
-    }
-    const strip=(v,k,ix)=>{
-      const g=new THREE.BufferGeometry();
-      g.setAttribute('position',new THREE.Float32BufferAttribute(v,3));
-      g.setAttribute('color',new THREE.Float32BufferAttribute(k,3));
-      g.setIndex(ix);
-      const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide,transparent:true,toneMapped:false}));
-      m.frustumCulled=false;m.material.forceSinglePass=true;return m;
-    };
-    for(const q of [-1,1]){
-      const halo=strip(v,k,ix);halo.scale.z=q;blade.add(halo);
-    }
-    const cols=[],idx=[];
-    for(let j=0;j<=13;j++){
-      const s=(1-j/13)**2;
-      for(const a of [.013,.252,.71,1.33])cols.push(a*s,.0006*a*s,.046*a*s);
-      for(let i=j*4;j&&i<j*4+3;i++)idx.push(i-4,i-3,i,i-3,i+1,i);
-    }
-    const t=this.arcMesh=strip(new Float32Array(cols.length),cols,idx);t.visible=false;this.root.add(t);
-    this.history=[];
+    ignite(blade);
+    this.arcMesh=ribbon(this.root);
     this.edgeLight=new THREE.Object3D();
     this.edgeLight.position.set(-.067,.258,.043);
     blade.add(this.edgeLight);
@@ -976,9 +863,9 @@ export class ViewModel {
       }
       const push=c.stop?1-ss(c.contact,c.contact+.129,t):0;
       z+=push*.023;
-      this.edgeLight.intensity=.121+.35*press+.31*push;
+      this.edgeLight.intensity=.224+.39*press+.335*push;
     }else{
-      this.edgeLight.intensity=.127;
+      this.edgeLight.intensity=.219+.041*Math.sin(this.time*7.6);
       if(insp>=0){
         const q=win(insp,.048,.34,1.36,1.95);
         x-=q*.144;y-=q*.073;rx+=.49*q;rz+=.474*q;ry+=q*.615;
@@ -986,22 +873,6 @@ export class ViewModel {
     }
     P.x+=x-.145;P.y+=y+.148;P.z+=z+.37;
     R.x+=rx-.03;R.y+=ry-.06;R.z+=rz;
-  }
-  sweep(c,t){
-    const strip=this.arcMesh,p=this.history;
-    if(!c||c.age<.079||c.age>.346){strip.visible=false;p.length=0;return}
-    const m=this.blade.matrixWorld.elements;
-    p.unshift([t,m.slice()]);
-    while(t-p.at(-1)[0]>.108||p.length>14)p.pop();
-    const pos=strip.geometry.attributes.position;
-    for(let j=0;j<14;j++){
-      const e=p[Math.min(p.length-1,j)][1];
-      for(let k=0;k<4;k++){
-        const q=[.142,.56,1.17,1.319][k];
-        pos.setXYZ(j*4+k,e[12]+q*e[4]-.05*e[0],e[13]+q*e[5]-.05*e[1],e[14]+q*e[6]-.05*e[2]);
-      }
-    }
-    pos.needsUpdate=true;strip.visible=p.length>1;strip.material.opacity=.72*(1-ss(.206,.339,c.age));
   }
   launcher(gun){
     const m=this.mat,b=new GeoBuilder(this.E.M),c=new GeoBuilder(this.E.M);
@@ -1130,6 +1001,67 @@ export class ViewModel {
   }
 
   // -------------------------------------------------------------- per-frame
+  // Match the projected wrists of the in-world skeleton to the narrower
+  // viewmodel camera before pulling them back onto the weapon.
+  letGo(model,cam){
+    this.st.hol=.738;this.st.gm=0;
+    this.withdraw=[13,9].map((i,j)=>{
+      const h=V3().setFromMatrixPosition(model.bones[i].matrixWorld).applyMatrix4(cam.matrixWorldInverse);
+      if(h.z>-.055)return h.set(j?-.19:.19,-.21,-.338);
+      const k=.177/(-h.z*Math.tan(cam.fov*Math.PI/360));
+      return h.set(clamp(k*h.x,-.225,.225),clamp(k*h.y,-.258,.048),-.348);
+    });
+  }
+
+  // The gloves and lights can outlive the drawn weapon. Hold a palm
+  // on the actual floor for the loaded portion of each alternating pull.
+  crawl(p,dt,time){
+    if(!!this.palms!==!!p){
+      this.palms=!!p;
+      const group=p?this.E.vmScene:this.root;
+      this.light.intensity=0;
+      for(const h of this.hands){group.add(h.grp);h.contact=null}
+    }
+    if(!p)return;
+    const cam=this.E.camera,vm=this.E.vmCamera;
+    if(vm.fov!==54){vm.fov=54;vm.updateProjectionMatrix()}
+    this.handSwap=this.fingerRelease=0;
+    this.trigT=1;
+    this.fill.intensity=damp(this.fill.intensity,this.E.inShade?1.71:1.08,10,dt);
+    const age=time-p.downAt;
+    const impact=Math.sin(PI*ss(0,.463,age));
+    const lens=.5095/Math.tan(cam.fov*PI/360);
+    const back=p.rejoin&&this.withdraw?1-ss(.022,.192,time-(p.rejoin.at??time)):0;
+    if(!back)this.withdraw=null;
+    for(let j=0;j<2;j++){
+      const h=this.hands[j],sign=h.sd,o=this.running[j];
+      const beat=(p.crawl/TAU+j*.5)%1;
+      const flight=ss(.366,.968,beat);
+      const reach=Math.sin(flight*PI)*p.drag;
+      const v=palmSeat(this._v,p,j,reach,impact);
+      v.y=clamp(v.y,p.y-.147,p.y+.29)+.081;
+      if(!h.contact||!p.ground||v.distanceToSquared(h.contact)>.71)h.contact=v.clone();
+      const blend=1-p.drag*(1-flight);
+      h.contact.lerp(v,blend);
+      v.copy(h.contact);
+      v.y+=.157*reach+.051*impact+.009*Math.sin(time*4.5+j);
+      v.applyMatrix4(cam.matrixWorldInverse);
+      const depth=.401+.051*reach+.017*Math.cos(beat*TAU);
+      const scale=depth*lens/Math.max(.143,-v.z);
+      const x=sign*clamp(sign*v.x*scale,.156,.308);
+      const y=clamp(v.y*scale,-.31,-.058);
+      o.position.set(x,y,-depth);
+      if(back)o.position.lerp(this.withdraw[j],back);
+      basisQ([-sign*(.064+.061*reach),-.15-.47*Math.sin(cam.rotation.x)+.179*reach,-1],
+        [-sign*(.159+.487*reach),-1,-.18],o.quaternion);
+      o.updateMatrixWorld(true);
+      h.grp.visible=true;
+      const grip=clamp(reach*.594+impact*.348+back*.706,0,1);
+      this.solveHand(h,[[o,1-grip,POSE.open],[o,grip,POSE.catch]],
+        this._v.set(sign*.389,-.313,.014),0);
+    }
+  }
+
   update(dt, s) {
     const ev = this.ev; ev.length = 0;
     dt = clamp(dt || 0, 0, 0.05);
@@ -1168,19 +1100,19 @@ export class ViewModel {
     }
     const ads = sat(s.ads || 0), k = 1 - ads;
     const speed = s.speed || 0, step = s.step || 0, grounded = s.grounded !== false;
-    const reload = s.reload ?? -1, swap = s.swap || 0, heal = s.heal ?? -1, insp = s.inspect ?? -1, punch = s.punch ?? -1, throwT = s.throwT ?? -1;
+    const reload = s.reload ?? -1, swap = s.swap || 0, insp = s.inspect ?? -1, punch = s.punch ?? -1, throwT = s.throwT ?? -1;
     const ammo = lowering ? (this.prevCount??0) : s.ammo??0;
     const cap=lowering ? (isAR?30:8) : s.cap??(isAR?30:8);
     this.prevCount=ammo;
 
     // ---- smoothed locomotion states
-    st.spr = damp(st.spr, s.sprint && reload < 0 && heal < 0 && insp < 0 && ads < 0.4 ? 1 : 0, 9, dt);
+    st.spr = damp(st.spr, s.sprint && reload < 0 && insp < 0 && ads < 0.4 ? 1 : 0, 9, dt);
     st.slide = damp(st.slide, s.slide || 0, 12, dt);
     st.crouch = damp(st.crouch, s.crouch ? 1 : 0, 10, dt);
     st.move = damp(st.move, grounded ? clamp(speed / 6.5, 0, 1.4) : 0, 8, dt);
     st.air = damp(st.air, grounded ? 0 : 1, 5, dt);
     st.gm = approach(st.gm, s.grenade ? 1 : 0, dt / 0.34);
-    st.hol = s.fired?0:approach(st.hol, s.holster ? 1 : 0, dt / (s.holster?.223:.161));
+    st.hol = s.reseat!=null?.68*s.reseat:s.fired?0:approach(st.hol, s.holster ? 1 : 0, dt / (s.holster?.223:.161));
     if (!!s.crouch !== st.prevCrouch) { this.bounce.v.x -= 0.22; this.bounce.v.y -= 0.5; st.prevCrouch = !!s.crouch; }
     if (!grounded && st.prevGround) { this.bounce.v.x -= 0.3; this.bounce.v.y += 0.6; }
     st.prevGround = grounded;
@@ -1226,7 +1158,7 @@ export class ViewModel {
     P.y -= (0.022*st.slide + 0.007*st.crouch)*k; P.x -= 0.012*st.slide*k; R.z += (0.32*st.slide - 0.03*st.crouch)*k;
     // Arms lag the take-off impulse, separate in free fall and square back
     // up before landing. Suppress the pose for ADS, fire and scripted moves.
-    const floating=!s.cable&&!s.mantle&&!s.flare&&reload<0&&heal<0&&insp<0&&punch<0;
+    const floating=!s.cable&&!s.mantle&&!s.flare&&reload<0&&insp<0&&punch<0;
     const vz=floating&&!grounded?clamp((s.vertical||0)/8,-1,1):0;
     st.lag=damp(st.lag||0,vz,grounded?23:12,dt);
     const jump=k*(floating?1:0)*(1-st.gm)*(1-st.slide);
@@ -1268,8 +1200,15 @@ export class ViewModel {
       P.y-=.093*m; P.x+=.034*m; P.z+=.049*m;
       R.x-=.68*m;R.y-=.093*m;R.z-=.445*m;
     }
+    if(s.shove){
+      const {w,sign,hand,age}=s.shove;
+      P.y-=w*(hand?.059:.265);
+      P.z+=.057*w;P.x+=w*.047*sign;
+      R.x-=w*((hand?.301:.557)+(hand?.123:.242)*Math.cos(age*12));
+      R.z+=sign*w*(hand?.416:.781);R.y-=(hand?.218:.41)*sign*w;
+    }
     const vault=s.mantle||0;
-    R.x-=vault*.55; R.z+=vault*.28; P.y-=vault*.116;
+    R.x-=vault*.55; R.z+=vault*.28; P.y-=vault*.391;
     // SG lever cycle after a shot
     let lev = 0;
     if (!isAR) {
@@ -1387,7 +1326,7 @@ export class ViewModel {
       else {G.lshell.visible=false;G.door.position.copy(G.gate)}
       // On a trigger interruption, let the stock seat before the support
       // hand curls around the grip. Keep aim, recoil and fire timing live.
-      if(swap>.14||heal>=0||punch>=0||s.holster||s.grenade||insp>=0)this.regrip=null;
+      if(swap>.14||punch>=0||s.holster||s.grenade||insp>=0)this.regrip=null;
       const b=this.regrip;
       if(b){
         const t=b.age+=dt,w=1-ss(0,isAR?.069:.084,t);
@@ -1443,82 +1382,12 @@ export class ViewModel {
       basisQ([0.25 - 0.2 * j, 0.15 - 0.1 * j, -1], [0.2 + 0.6 * j, -1, 0.1], this.fist.quaternion);
       if (crossed(pv.punch, p, 0.26)) { ev.push('punch'); this.bounce.v.y += 0.8; }
     }
-    // ---- heal (Bpex 5-item: 0 小电, 1 大电, 2 小血, 3 大血, 4 凤凰)
-    let gunDown = 0, healOn = false;
-    if (heal >= 0) {
-      const p = heal, ht = s.healType ?? 0;
-      const isShield = ht === 0 || ht === 1, isHp = ht === 2 || ht === 3, isBig = ht === 1 || ht === 3;
-      gunDown = Math.max(gunDown, ss(0, 0.12, p) * (1 - ss(0.88, 1, p)));
-      const dv = ss(0.1, 0.24, p) * (1 - ss(0.8, 0.92, p));
-      healOn = p >= 0.1 && p < 0.9;
-      const H = this.heal, R0 = H.root;
-      R0.visible = dv > 0.002;
-      H.cell.visible = isShield; H.syr.visible = isHp; H.phx.visible = ht === 4;
-      const pulse = 0.85 + 0.15 * Math.sin(T * (14 + p * 22));
-      if (isShield) {
-        R0.position.set(0.0, -0.075 - 0.30 * (1 - dv), -0.37 + 0.06 * (1 - dv));
-        H.cell.scale.setScalar(isBig ? 1.24 : 1.0);
-        const twist = ss(0.24, 0.38, p), surge = ss(0.35, 0.85, p);
-        R0.rotation.set(0.22 - 0.1 * twist + Math.sin(T * 2.5) * 0.018, -0.18 + twist * 0.15, 0.08 + Math.sin(T * 1.8) * 0.015);
-        R0.position.y += -0.014 * win(p, 0.26, 0.32, 0.38, 0.48);
-        H.cellCap.rotation.y = -2.2 * twist;
-        H.cellCap.position.y = 0.08 + 0.018 * surge;
-        H.cellRings.rotation.y = T * (2 + surge * (isBig ? 12 : 8));
-        const glow = (.94 + 2.15 * surge) * pulse;
-        H.cellGlow.color.setRGB((isBig ? 0.14 : 0.22) * glow, (isBig ? 0.56 : 0.82) * glow, 1.0 * glow);
-        H.light.color.setHex(isBig ? 0x2288ff : 0x38c8ff); H.light.intensity = dv * (.048 + .132 * surge) * pulse;
-      } else if (isHp) {
-        R0.position.set(0.01, -0.068 - 0.30 * (1 - dv), -0.36 + 0.06 * (1 - dv));
-        H.syr.scale.setScalar(isBig ? 1.2 : 1.0);
-        const jab = ss(0.22, 0.32, p), inject = ss(0.34, 0.82, p);
-        R0.rotation.set(0.28 + 0.12 * jab, -0.25, 0.48 - 0.1 * jab);
-        R0.position.y -= 0.02 * jab;
-        H.plunger.position.y = 0.095 - 0.068 * inject;
-        H.syrFluid.scale.y = Math.max(0.08, 1 - inject * 0.88);
-        H.syrFluid.position.y = -0.047 * (1 - H.syrFluid.scale.y);
-        const glow = (1.1 + 2.4 * (1 - inject * 0.3)) * pulse;
-        H.syrGlow.color.setRGB((isBig ? 0.12 : 0.2) * glow, 1.0 * glow, (isBig ? 0.38 : 0.48) * glow);
-        H.light.color.setHex(isBig ? 0x22d86a : 0x5eff8a); H.light.intensity = dv * (.056 + .112 * jab) * pulse;
-      } else {
-        R0.position.set(0.0, -0.072 - 0.30 * (1 - dv), -0.38 + 0.06 * (1 - dv));
-        const open = ss(0.22, 0.44, p), surge = ss(0.32, 0.86, p);
-        R0.rotation.set(0.28 + Math.sin(T * 2.2) * 0.02, Math.sin(T * 1.4) * 0.04, 0);
-        H.wings[0].rotation.z = open * 0.65; H.wings[1].rotation.z = -open * 0.65;
-        H.phxCore.rotation.y = T * (3 + surge * 10); H.phxCore.rotation.x = T * 2.2;
-        const glow = (1.12 + 2.6 * surge) * pulse;
-        H.phxGlow.color.setRGB(0.82 * glow, 0.42 * glow, 1.0 * glow);
-        H.light.color.setHex(0xc47dff); H.light.intensity = dv * (.065 + .154 * surge) * pulse;
-      }
-      H.light.position.set(0,.04,.08).applyQuaternion(R0.quaternion).add(R0.position);
-      if (crossed(pv.heal, p, 0.34)) ev.push('heal');
-      if (crossed(pv.heal, p, 0.80)) ev.push('healDone');
-    } else { this.heal.root.visible = false; this.heal.light.intensity = 0; }
-    // Lower the muzzle while checking a casualty. A held rescue uses the
-    // injector low and to the side so that the casualty stays in view.
-    const aid=s.rescue>=0;
-    st.attend=damp(st.attend||0,s.assist&&ads<.05&&!healOn&&reload<0?1:0,s.assist?11:28,dt);
+    // Lower the muzzle while checking a casualty. The paired character
+    // animation owns both sets of hands until the weapon hand-off.
+    let gunDown = 0;
+    st.attend=damp(st.attend||0,s.assist&&ads<.05&&reload<0?1:0,s.assist?11:28,dt);
     if(st.attend>.001){
       P.y-=.122*st.attend;P.x+=.033*st.attend;R.x-=.281*st.attend;
-    }
-    st.rescue=approach(st.rescue||0,aid?1:0,dt/(aid?.251:.169));
-    let dressing=false;
-    if(st.rescue>0&&!healOn&&!s.fired){
-      const H=this.heal,u=st.rescue,p=aid?s.rescue:1,lift=ss(.3,1,u);
-      const press=ss(.192,.31,p),ease=ss(.815,.962,p),flow=ss(.24,.868,p);
-      gunDown=Math.max(gunDown,ss(0,.6,u));
-      dressing=u>.3;
-      healOn=dressing;
-      H.root.visible=dressing;
-      H.syr.visible=true;H.phx.visible=H.cell.visible=false;
-      H.syr.scale.setScalar(1);
-      H.root.position.set(-.141-.039*press+.032*ease,-.185-.286*(1-lift)-.031*press+.018*ease+.006*Math.sin(T*4.7),-.353-.061*press+.043*ease);
-      H.root.rotation.set(-.19+.28*press-.175*ease,-.443,.707-.298*press+.068*Math.sin(T*2.16));
-      H.plunger.position.y=.095-.068*flow;
-      H.syrFluid.scale.y=1-.876*flow;
-      H.syrFluid.position.y=-.047*(1-H.syrFluid.scale.y);
-      const glow=1.78+.63*Math.sin(T*12);
-      H.syrGlow.color.setRGB(.14*glow,glow,.603*glow);
-      H.light.position.copy(H.root.position);H.light.color.setHex(0x5effb5);H.light.intensity=.073*lift;
     }
     // Lower the outgoing weapon before the model changes below frame.
     // A short upward settle finishes just as the buffered trigger can fire.
@@ -1530,7 +1399,15 @@ export class ViewModel {
     }
     // ---- grenade / holster lowering
     const gm = st.gm;
-    gunDown = Math.max(gunDown, ss(0, 0.5, gm), ss(0,.56,st.hol));
+    // Lift from the sling in one continuous arc. Keep the muzzle moving
+    // through the bottom of the frame while the right hand closes first.
+    const rise=s.reseat;
+    if(rise!=null){
+      const a=rise*(.24+rise*(1.66-.9*rise)),b=a*(1-.283*wall);
+      P.x+=.061*a;P.y-=.174*b;P.z+=.028*a;
+      R.x-=.338*b;R.z-=.456*a;R.y-=.093*a;
+      if(edge){R.x-=.79*a;P.y-=.324*a}
+    }else gunDown = Math.max(gunDown, ss(0, 0.5, gm), ss(0,.56,st.hol));
     if (gunDown > 0) { P.y -= 0.34 * gunDown; P.z += 0.06 * gunDown; R.x -= 0.75 * gunDown; R.z -= 0.25 * gunDown; }
 
     this.rig.position.copy(P);
@@ -1567,7 +1444,7 @@ export class ViewModel {
 
     this.root.updateMatrixWorld(true);
 
-    if(this.blade)this.sweep(edge&&this.rig.visible&&s.cut,T);
+    if(this.blade)slash(this.arcMesh,this.blade,edge&&this.rig.visible&&s.cut,T);
     // The collimator lies on the camera ray, even when the sight housing recoils.
     if (isAR) {
       const r=G.reticle, inv=G.sightInverse.copy(G.root.matrixWorld).invert();
@@ -1584,9 +1461,7 @@ export class ViewModel {
     }
     // ================= hands
     const rList = [], lList = [];
-    if (healOn) {
-      rList.push([this.heal.rPress, 1, POSE.open]); lList.push([this.heal.lHold, 1, POSE.hold]);
-    } else if (gm >= 0.5 && st.hol < 0.5) {
+    if (gm >= 0.5 && st.hol < 0.5) {
       rList.push([this.gren.rHold, 1 - openR, POSE.frag], [this.gren.rHold, openR, POSE.open]);
       lList.push([this.lowL, 1 - wAimL, POSE.relax], [this.aimL, wAimL, POSE.open]);
     } else if(edge){
@@ -1603,7 +1478,7 @@ export class ViewModel {
     }
     // The support hand disengages, turns palm-first then meets the new grip.
     this.handSwap=0;
-    if(swap>.153&&st.hol<.25&&!healOn&&gm<.4){
+    if(swap>.153&&st.hol<.25&&gm<.4){
       const release=win(swap,.162,.472,.713,.981),turn=ss(.86,.27,swap);
       this.handSwap=swap;
       const o=this.running[1];
@@ -1613,7 +1488,8 @@ export class ViewModel {
       for(const item of lList)item[1]*=1-release;
       lList.push([o,release,POSE.catch]);
     }
-    if(st.hol>0&&!dressing){
+    if(!st.hol||s.holster||s.fired)this.withdraw=null;
+    if(st.hol>0){
       const stride=sat(st.move*.85),reach=ss(.26,1,st.hol);
       for(let j=0;j<2;j++){
         const obj=this.running[j],sd=j?-1:1, list=j?lList:rList;
@@ -1622,11 +1498,34 @@ export class ViewModel {
           -.232-.204*(1-reach)+.06*pump+.012*stride+.009*Math.sin(T*2.1+sd)+lift-.017*st.slide,
           -.337-.059*pump-.014*stride+.01*Math.cos(step-.4)*stride);
         basisQ([-sd*(.12+.15*pump),.62+.12*pump,-1],[-sd*.75,-.99-.22*pump,-.37],obj.quaternion);
+        const fold=!this.withdraw?0:rise==null?ss(.081,.635,st.hol):j?ss(.155,.786,rise):ss(.54,.978,rise);
+        if(fold){
+          obj.position.lerp(this.withdraw[j],fold);
+          basisQ([-sd*.246,.53*fold,-1],[-sd*.54,-.88,-.48],obj.quaternion);
+        }
         obj.updateMatrixWorld();
-        const f=ss(.25,.7,st.hol);
+        const f=rise!=null?fold:Math.max(fold,ss(.25,.7,st.hol));
         for(const item of list)item[1]*=1-f;
         const spread=sat(st.air*.78+st.slide*.85);
-        list.push([obj,f*(1-spread),POSE.jog],[obj,f*spread,POSE.relax]);
+        list.push([obj,f*(1-spread),fold>.26?POSE.catch:POSE.jog],[obj,f*spread,POSE.relax]);
+      }
+    }
+    // Let go of the jet controls, brace in the slipstream, then take the
+    // pistol grip before the support hand wraps around the front guard.
+    if(s.brace>.43){
+      const z=s.brace,extend=ss(6.31,5.33,z),curl=ss(4.82,2.29,z);
+      for(let j=0;j<2;j++){
+        const sd=j?-1:1,list=j?lList:rList,o=this.running[j];
+        const w=j?ss(.43,2.53,z):ss(2.56,4.37,z);
+        const swing=ss(1.39,4.65,z);
+        o.position.set(sd*(.444-extend*.172-curl*.089),
+          -.34+extend*(j?.214:.191)-.069*curl-.029*swing+(j?.009:-.009),
+          -.25-.108*extend+(j?-.056:.027)*curl-.026*swing);
+        basisQ([-sd*(.156+.312*curl),.16+.22*swing-.103*curl,-1],
+          [-sd*(.272+.462*curl),-.951,-.364+.29*curl],o.quaternion);
+        o.updateMatrixWorld(true);
+        for(const item of list)item[1]*=1-w;
+        list.push([o,w*(1-curl),POSE.open],[o,w*curl,POSE.catch]);
       }
     }
     // Tactical commands are non-blocking. The weapon stays on the right
@@ -1636,7 +1535,7 @@ export class ViewModel {
     if(cast&&s.time-cast.t<1.1){
       const {id,ult}=cast,jet=id===0&&!ult;
       phase=sat((s.time-cast.t)/(jet?.31:ult?.897:.624));
-      if(ads>.14||healOn||reload>=0||insp>=0||punch>=0||swap>.072||grenVis||s.fired||s.mantle>.22)st.recall=cast;
+      if(ads>.14||reload>=0||insp>=0||punch>=0||swap>.072||grenVis||s.fired||s.mantle>.22)st.recall=cast;
       let amp=win(phase,0,.237,.614,1);
       if(st.recall===cast)amp=0;
       st.show=damp(st.show||0,amp,amp>.001?39:31,dt);
@@ -1685,12 +1584,36 @@ export class ViewModel {
         lList.push([brake.left,grip,POSE.jog]);
       }
     }
+    // Project the planted palms from the world onto the viewmodel. The
+    // second hand reaches for the next grip while the first bears weight.
+    if(s.climb&&vault>.001){
+      const c=s.climb,pr=this.E.vmCamera.projectionMatrix.elements;
+      const lip=c.y+c.h;
+      for(let j=0;j<2;j++){
+        const side=j?-1:1,o=this.running[j],list=j?lList:rList;
+        const f=c.step+j*.5,n=Math.floor(f),beat=f-n;
+        const pull=ss(.341,.857,beat),arc=Math.sin(Math.PI*pull)*(1-c.curl);
+        const h=lerp(c.y+1.942+1.41*(n+pull-.5*j),lip+.033,c.curl);
+        const grip=ss(lip-.154,lip+.167,h+c.lift*.81),spread=side*(.298+.043*arc);
+        const q=this._v.set(c.px-c.nz*spread,Math.min(lip+.019,h),c.pz+c.nx*spread).project(this.E.camera);
+        const depth=.393-arc*.064;
+        const vis=q.z>1||q.z<0?0:1-ss(.88,1.48,Math.abs(q.y));
+        const z=lerp(-.326,-depth,vis);
+        o.position.set(side*lerp(.169,clamp(side*q.x*depth/pr[0]+.036,.152,.24),vis),
+          lerp(-.227,clamp(q.y*depth/pr[5]-.061,-.21,.102),vis)-.089*(1-vault),z);
+        basisQ([side*.073-.054,.977-grip*.824,-.275-.646*grip],[-side*.162,-.295-.71*grip,-1+.76*grip],o.quaternion);
+        o.updateMatrixWorld(true);
+        const a=ss(.035+.138*(1-j),.764+.131*(1-j),vault),curl=(1-arc)*(.101+.698*grip);
+        for(const q of list)q[1]*=1-a;
+        list.push([o,a*(1-curl),POSE.open],[o,a*curl,POSE.catch]);
+      }
+    }
     const elbowR = this._v.set(lerp(0.3, 0.18, ads), lerp(-0.45, -0.4, ads), lerp(0.05, 0.12, ads));
     this.solveHand(this.hands[0], rList, elbowR, 0);
     const elbowL = this._v.set(lerp(-0.24, -0.15, ads), lerp(-0.52, -0.46, ads), lerp(-0.14, -0.04, ads));
     this.solveHand(this.hands[1], lList, elbowL, this._arcL || 0);
     this.projector.update(this.hands[1],cast,phase,cast&&(cast.ult||cast.id)?wave:0);
-    const handsVis = st.hol>.24 || !(gunDown >= .985 && !grenVis && !healOn);
+    const handsVis = st.hol>.24 || !(gunDown >= .985 && !grenVis);
     for (const h of this.hands) h.grp.visible = handsVis;
 
     // ================= effects
@@ -1710,7 +1633,7 @@ export class ViewModel {
     const fov = lerp(54, G.fovAds, ads);
     if (Math.abs(fov - this.E.vmCamera.fov) > 1e-3) { this.E.vmCamera.fov = fov; this.E.vmCamera.updateProjectionMatrix(); }
 
-    pv.reload = reload; pv.heal = heal; pv.inspect = insp; pv.punch = punch; pv.throwT = throwT;
+    pv.reload = reload; pv.inspect = insp; pv.punch = punch; pv.throwT = throwT;
     return ev;
   }
 
@@ -1845,7 +1768,7 @@ export class ViewModel {
     // the driver to compile another set of shaders on the first draw.
     if(this.blade.visible&&this.rig.visible){
       this.edgeLight.getWorldPosition(this.light.position);
-      this.light.color.setHex(0xff1424);this.light.distance=.91;
+      this.light.color.setHex(0xff1123);this.light.distance=1.24;
       this.light.intensity=this.edgeLight.intensity;return;
     }
     this.light.distance=2.5;

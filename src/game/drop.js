@@ -5,11 +5,11 @@ import { G, toast, banner } from './state.js';
 import { settings } from '../core/settings.js';
 import { down, hit, input } from '../core/input.js';
 import { GeoBuilder } from '../world/geo.js';
-import { topAt, raycast, moveUnit, floorAt, footSurface } from '../world/collision.js';
+import { topAt, query, raycast, moveUnit, floorAt, footSurface } from '../world/collision.js';
 import { freeSpot } from './ai.js';
 import { clamp, lerp, damp } from '../core/math.js';
 
-const SHIP_Y = 112, Z0 = 160, SPEED = 32, AUTO_JUMP = 9.6;
+const EXIT_Y=109, SHIP_Y=EXIT_Y+9, Z0 = 160, SPEED = 32, AUTO_JUMP = 9.6;
 const _v = new THREE.Vector3();
 
 export function buildShip(M) {
@@ -120,6 +120,34 @@ export function buildShip(M) {
   return g;
 }
 
+// Test the swept width of the last part of the glide, not just the
+// centre of the landing site. On a close pass turn earlier, then brake.
+const obstacles=[];
+function trackDrop(u,k,g){
+  const a=u.routeAir,ss=THREE.MathUtils.smoothstep;
+  const w=1-ss(k,.374,a.end);
+  const e=1-(1-k)**1.72*w;
+  const arc=211*k*k*(1-k)**2*w,flare=45*k**1.56*(1-k)**2.29*a.span;
+  const f=k+(1-k)*.47*ss(k,.76,1);
+  return _v.set(lerp(u.fx,u.goal.x,e)+arc*a.bx+flare*a.x,lerp(EXIT_Y-.06,g,f),lerp(u.fz,u.goal.z,e)+arc*a.bz+flare*a.z);
+}
+function planDrop(u){
+  const a=u.routeAir;
+  for(const q of [1,.73,.4,.14,0]){
+    a.end=.657+.12*q;a.span=q;
+    let v=trackDrop(u,.48,u.touch),clear=true;
+    for(let i=25;i<=50&&clear;i++){
+      const x=v.x,z=v.z;
+      v=trackDrop(u,i*.02,u.touch);
+      const l=Math.min(x,v.x)-.48,r=Math.max(x,v.x)+.48,b=Math.min(z,v.z)-.48,t=Math.max(z,v.z)+.48;
+      for(const m of query(l,b,r,t,obstacles)){
+        if(!m.ghost&&m.y1>Math.max(v.y-.48,u.touch+.48)&&r>m.minX&&l<m.maxX&&b<m.maxZ&&t>m.minZ){clear=false;break}
+      }
+    }
+    if(clear)return;
+  }
+}
+
 export function initDrop() {
   const ship = G.drop?.ship || buildShip(G.E.M);
   if (!ship.parent) G.E.scene.add(ship);
@@ -134,14 +162,61 @@ export function initDrop() {
   G.drop = { pilot, phase: 'ship', t: 0, ship, sx: 0, sz: Z0, camYaw: -.58, camPitch: -.40, landT: 0 };
   const P = G.player;
   P.air = true; P.x = 0; P.y = SHIP_Y; P.z = Z0; P.yaw = 0; P.pitch = -0.6;
-  // bot release schedule
+  // The two side exits have separate queues. Send the leftmost
+  // destination out of the left slot so the wingmen fan apart.
+  const ports=[[],[]];
   for (const sq of G.squads) {
     if (sq === G.my) continue;
     const cz = sq.reduce((a, u) => a + u.goal.z, 0) / sq.length;
-    const rel = clamp((Z0 - cz) / SPEED, 0.3, AUTO_JUMP - 0.4) + Math.random() * 0.6;
-    for (const u of sq) { u.release = rel; u.air = true; u.x = 0; u.y = SHIP_Y; u.z = Z0; if (u.char) u.char.setVisible(false); }
+    const cx=sq.reduce((x,u)=>x+u.goal.x,0)/sq.length;
+    // Some squads leave early and carry speed forward, others double
+    // back from the far side of the crossing. One draw per team.
+    const bias=Math.random()-.5;
+    const rel=clamp((Z0-cz)/SPEED+bias*4.1,.31,AUTO_JUMP-.4);
+    ports[+(cx>=0)].push({rel,sq,cx,cz,bias});
+  }
+  for(const [side,lane] of ports.entries()){
+    let next=.31;
+    lane.sort((a,b)=>a.rel-b.rel);
+    for(const [order,{rel,sq,cx,cz,bias}] of lane.entries()){
+      const release=Math.max(next,Math.min(rel,AUTO_JUMP-.13-(lane.length-order-1)*.315));
+      next=release+.315;
+      const angle=Math.atan2((side?6:-6)-cx,Z0-SPEED*release+4.3-cz);
+      const bend=Math.sin(sq[0].team*2.4+bias*3.1);
+      const axis=angle+bend*1.55;
+      const wings=[...sq].sort((a,b)=>a.goal.x-b.goal.x);
+      wings.forEach((u,i)=>{
+        u.air=true;u.x=0;u.y=SHIP_Y;u.z=Z0;u.release=release;
+        u.fx=(side?6.15:-6.15)+(i-1)*3.21;
+        u.fz=Z0-SPEED*release+4.3+(i===1?0:1.84);
+        u.touch=topAt(u.goal.x,u.goal.z);
+        const x=u.goal.x-cx,z=u.goal.z-cz,w=.78/(3+Math.hypot(x,z));
+        u.routeAir={bx:Math.cos(angle)*bend,bz:-Math.sin(angle)*bend,
+          x:Math.sin(axis)+x*w,z:Math.cos(axis)+z*w,scan:(i-1)*.82,bank:0};
+        planDrop(u);
+        u.flyT=undefined;
+        if(u.char)u.char.root.rotation.z=0;
+        u.char?.setVisible(false);
+      });
+    }
   }
   for (const u of G.my) if (u !== P) { u.air = true; if (u.char) u.char.setVisible(false); }
+}
+
+// Look ahead along the dive before the feet cross a roof edge. The visual
+// flare may lead the altimeter, but it never steers the collision capsule.
+function approach(D,P,alt,vy,dt){
+  let target=Math.min(15,alt);
+  if(P.y<50){
+    for(let t=.034;t*13<target;t+=.051){
+      const h=floorAt(P.x+P.vx*t,P.z+P.vz*t,P.y-vy*t+.34);
+      target=Math.min(target,Math.max(P.y-h,t*13));
+    }
+  }
+  const prev=D.t-D.jumpT<dt*1.1?target:D.viewAlt??target;
+  // Hold first person once the hands come up, even on a narrow ledge.
+  const next=clamp(target,prev-Math.max(vy+3.6,16)*dt,prev+2.2*dt);
+  return D.viewAlt=P.ground?0:Math.min(prev<6.31?prev:15,next);
 }
 
 export function updateDrop(dt) {
@@ -172,8 +247,7 @@ export function updateDrop(dt) {
     P.yaw = cam.rotation.y; // keep heading for jump
     D.left = AUTO_JUMP - D.t;
     if ((hit('KeyE') && !G.ui.map) || D.t >= AUTO_JUMP) jump();
-    G.A?.setShipHum(1);
-    return;
+    else {G.A?.setShipHum(1);return}
   }
   G.A?.setShipHum(Math.max(0, 1 - (D.t - D.jumpT) * 0.5));
   if (D.phase === 'dive') {
@@ -188,40 +262,54 @@ export function updateDrop(dt) {
     const vy=lerp(4.8,10+Math.max(0,-P.pitch)*5.5,THREE.MathUtils.smoothstep(before,1.2,11));
     P.vx=(cy*e*.8-sy*iF)*s;P.vz=(-sy*e*.8-cy*iF)*s;
     P.vy=-vy;P.ground=false;P.blockedX=P.blockedZ=false;
-    moveUnit(P,dt,.4,168);
+    moveUnit(P,D.t===D.jumpT?0:dt,.4,168);
     const alt=Math.max(0,P.y-floorAt(P.x,P.z,P.y));
     D.alt=alt;
     P.diveSpeed=Math.hypot(P.vx,P.vz,vy);
-    G.A?.setSkydive(clamp((P.diveSpeed - 6) / 16, 0, 1));
+    G.A?.setSkydive(clamp((P.diveSpeed - 6) / 16, 0, 1),e-P.lookDX*.35/Math.max(.01,dt));
     // camera
     // Chase the wing leader until the final flare. Keep the camera out of terrain.
-    const flight=THREE.MathUtils.smoothstep(alt,3.5,13);
+    const view=approach(D,P,alt,vy,dt);
+    const estimate=view<14.99?view:Math.max(view,P.y-G.groundAt(P.x,P.z));
+    const prev=D.t-D.jumpT<dt*1.1?estimate:D.indicated??estimate;
+    D.indicated=P.ground?0:clamp(estimate,prev-(1.83*vy+6)*dt,prev);
+    const flight=THREE.MathUtils.smoothstep(view,3.5,13);
     const since=D.t-D.jumpT;
     const chase=(4.25+Math.min(1,since*.85)*.84)*flight;
     // Level the view gradually over the braking arc. Look input still
     // steers the raw dive vector. The last frame is also the first aim pose.
-    const level=THREE.MathUtils.smoothstep(alt,.08,5.65);
+    const level=THREE.MathUtils.smoothstep(view,.08,5.65);
     const aim=lerp(Math.max(-.245,P.pitch*.147),P.pitch,level);
     cam.position.set(P.x,P.y+1.65-.03*level,P.z);
     _v.set(sy*Math.cos(P.pitch),-Math.sin(P.pitch)+.11,cy*Math.cos(P.pitch)).normalize();
-    const space=Math.max(0,raycast(cam.position,_v,chase+.22)-.22);
+    // Pass the right shoulder while braking. The pilot leaves frame on the
+    // left and the hands come up from the corners of the same camera.
+    const pass=(1-THREE.MathUtils.smoothstep(chase,.72,3.81))*THREE.MathUtils.smoothstep(chase,0,.97);
+    _v.multiplyScalar(chase);
+    _v.x+=cy*.738*pass;_v.y+=.145*pass;_v.z-=sy*.738*pass;
+    const boom=_v.length();
+    if(boom>0)_v.divideScalar(boom);
+    const space=boom?Math.max(0,raycast(cam.position,_v,boom+.22)-.22):0;
     cam.position.addScaledVector(_v,space);
     const pilot=D.pilot;
-    pilot.setVisible(space>1.35);
-    if(space>1.35){
+    const seen=space>.718&&chase>.61;
+    pilot.setVisible(seen);
+    if(seen){
       pilot.root.position.set(P.x,P.y,P.z);
       pilot.root.rotation.set(0,P.yaw,-.13*e,'YXZ');
-      pilot.update(dt,{air:true,vy:-vy,skydive:flight,jet:true,lod:0});
-      for (const side of [-1,1]) {
-        const c=G.legend===0?[3.2,1.24,.38]:G.legend===1?[.28,2.6,3.9]:[.56,3.4,1.9];
-        _v.set(P.x+cy*.19*side+sy*.24,P.y+1.16,P.z-sy*.19*side+cy*.24);
-        if(Math.random()<dt*60)G.FX.glow(_v,c,.18,.14,1);
-      }
+      pilot.s.sky=Math.min(pilot.s.sky,.095+1.61*flight);
+      pilot.update(dt,{air:true,vy:-vy,skydive:flight,jet:flight>.38,lod:0});
+      G.FX.jet(pilot,0,.828*THREE.MathUtils.smoothstep(flight,.25,.68));
     }
     cam.rotation.set(aim,P.yaw,(Math.sin(D.t*1.3)*.015-e*.05)*level);
-    cam.fov=damp(cam.fov,lerp(settings.fov,84+clamp(vy-10,0,8),level),6,dt);
+    const aperture=lerp(settings.fov,84+clamp(vy-10,0,8),level);
+    cam.fov=since<.24&&!D.reentry
+      ? lerp(D.exitFov,aperture,THREE.MathUtils.smootherstep(since,0,.24))
+      : damp(cam.fov,aperture,6,dt);
     cam.updateProjectionMatrix();cam.updateMatrixWorld();
-    D.ready=alt<2.85&&!P.ground;
+    const hands=view<6.31&&!P.ground;
+    if(hands&&!D.ready)G.A?.airBrake();
+    D.ready=hands;
     // trail for formation mates + speed lines
     if (Math.random() < dt*16) G.FX.trail(_v.set(P.x + (Math.random() - 0.5) * 3, P.y - 2.5, P.z + (Math.random() - 0.5) * 3), [0.75, 0.8, 0.85], 0.4, 0.6);
     // teammates hold formation
@@ -244,12 +332,26 @@ export function updateDrop(dt) {
 function jump() {
   const D = G.drop, P = G.player;
   D.phase = 'dive'; D.jumpT = D.t;
-  P.x = 0 + (Math.random() - 0.5) * 2; P.z = D.sz + 12; P.y = SHIP_Y - 3;
+  G.banner=null;
+  D.exitFov=G.E.camera.fov;
+  P.x = 0 + (Math.random() - 0.5) * 2; P.z = D.sz + 12; P.y = EXIT_Y;
   P.pitch = clamp(G.E.camera.rotation.x, -1.24, -0.24);
   P.yaw = G.E.camera.rotation.y;
   G.A?.dropJump();
-  toast('W A S D 调整航向  ·  视角向下加速  ·  低空自动制动', 3);
-  G.my.forEach((u, i) => { if (u !== P) { u.x = P.x; u.z = P.z; u.y = P.y; if (u.char) u.char.setVisible(true); } });
+  D.passes=0;D.lastPass=-1;
+  // Cut below the extended ramp with three clear silhouettes. The
+  // release altitude stays independent of hull and chase-camera clearance.
+  const cy=Math.cos(P.yaw),sy=Math.sin(P.yaw);
+  G.my.forEach((u,i)=>{
+    const rig=u===P?D.pilot:u.char;
+    if(rig)Object.assign(rig.s,{sky:.67,jet:.63,air:0});
+    if(u===P)return;
+    const side=i===1?1:-1;
+    u.x=P.x+cy*2.84*side-sy*3.7;
+    u.z=P.z-sy*2.84*side-cy*3.7;
+    u.y=P.y-1.61;
+    rig?.setVisible(true);
+  });
 }
 
 function land() {
@@ -264,7 +366,7 @@ function land() {
   D.ready=false;
   D.pilot.setVisible(false); D.phase = '';
   G.banner = null;
-  G.A?.land(.38,footSurface(P)); G.A?.setSkydive(0);G.A?.setShipHum(0);
+  G.A?.landing(footSurface(P,true),Math.hypot(P.vx,P.vz)); G.A?.setSkydive(0);G.A?.setShipHum(0);
   G.FX.dust(_v.set(P.x, P.y, P.z), 10);
   if (G.ping) G.ping.until = Math.max(G.ping.until, G.t + 21);
   if(D.reentry){
@@ -284,9 +386,13 @@ function land() {
 function skyPose(u, dt, jet) {
   if (!u.char) return;
   u.char.root.position.set(u.x, u.y, u.z);
-  u.char.root.rotation.y = u.yaw;
-  u.char.update(dt, { speed: 0, moveAngle: 0, air: true, vy: -12, skydive: u.y - topAt(u.x, u.z) > 9 ? 1 : 0.3, jet, down: false, aimPitch: 0, firing: false, lod: Math.hypot(u.x - G.player.x, u.z - G.player.z, u.y-G.player.y) < (u.char.far?24:29) ? 0 : 1 });
-  if (u.y-topAt(u.x,u.z)>1.26&&Math.random() < dt*27) G.FX.trail(_v.set(u.x, u.y + 0.8, u.z), u.team === 0 ? [0.45, 0.75, 0.95] : [0.95, 0.55, 0.35], 0.5, 1.2);
+  u.char.root.rotation.set(0,u.yaw,u.routeAir?.bank||0);
+  const clearance=u.y-topAt(u.x,u.z);
+  const distance=Math.hypot(u.x-G.player.x,u.z-G.player.z,u.y-G.player.y);
+  const dive=.12+.88*THREE.MathUtils.smoothstep(clearance,2,17);
+  u.char.update(dt, { speed: 0, moveAngle: 0, air: true, vy: -12, skydive:dive, jet, down: false, aimPitch: 0, firing: false, lod: distance < (u.char.far?24:29) ? 0 : distance<80?1:2 });
+  G.FX.jet(u.char,distance,dive*(u.team?.88:.66));
+  if (clearance>1.26&&Math.random() < dt*14) G.FX.trail(_v.set(u.x, u.y + 0.8, u.z), u.team === 0 ? [0.45, 0.75, 0.95] : [0.95, 0.55, 0.35], 0.5, 1.2);
 }
 
 // airborne bots (enemy squads after release, teammates after the player lands)
@@ -304,22 +410,52 @@ function updateLateBots(dt) {
         u.y=g;u.air=u.dropAfter=false;u.ground=true;u.fireTimer=.96;
         u.vx=u.vy=u.vz=0;u.arrival=G.t;
         u.char.root.position.set(u.x,u.y,u.z);
-        G.A?.contact(u,footSurface(u),'fall');
+        G.A?.contact(u,footSurface(u,true),'fall');
       }else skyPose(u,dt,true);
       continue;
     }
     if (!D || D.t < u.release) continue;
-    if (u.flyT === undefined) { u.flyT = 0; u.fx = 0; u.fz = Z0 - SPEED * u.release; if (u.char) u.char.setVisible(true); }
-    u.flyT += dt;
-    const k = Math.min(1, u.flyT / 8.8);
-    const e = 1 - Math.pow(1 - k, 1.6);
-    const gx = u.goal.x, gz = u.goal.z;
-    u.x = lerp(u.fx, gx, e); u.z = lerp(u.fz, gz, e);
-    const g = topAt(u.x, u.z);
-    u.y = lerp(SHIP_Y, g, k);
-    u.yaw = Math.atan2(-(gx - u.fx), -(gz - u.fz));
+    if(u.flyT===undefined){
+      u.flyT=0;
+      if(u.char)Object.assign(u.char.s,{sky:.65,jet:.72,air:0});
+    }
+    const ax=u.x,ay=u.y,az=u.z;
+    u.flyT+=dt;
+    const k=Math.min(1,u.flyT/8.8);
+    const path=u.routeAir,ss=THREE.MathUtils.smoothstep;
+    const gx=u.goal.x,gz=u.goal.z;
+    const g=k>=.85?topAt(gx,gz):u.touch;
+    const route=trackDrop(u,k,g);
+    u.x=route.x;u.z=route.z;
+    u.vx=(u.x-(u.flyT>dt?ax:u.fx))/dt;
+    u.vz=(u.z-(u.flyT>dt?az:u.fz))/dt;
+    // Reach clear air over the chosen landing site before the final flare.
+    // A roof passing below a glider must never jerk the entire path upwards.
+    let y=route.y;
+    if(k<.85&&y<35)y=Math.max(y,topAt(u.x,u.z)+1);
+    u.y=Math.max(y,u.flyT>dt?u.y-18.7*dt:y);
+    // Bank with the velocity, then turn to cover separate flanks.
+    const heading=k<.81&&u.vx*u.vx+u.vz*u.vz>.04?Math.atan2(-u.vx,-u.vz):Math.atan2(path.x,path.z)+ss(k,.823,.993)*path.scan;
+    const gap=heading-u.yaw,turn=Math.atan2(Math.sin(gap),Math.cos(gap));
+    u.yaw=u.flyT<=dt?heading:u.yaw+clamp(turn*(1-Math.exp(-9.6*dt)),-3.7*dt,3.7*dt);
+    path.bank=u.flyT<=dt?0:damp(path.bank,clamp(turn*1.42,-.54,.54),7.8,dt)*(1-ss(k,.834,.995));
     const dP = Math.hypot(u.x - P.x, u.z - P.z);
-    if (dP < 160) { u.char?.setVisible(true); skyPose(u, dt, true); } else if (u.char) u.char.setVisible(false);
-    if (k >= 1) { u.air = false; u.ground = true; u.y = g; u.vx = u.vy = u.vz = 0; u.fireTimer = 1 + Math.random(); }
+    // Cue the nearest pass once per squad. Pan follows relative motion,
+    // including the change in bearing when a diver crosses the pilot.
+    if(D.phase==='dive'&&!D.reentry&&u.flyT>dt&&dP<21&&
+        !(D.passes&(1<<u.team))&&D.t-D.lastPass>.57){
+      const dx=u.x-P.x,dy=u.y-P.y,dz=u.z-P.z;
+      const vx=u.vx-P.vx,vy=(u.y-ay)/dt-P.vy,vz=u.vz-P.vz;
+      const v=Math.hypot(vx,vy,vz),dist=Math.hypot(dP,dy);
+      const at=-(dx*vx+dy*vy+dz*vz)/(v*v+.001);
+      if(v>7&&dist<19.5&&at>-.34&&at<.29){
+        D.passes|=1<<u.team;D.lastPass=D.t;
+        const pan=t=>clamp(1.51*((dx+vx*t)*Math.cos(P.yaw)-(dz+vz*t)*Math.sin(P.yaw))/
+          Math.max(2,Math.hypot(dx+vx*t,dz+vz*t,dy+vy*t)),-.92,.92);
+        G.A?.flyBy(dist,v,pan(0),pan(.52));
+      }
+    }
+    u.char?.setVisible(true);skyPose(u,dt,true);
+    if (k >= 1 && u.y<=g+.01) { if(u.char)u.char.root.rotation.z=0;u.routeAir=null;u.air = false; u.ground = true; u.y = g; u.vx = u.vy = u.vz = 0; u.fireTimer = 1 + Math.random(); }
   }
 }

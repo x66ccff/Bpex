@@ -14,6 +14,7 @@ export function groundDamage(scene,terrain,cover){
   }
   rock.setAttribute('color',colors);rock.computeVertexNormals();
   const chunks=new THREE.InstancedMesh(rock,new THREE.MeshStandardMaterial({roughness:.92,vertexColors:true}),capacity);
+  chunks.setColorAt(0,new THREE.Color());
   chunks.frustumCulled=false;chunks.count=0;chunks.receiveShadow=true;scene.add(chunks);
   const disc=new THREE.CircleGeometry(1,9),up=new THREE.Vector3(0,0,1),normal=new THREE.Vector3();
   const shade=new THREE.BufferAttribute(new Float32Array(disc.attributes.position.count*3).fill(1),3);

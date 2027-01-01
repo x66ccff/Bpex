@@ -115,14 +115,76 @@ export function settlePose(c,state){
   if(dy>.001){hip.position.y+=Math.min(dy,.51);hip.updateMatrixWorld(true)}
 }
 
-// A dropped weapon must stay on the same side of a parapet as the hand.
-export function settleGun(pos,q,p){
-  if(!freeAt(pos.x,pos.z,.184,p.y)||Math.abs(landingFloor(pos.x,pos.z,p.y)-p.y)>.488){
-    pos.x=p.x+(pos.x-p.x)*.317;pos.z=p.z+(pos.z-p.z)*.317;
+// A receiver can fit on a tread while the barrel crosses the next
+// riser. Prefer a flat footprint. Turn along the ledge or draw closer
+// to the body when the first resting place would cross a solid.
+const bed=[],along=[.565,.411,.228,.104,0,-.162,-.314,.116,-.031];
+const cross=[.045,.047,.044,.04,0,.047,.021,-.143,.094];
+function fitGun(pos,q,p){
+  query(p.x-2.2,p.z-2.2,p.x+2.2,p.z+2.2,bed);
+  normal.set(0,0,-1).applyQuaternion(q);
+  const start=Math.atan2(normal.x,normal.z),dx=pos.x-p.x,dz=pos.z-p.z;
+  let best=1e5,X=pos.x,Z=pos.z,H=p.y,A=0,nx=0,nz=0;
+  for(const scale of [1,.693,.39,.134])for(let j=0;j<11;j++){
+    const a=j===0?0:Math.ceil(j*.5)*(j&1?.323:-.323);
+    const cost=(1-scale)*1.381+Math.abs(a)*.412;
+    if(cost>=best)break;
+    const x=p.x+scale*dx,z=p.z+scale*dz;
+    const u=Math.sin(start+a),v=Math.cos(start+a);
+    let lo=1e4,hi=-1e4,front,back,center;
+    for(let i=0;i<along.length;i++){
+      const tx=x+u*along[i]+v*cross[i],tz=z+v*along[i]-u*cross[i];
+      let h=ground(tx,tz);
+      const r=i===0?.04:.065;
+      for(const b of bed){
+        if(b.ghost||b.broken||b.y1<=h||b.y0>p.y+.452||tx+r<=b.minX||tx-r>=b.maxX||
+            tz+r<=b.minZ||tz-r>=b.maxZ)continue;
+        if(b.noFloor||b.y1>p.y+.488){h=100;break}
+        h=b.y1;
+      }
+      if(i===0)front=h;
+      if(i===4)center=h;
+      if(i===6)back=h;
+      hi=Math.max(hi,h);lo=Math.min(lo,h);
+    }
+    const score=cost+Math.abs(hi-p.y)*1.415+Math.max(0,hi-lo-.076)*18;
+    if(score>=best)continue;
+    const slope=clamp((front-back)/.879,-.412,.412);
+    best=score;X=x;Z=z;H=center;A=a;nx=-u*slope;nz=-v*slope;
   }
-  pos.y=landingFloor(pos.x,pos.z,p.y,.079)+.049;
-  normal.set(-slope(pos.x,pos.z,p.y,.321,0),1,-slope(pos.x,pos.z,p.y,0,.321)).normalize();
-  q.premultiply(tilt.setFromUnitVectors(up,normal));
+  normal.set(nx,1,nz).normalize();
+  q.premultiply(turn.setFromAxisAngle(up,A)).premultiply(tilt.setFromUnitVectors(up,normal));
+  pos.set(X,Math.abs(H-p.y)<.716?H+.049:p.y+.049,Z);
+}
+export function settleGun(pos,q,p,state){
+  let site=state.resting;
+  if(!site||site.at.distanceToSquared(p)>.09){
+    fitGun(pos,q,p);
+    state.resting={at:p.clone(),p:pos.clone(),q:q.clone()};
+  }else{pos.copy(site.p);q.copy(site.q)}
+}
+
+// A muzzle and the end of the stock can span two different treads.
+// Clear the high end with a small pitch correction, then support the
+// receiver as well. All values are in the rifle bone's local coordinates.
+const offset=new THREE.Vector3();
+function lift(p,q,y,front){
+  offset.set(0,front?.045:.018,front?-.558:.24).applyQuaternion(q);
+  return landingFloor(p.x+offset.x,p.z+offset.z,y,.016)+.032-offset.y-p.y;
+}
+export function restRifle(p,q,y){
+  p.y=Math.max(p.y,landingFloor(p.x,p.z,y,.053)+.046);
+  for(const d of [-.31,-.16,.115,.279,.418]){
+    offset.set(0,.04,-d).applyQuaternion(q);
+    p.y=Math.max(p.y,landingFloor(p.x+offset.x,p.z+offset.z,y,.025)+.034-offset.y);
+  }
+  const a=Math.max(0,lift(p,q,y,true)),b=Math.max(0,lift(p,q,y,false));
+  if(!(a+b))return;
+  if(Math.abs(a-b)>.004){
+    normal.set(0,0,-1).applyQuaternion(q).cross(up).normalize();
+    q.premultiply(turn.setFromAxisAngle(normal,clamp((a-b)*1.67,-.302,.302)));
+  }
+  p.y+=Math.max(0,lift(p,q,y,true),lift(p,q,y,false));
 }
 
 // Slide the segment round its parent along a wall. Intersect the circle
