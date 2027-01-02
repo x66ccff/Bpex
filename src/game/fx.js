@@ -26,6 +26,8 @@ void main(){
     p=side*position.y*iData.x*(iData.z>12.5?1.0:.38+uv.x);
     vCorner=vec2(iData.y,length(d)/max(.25,-mv.z));
   }else if(iData.z>10.5)p.y*=.31;
+  else if(iData.z>5.5&&iData.z<6.5)
+    p*=min(1.,.079*max(.01,-mv.z)/max(iData.x,.0001));
   if(iData.z>1.1&&iData.z<1.5){
     // Foreshortening of a gas jet: nearly round head-on, a short cone
     // with its root on the brake from an oblique view.
@@ -48,11 +50,21 @@ void main(){
     // Project actual spark velocity for a short, foreshortened streak.
     vec2 v=(modelViewMatrix*vec4(iVel,0.)).xy;
     vec2 dir=v/max(length(v),.0001);
+    float thick=iData.x;
     float d=min(length(v)*(iData.z>9.5?.021:.012),.68);
-    p=dir*(position.x*(d+iData.x)-d*.25)+vec2(-dir.y,dir.x)*position.y*iData.x;
+    if(iData.z>9.5){
+      d=min(d,.141*max(.01,-mv.z));
+      thick=min(thick,.013*max(.01,-mv.z));
+      vCol.rgb*=smoothstep(.041,.176,-mv.z);
+    }
+    p=dir*(position.x*(d+thick)-d*.25)+vec2(-dir.y,dir.x)*position.y*thick;
   }
   mv.xy += p;
   gl_Position = projectionMatrix * mv;
+  // Shield debris uses the otherwise idle corner varying for its
+  // projected offset from the reticle, in units of half screen height.
+  if((iData.z>1.5&&iData.z<2.5)||(iData.z>8.5&&iData.z<9.5)||(iData.z>10.1&&iData.z<10.5))
+    vCorner=mv.xy*projectionMatrix[1][1]/max(.01,-mv.z);
 }`;
 const PFS = /* glsl */ `
 varying vec4 vCol; varying vec2 vUv; varying float vType; varying float vAge; varying vec2 vCorner;
@@ -113,7 +125,7 @@ void main(){
     vec2 id=uv-(dot(h0,h0)<dot(h1,h1)?h0:h1);
     float flake=shatter*smoothstep(.021,.26,vAge);
     ring*=1.-flake*smoothstep(.14,.54,h12(id)+vAge*.51);
-    a=(smoothstep(.414,.49,hex)*.94+.05)*ring;
+    a=(smoothstep(.414,.49,hex)*.94+.05)*ring*mix(.33,1.,smoothstep(.023,.109,length(vCorner)));
   } else if (vType < 3.5) {                                                                   // smoke / dust
     float n = n2(q * 2.5 + vCol.a * 7.) * .6 + n2(q * 5. + 3.) * .4;
     a=(1.-smoothstep(.16,1.,r+(n-.5)*.73))*(1.-smoothstep(.696,.989,r))*.9;
@@ -140,6 +152,7 @@ void main(){
     gl_FragColor=vec4(rgb*plume,vCol.a*plume);return;
   } else if(vType>9.5) {
     a=(1.-smoothstep(.02,1.,abs(q.y)))*(1.-smoothstep(.76,1.,r*.41+.66*abs(q.x)))*(.66+.44*q.x);
+    if(vType>10.1)a*=mix(.282,1.,smoothstep(.031,.119,length(vCorner)));
   } else if(vType>8.5) {
     // A flaked sliver of ceramic armour. Its cut faces catch the light
     // independently, shrinking to an edge as the shard tumbles.
@@ -150,6 +163,7 @@ void main(){
     float edge=max(max(q.x+(.62+cut)*q.y,-q.x+.32*q.y),-q.y-.34);
     if(vType<9.41)edge=max(edge, max(q.y-.186-cut*.82,-.48*q.x-.86*q.y-.08+cut));
     float tr=(1.-smoothstep(.49,.61,edge))*(1.-smoothstep(.88,.98,r));
+    tr*=mix(.318,1.,smoothstep(.032,.112,length(vCorner*vec2(1.19,.81))));
     float bevel=smoothstep(.319,.51,edge);
     vec3 result=vCol.rgb*(.29+.28*step(q.x,-q.y)+bevel)+vec3(.721,.829,1.)*(bevel+.71*step(.398,q.x))*vCol.a;
     gl_FragColor=vec4(result*tr,tr*vCol.a);return;
@@ -224,7 +238,7 @@ class Particles {
     return false;
   }
   spawn(p) { if (this.list.length < this.max) this.list.push(p); else this.list[(Math.random() * this.max) | 0] = p; return p; }
-  update(dt) {
+  update(dt,eye) {
     let k = 0;
     const L = this.list;this.haze.length=0;
     for (let i = 0; i < L.length; i++) {
@@ -252,9 +266,17 @@ class Particles {
         }
       }
       const size = p.s0 + (p.s1 - p.s0) * (p.grow ? 1 - (1 - t) * (1 - t) : t);
-      const fade = p.fadeIn ? Math.min(1, t / p.fadeIn) * (1 - t) : (1 - t) * (1 - t * (p.ease ?? 0));
+      let fade = p.fadeIn ? Math.min(1, t / p.fadeIn) * (1 - t) : (1 - t) * (1 - t * (p.ease ?? 0));
+      // A sheet of grit close to the lens fills a huge solid angle.
+      // Bound its density after the initial chip, on both the rendered
+      // billboard and the AI sight test. Blast smoke has its own mass.
+      if(p.powder&&eye){
+        const d=(eye.x-p.x)**2+(eye.y-p.y)**2+(eye.z-p.z)**2;
+        const film=1-THREE.MathUtils.smoothstep(d,0,7.53*size*size+.97);
+        fade*=1-film*(.789+.097*THREE.MathUtils.smoothstep(p.age,0,.167));
+      }
       if(p.axis){this.vel[k*3]=p.axis.x;this.vel[k*3+1]=p.axis.y;this.vel[k*3+2]=p.axis.z}
-      if (p.type===5||p.type===10) { this.vel[k*3]=p.vx; this.vel[k*3+1]=p.vy; this.vel[k*3+2]=p.vz; }
+      if (p.type===5||p.type>9.5&&p.type<10.5) { this.vel[k*3]=p.vx; this.vel[k*3+1]=p.vy; this.vel[k*3+2]=p.vz; }
       this.pos[k * 3] = p.x; this.pos[k * 3 + 1] = p.y; this.pos[k * 3 + 2] = p.z;
       const energy = this.additive ? fade : fade * p.a;
       this.col[k * 4] = p.r * energy; this.col[k * 4 + 1] = p.gg * energy; this.col[k * 4 + 2] = p.b * energy; this.col[k * 4 + 3] = (p.a ?? 1) * fade;
@@ -429,21 +451,22 @@ export class FX {
         this.chips.instanceMatrix.needsUpdate=true;
       }
     }
-    const metal=kind==='metal', loose=kind==='sand', rock=kind==='rock';
+    const metal=kind==='metal', loose=kind==='sand', rock=kind==='rock', wood=kind==='wood';
     const near=local?Math.min(1,.27+distance*.061):.77;
+    const chipped=kind==='concrete'&&local&&(box?.frame?.kind==='wreck'||box?.slab);
     const scale=(secondary?.62:1)*(local?1+Math.min(.66,distance*.011):.78);
-    const dust=metal?[.31,.30,.29]:loose?[.67,.41,.22]:rock?[.54,.28,.17]:[.49,.46,.42];
+    const dust=wood?[.58,.304,.117]:metal?[.31,.30,.29]:loose?[.67,.41,.22]:rock?[.54,.28,.17]:[.49,.46,.42];
     const at={x:p.x+n.x*.038,y:p.y+n.y*.038,z:p.z+n.z*.038};
     // Steel flashes at the pit. Carry the longer highlights on chips
     // skating out of the mark, particularly along a grazing shot.
     const distant=local&&metal?Math.min(1,Math.max(0,(distance-7)*.145)):0;
     const oblique=metal&&dir?Math.min(0,dir.dot(n)):0;
     if(metal) {
-      const core=scale*(.087+near*.176+distant*.101);
+      const core=Math.min(scale*(.087+near*.176+distant*.101),local?.018+distance*.069:2);
       this.add.spawn(this.P({...at,life:.055+distant*.021,s0:core,s1:.38*core,r:8,gg:3.57,b:1.1,type:1,ease:.43}));
       this.add.spawn(this.P({...at,life:.074,s0:core*2.27,s1:core*.91,r:.69,gg:.245,b:.061,type:0,ease:.42}));
     }
-    const sparks=metal?(secondary?4:local?17:7):loose?0:secondary?1:3;
+    const sparks=metal?(secondary?4:local?17:7):loose||wood?0:secondary?1:3;
     for(let i=0;i<sparks;i++){
       const v=this._v.set(n.x+(Math.random()-.5)*2.72,n.y+Math.random()*1.72-.36,n.z+(Math.random()-.5)*2.72).normalize().multiplyScalar(4+Math.random()*9.5);
       if(distant)v.multiplyScalar(1+.427*distant);
@@ -457,14 +480,22 @@ export class FX {
       this.alpha.spawn(this.P({...at,vx:v.x,vy:v.y,vz:v.z,g:17,drag:1.47,life:.26+Math.random()*.36,
         ricochet:true,spin:Math.random()*37-18,s0:(.036+.06*Math.random())*scale,s1:.008,r:dust[0]*k,gg:dust[1]*k,b:dust[2]*k,type:6}));
     }
+    if(wood&&!secondary){
+      for(let i=0;i<(local?9:4);i++){
+        const v=2.1+Math.random()*5.78,k=.46+Math.random()*.52;
+        this.alpha.spawn(this.P({...at,vx:n.x*v+Math.random()*4-2,vy:n.y*v+Math.random()*6.37-1.33,
+          vz:n.z*v+Math.random()*4-2,g:18,drag:1.66,life:.38+Math.random()*.37,ricochet:true,
+          spin:27* Math.random()-13,s0:(.047+Math.random()*.048)*scale,s1:.023,r:k,gg:.6*k,b:.22*k,type:6}));
+      }
+    }
     if (loose&&!secondary) {
       for(let i=0;i<(local?6:2);i++){
         const a=i*2.399, v=.57+Math.random()*1.56;
         this.alpha.spawn(this.P({...at,vx:Math.cos(a)*v,vy:.85+Math.random()*2.62,vz:Math.sin(a)*v,
-          drag:2.65,g:1.44,life:.36+Math.random()*.53,s0:.197*scale,s1:.72*scale,grow:true,r:.602,gg:.37,b:.154,a:.89,type:8}));
+          drag:2.65,g:1.44,life:.36+Math.random()*.53,s0:.197*scale,s1:.72*scale,grow:true,r:.602,gg:.37,b:.154,a:.89,type:8,powder:true}));
       }
     }
-    if(!metal&&local&&!secondary){
+    if(!metal&&!wood&&local&&!secondary){
       const oblique=dir?Math.min(0,dir.dot(n)):0;
       const forward=this._v.copy(dir||n).addScaledVector(n,-oblique).normalize();
       for(let i=0;i<9;i++){
@@ -473,17 +504,17 @@ export class FX {
           vz:(forward.z+n.z)*k+Math.random()*3.4-1.7,g:18,drag:1.41,life:.3+Math.random()*.31,spin:Math.random()*31,
           ricochet:true,s0:(.034+.069*Math.random())*scale,s1:.027,r:dust[0]*.61,gg:dust[1]*.62,b:dust[2]*.67,type:6}));
         if(loose||i<4)this.alpha.spawn(this.P({...at,vx:forward.x*k+n.x*1.91+Math.random()*2-1,vy:.38+Math.random()*.72,
-          vz:forward.z*k+n.z*1.91+Math.random()*2-1,drag:3.87,life:.27+Math.random()*.33,grow:true,s0:.215,s1:.966,
-          r:dust[0]*1.04,gg:dust[1],b:dust[2],a:.68,type:loose?11:8}));
+          vz:forward.z*k+n.z*1.91+Math.random()*2-1,drag:3.87,life:(.27+Math.random()*.33)*(chipped?.586:1),grow:true,s0:.215,s1:chipped?.713:.966,
+          r:dust[0]*1.04,gg:dust[1],b:dust[2],a:chipped?.363:.68,type:loose?11:8,powder:true}));
       }
     }
     const nDust=metal||secondary?1:local?5:2;
     for(let i=0;i<nDust;i++){
-      const k=metal?.58:1, fast=i===0;
+      const k=metal?.58:chipped?.609:1, fast=i===0;
       const v=(fast?2.4:1.12)*k;
       this.alpha.spawn(this.P({...at,vx:n.x*v+(Math.random()-.5)*1.5,vy:n.y*v+Math.random()*.75,vz:n.z*v+(Math.random()-.5)*1.5,
         drag:fast?4.2:2.95,life:(fast?.43:.64+Math.random()*.43)*k,s0:(fast?.38:.14)*scale,s1:(fast?.87:1.02+Math.random()*.53)*k*scale,grow:true,
-        r:dust[0],gg:dust[1],b:dust[2],a:fast?.84:.48,type:8}));
+        r:dust[0],gg:dust[1],b:dust[2],a:(fast?.84:.48)*(chipped?.538:1),type:8,powder:true}));
     }
   }
   shieldHit(p,color,broken=false,player=null,target=null,shooter=null) {
@@ -505,7 +536,7 @@ export class FX {
       const a=j*2.399+Math.random()*.69,v=(3.41+Math.random()*5.41)*k;
       const side=(Math.cos(a)+.715*bias)*v,vy=Math.sin(a)*v*.693+.91+side*bank;
       const z=(Math.random()-.5)*v*.92;
-      const reach=broken?.227+sight*(.047+Math.max(0,Math.min(.143,(range-8)*.012))):.04;
+      const reach=broken?.227+sight*(.068+Math.max(0,Math.min(.246,(range-6)*.019))):.04;
       const v0={x:p.x+reach*dx*Math.cos(a),y:p.y+reach*Math.sin(a),z:p.z+reach*dz*Math.cos(a),
         vx:side*dx-dz*z,vy,vz:side*dz+dx*z,g:16.7,drag:3.61};
       if(broken||j<3){
@@ -513,7 +544,7 @@ export class FX {
           type:j%4?8.7+.157*(j%5):9.43,ricochet:true,r:c.r*3.67,gg:c.g*3.67,b:c.b*3.67,spin:Math.random()*19-9.5}));
       }
       if(j%2===0)this.add.spawn(this.P({...v0,life:.119+Math.random()*.112,s0:.029*k,s1:.006,
-          type:10,r:.41+c.r*6,gg:.52+c.g*6,b:.64+c.b*6}));
+          type:10.25,r:.41+c.r*6,gg:.52+c.g*6,b:.64+c.b*6}));
     }
   }
   fleshHit(p,target,shooter,head,power=.6) {
@@ -586,7 +617,7 @@ export class FX {
   dust(p, n = 6, color = [0.66, 0.5, 0.36], spread = 2.5, span=1) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * 6.28;
-      this.alpha.spawn(this.P({ x: p.x, y: p.y + 0.15, z: p.z, vx: Math.cos(a) * spread, vy: Math.random() * 0.8, vz: Math.sin(a) * spread, drag: 2.2, life: (1 + Math.random() * 0.8)*span, s0: 0.4, s1: 2.2*span, grow: true, r: color[0], gg: color[1], b: color[2], a: 0.5, type: 3 }));
+      this.alpha.spawn(this.P({ x: p.x, y: p.y + 0.15, z: p.z, vx: Math.cos(a) * spread, vy: Math.random() * 0.8, vz: Math.sin(a) * spread, drag: 2.2, life: (1 + Math.random() * 0.8)*span, s0: 0.4, s1: 2.2*span, grow: true, r: color[0], gg: color[1], b: color[2], a: 0.5, type: 3, powder:true }));
     }
   }
   jet(rig,range,power){
@@ -639,7 +670,7 @@ export class FX {
       this.feet.setMatrixAt(this.feet.count++,this._m);
     }
     if (this.feet.count) this.feet.instanceMatrix.needsUpdate = true;
-    this.add.update(dt); this.alpha.update(dt);
+    this.add.update(dt); this.alpha.update(dt,camera);
     // tracers
     let k = 0;
     const m = this._m, q = this._q, s = this._s;

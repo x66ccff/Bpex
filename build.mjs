@@ -1,6 +1,6 @@
 // Bundles src/ into a single self-contained index.html (no network needed at runtime).
 import * as esbuild from 'esbuild';
-import { deflateSync,zstdCompressSync,constants } from 'node:zlib';
+import { encode,decode } from './scripts/lzma.mjs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -54,29 +54,24 @@ function pack(bytes){
   return {data:out.reverse().join(''),state:x};
 }
 function unpackCells(s,n,ranges,total,x){
-  const bytes=new Uint8Array(n);
+  // The common case is a single byte. Resolve each UTF-16 code unit
+  // directly and keep the large integer range state out of bitwise ops.
+  const bytes=new Uint8Array(n),start=new Float64Array(65536),weight=new Uint32Array(65536);
+  for(const [lo,hi,base,freq] of ranges){
+    weight.fill(freq,lo,hi);
+    for(let i=lo;i<hi;i++)start[i]=base+(i-lo)*freq;
+  }
   for(let i=0;i<s.length;i++){
-    const code=s.charCodeAt(i);
-    for(const [lo,hi,base,freq] of ranges){
-      if(code>=hi)continue;
-      while(x>=freq*65536){
-        bytes[--n]=x%256;
-        x=Math.floor(x/256);
-      }
-      x=Math.floor(x/freq)*total+base+(code-lo)*freq+x%freq;
-      break;
+    const k=s.charCodeAt(i),f=weight[k];
+    if(!f)throw Error('Invalid embedded data');
+    while(x>=f*65536){
+      bytes[--n]=x;
+      x=Math.floor(x/256);
     }
+    x+=Math.floor(x/f)*(total-f)+start[k];
   }
   return bytes;
 }
-// The decoder is bundled with the game. Neither native Zstd support nor
-// a web server is needed on the machine that opens the HTML.
-const decoder=dev?'':esbuild.buildSync({
-  stdin:{contents:"import {decompress} from 'fzstd';window.__decodeGame=decompress",resolveDir:root},
-  write:false,format:'iife',bundle:true,minify:true,
-  legalComments:'none',target:'chrome110',
-}).outputFiles[0].text;
-const inflate=dev?null:deflateSync(decoder,{level:9});
 const tapes=['field','squad','score'];
 const localTape={name:'offline-tapes',setup(b){
   b.onLoad({filter:/\.ogg$/},({path:filename})=>{
@@ -220,23 +215,17 @@ async function build() {
   const audio=dev?[]:tapes.map(name=>fs.readFileSync(path.join(root,'src/audio',name+'.ogg')));
   const [pages,toc,hints,payload]=splitTapes(audio);
   const script=Buffer.from(source);
-  const code=dev?null:zstdCompressSync(Buffer.concat([script,pages,toc,hints]),{
-    params:{[constants.ZSTD_c_compressionLevel]:22}
-  });
-  const compressed=dev?null:Buffer.concat([inflate,code,payload]);
+  const input=dev?null:Buffer.concat([script,pages,toc,hints]);
+  const packed=dev?null:encode(input);
+  const compressed=dev?null:Buffer.concat([packed,payload]);
   const {data,state}=dev?{}:pack(compressed);
   const js = dev ? source.replace(/<\/script/gi, '<\\/script') : `
-(async()=>{
-
+(()=>{
   const raw=document.getElementById('bundle');
   const buf=(${unpackCells.toString()})(raw.textContent,${compressed?.length},${JSON.stringify(rows)},${total},${state});
   raw.remove();
-  const start=${inflate?.length},offset=start+${code?.length};
-  const stream=new Blob([buf.subarray(0,start)]).stream().pipeThrough(new DecompressionStream('deflate'));
-  const lib=document.createElement('script');
-  lib.textContent=await new Response(stream).text();
-  document.body.appendChild(lib);lib.remove();
-  const unpacked=window.__decodeGame(buf.subarray(start,offset));
+  const offset=${packed?.length};
+  const unpacked=(${decode.toString()})(buf.subarray(0,offset),${input?.length});
   const origin=${script.length},toc=origin+${pages.length};
   const pos=[origin,toc,toc+${toc.length},offset];
   const walk=${walkOgg.toString()};
@@ -253,18 +242,18 @@ async function build() {
   const app=document.createElement('script');
   app.textContent=new TextDecoder().decode(unpacked.subarray(0,origin));
   document.body.appendChild(app);
-  delete window.__decodeGame;delete window.__tapes;
+  delete window.__tapes;
 })();`;
   const loader=dev?js:esbuild.transformSync(js,{minify:true,target:'chrome110'}).code;
   const tpl = fs.readFileSync(path.join(root, 'src/index.template.html'), 'utf8');
-  const notice = '/* ' + ['three','fzstd'].map(pkg=>fs.readFileSync(path.join(root,'node_modules',pkg,'LICENSE'),'utf8')).join('\n') + ' */\n';
+  const notice = '/* ' + fs.readFileSync(path.join(root,'node_modules/three/LICENSE'),'utf8') + ' */\n';
   const shell=dev?tpl:tpl.replace('<script>/*__SCRIPT__*/',()=>'<script id="bundle" type="application/octet-stream">'+data+'</script><script>/*__SCRIPT__*/');
   const html = shell.replace('/*__CSS__*/', () => dev?css:'body{background:#0b111c;color:#fff;margin:0}canvas{display:none}').replace('/*__SCRIPT__*/', () => notice + loader);
   const bytes = Buffer.byteLength(html);
   if(!dev && /<(?:link|img|source|iframe|audio|video)\b[^>]*\s(?:href|src)=["'](?:https?:)?\/\//i.test(html))throw Error('External media in offline shell');
   if (!dev && bytes >= 1_000_000) throw new Error(`HTML exceeds 1 MB (${bytes} bytes)`);
   fs.writeFileSync(path.resolve(root, out), html);
-  console.log(`built ${out} ${bytes} bytes in ${Date.now() - t0} ms`);
+  console.log(`built ${out} ${bytes} bytes (${dev?'dev':'LZMA'}) in ${Date.now() - t0} ms`);
 }
 
 await build().catch((e) => { console.error(e.message); if (!watch) process.exit(1); });

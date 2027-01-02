@@ -226,6 +226,19 @@ export function contact(s,armor,helmet,inside=false){
     spray(3.6,.426,9.7,2410,10000);
     for(let j=0;j<6;j++)spray(rr(4,23),rr(.12,.43),rr(.37,1.61),2400,11760);
     modes(rr(13,17),.405,shell,f*rr(1.32,1.86),.871);
+    if(!inside){
+      // A brittle face over a damped backing. Let the second contact
+      // vary in shape as well as pitch so a burst never plays a scale.
+      const t=rr(14,24);
+      shock(t,.92,.44);
+      spray(t,.689,5.88,460,4400,.18);
+      modes(t,1.039,[[506,.53,9],[1737,.47,8.4],[3521,.43,8.5],[6116,.38,6.3]],f);
+      for(let j=0;j<6;j++){
+        const u=rr(t+1,t+17);
+        spray(u,.419,rr(.7,2.67),2690,12603,.1);
+        shock(u,.69,.124);
+      }
+    }
   }else{
     spray(0,.48,3.43,430,3764,.11);
     spray(1.44,.65,12.61,84,560);
@@ -243,6 +256,15 @@ export function contact(s,armor,helmet,inside=false){
     spray(15,1.04,3.24,2021,8900);
     shock(18,1.1,.33);
     modes(23,.93,steel,.73,1.47);
+    // The rigid rim of the helmet flexes, then rebounds against its liner.
+    const when=rr(24,28);
+    shock(when,-1.558,1.3);
+    spray(when,1.08,9.47,111,946);
+    modes(when,.938,[[230,.61,12],[749,.32,9],[1969,.28,7],[5461,.314,14]],f);
+    const tick=when+rr(9,13);
+    shock(tick,1.17,.17);
+    modes(tick,1.312,[[2068,.298,11],[3368,.52,21],[4987,.42,16],[6483,.263,9]],rr(.94,1.07));
+    spray(tick,.51,5.68,2730,11670);
   }
   finish(1.93,0,inside?49:armor?118:74,inside?.75:armor?.35:1.36);
 }
@@ -275,6 +297,21 @@ export function fracture(s,own=false){
     spray(44,.28,104,74,430,18);
     modes(58,1.062,steel,.419,3.11);
     spray(127,.27,29,186,1638,6);
+  }else{
+    // Tension releases across the laminate, then the split rim snaps
+    // away. Each has its own short, inharmonic set of resonances.
+    const rim=[[503,.58,19],[1247,.51,11],[3032,.31,17],[4492,.52,31],[7213,.39,18]];
+    modes(2,1.863,rim,1.052,.973);
+    shock(9,-1.25,1.33);
+    const split=rr(32,38);
+    shock(split,1.56,.56);
+    modes(split,1.551,rim,.739,1.14);
+    spray(split,.915,11,2930,10710,.57);
+    for(let i=0;i<5;i++){
+      const t=split+rr(7,14)+i*19;
+      modes(t,.972-i*.089,grains,rr(.81,1.31),1.81);
+      spray(t,.271,5,4061,13000,.054);
+    }
   }
   finish(1.69,1.13,own?41:81,.435);
 }
@@ -317,6 +354,23 @@ export function blast(s){
 }
 export function surface(s,kind){
   const {rr,shock,spray,modes,finish}=bed(s,451);
+  if(kind===4){
+    // Compressed fibres pop first. The hollow trunk decays well before
+    // the last light splinters, without the sustained ring of a plate.
+    const grain=[[157,.46,13],[324,.57,9],[844,.38,7],[1761,.22,4],[3148,.19,3]];
+    const body=rr(.73,1.29);
+    shock(.03,1.86,.37);
+    modes(.41,1.18,grain,body);
+    spray(.23,.771,1.88,1181,9690);
+    spray(1.44,.627,9.21,83,1468);
+    for(let i=0;i<12;i++){
+      const u=i/12,t=rr(1,4)+u*u*154,v=(1-u*.85)*rr(.31,.91);
+      shock(t,v,.153);
+      modes(t+.11,.67*v,grain,body*rr(1.17,2.45),.55);
+      spray(t,.66*v,rr(.91,3.56),684,9467);
+    }
+    finish(1.51,0,73,.49);return;
+  }
   const plate=kind===1,hard=kind>1;
   shock(.02,1.51,.216);
   spray(.15,.714,2.61,1019,plate?11784:4221);
@@ -383,7 +437,7 @@ export function spent(s,cell){
 // Fibre tearing at the surface, a quick compression, then an uneven
 // release. Keep the upper clicks short to leave space for the next shot.
 export function rip(s){
-  const {rr,shock,spray,modes,finish}=bed(s,125);
+  const {d,start,rr,shock,spray,modes,finish}=bed(s,125);
   shock(0,1.17,.28);shock(.71,-.813,.96);
   spray(0,.836,4.4,680,6400,.067);
   spray(.39,.671,8.69,118,770,.137);
@@ -397,7 +451,28 @@ export function rip(s){
   }
   spray(step,.64,11.2,540,3250,.39);
   shock(3.1,1.44,.91);shock(7,-.93,.74);
-  finish(2.46,0,164,.42);
+  // Fabric tears first. The load carried into soft backing returns as
+  // one low, damped thump behind the bright fibres.
+  const at=rr(17.7,22.8);
+  shock(at,-1.354,1.39);shock(at+2.27,1.72,1.54);
+  spray(at,.948,11.93,147,814,.164);
+  spray(at+4.1,.614,5.32,731,2198);
+  modes(at,1.513,[[182,.553,11],[338,.482,8],[584,.45,7],[941,.369,5]],rr(.91,1.06));
+  // A short cavity forms behind the cloth and closes under load.
+  // Move the resonance of the noise itself instead of playing a note.
+  const fall=rr(11.2,18.3),scale=rr(.926,1.081);
+  const rate=1000/s.c.sampleRate;
+  let x=0,y=0;
+  for(let i=start(at+2),t=0;i<d.length;i++,t+=rate){
+    const q=Math.exp(-t/fall);
+    const w=TAU*rate*scale*(294+1207*q);
+    const loss=.964-.059*q;
+    const drive=(s.r()*2-1)*q*(1-q**8);
+    const z=x*2*loss*Math.cos(w)-y*loss*loss+drive*Math.sin(w);
+    d[i]+=z*.656;
+    y=x;x=z;
+  }
+  finish(2.07,0,116,.481);
 }
 
 export function visor(s){
@@ -411,7 +486,8 @@ export function visor(s){
     const t=rr(12,68);
     shock(t,.45,rr(.08,.24));spray(t,.32,rr(.4,1.68),2640,9430);
   }
-  modes(25,.57,[[698,.42,14.6],[1182,.548,31.1],[2471,.32,24],[4539,.24,15.3]],k);
+  modes(18,.968,[[711,.38,14.6],[1182,.513,35.1],[2471,.336,24],[4539,.24,15.3]],k);
+  modes(31,.731,[[1036,.441,27],[1783,.394,22],[3057,.432,14]],k);
   finish(1.973,0,206);
 }
 
@@ -518,6 +594,32 @@ export function crush(s,kind){
   if(heavy){
     spray(3,.87,236,30,124,33);spray(14,.422,320,81,422,71);
     spray(33,.244,411,331,2327,144);
+  }
+  if(kind===4){
+    // Leaves brush first. Ground contact has one broad pressure peak,
+    // then short, progressively lighter bounces under the bark.
+    const log=[[75,.47,31],[128,.35,22],[236,.27,19],[470,.26,13],[906,.2,9],[1941,.16,6]];
+    // Several soft brushing contacts lead the weight of the trunk.
+    spray(1,.368,113,977,8950,14);
+    spray(61,.29,141,418,4993,31);
+    spray(204,.147,131,1268,8489,21);
+    for(let i=0;i<17;i++){
+      const t=rr(2,61)+i*11.3;
+      spray(t,.34*rr(.56,1),rr(4,26),rr(314,1438),rr(4187,10483),2.34);
+    }
+    for(const t of [rr(49,79),rr(94,127),rr(136,185),rr(248,357)]){
+      const g=1.14/(1+t*.0091);
+      shock(t,1.98*g,2.36);
+      modes(t+1,g*1.63,log,rr(.72,1.31));
+      spray(t+.32,g*.48,5.67,581,4671,1.44);
+      spray(t+1,g*1.873,39,43,331,4.7);
+    }
+    for(let i=0;i<81;i++){
+      const u=(i/81)**1.53,t=rr(0,21)+u*735;
+      spray(t,(1-u)*rr(.14,.434),rr(1.47,8.38),1187,rr(3700,11327),.48);
+      if(!(i%9))shock(t,.441*(1-u),.31);
+    }
+    finish(1.42,0,37,.53);return;
   }
   const count=heavy?15:wood?9:6;
   for(let i=0;i<count;i++){
@@ -636,4 +738,87 @@ export function bracket(s){
   modes(t,1,[[216,.266,19],[473,.337,31],[832,.17,23],[1538,.196,22],[2345,.114,14],[3096,.106,9]],rr(.91,1.12));
   modes(t+rr(14,39),.62,steel,.722);
   finish(1.62,0,129);
+}
+
+// Dry aggregate snapping in compression. Clustered impacts give way to
+// loose grains. The larger stones get separate voices at ground contact.
+export function splitStone(s){
+  const {rr,shock,modes,spray,finish}=bed(s,537);
+  const rock=[[113,.417,28],[227,.541,13],[392,.428,14],[781,.327,8],[1467,.152,7]];
+  for(const t of [0,rr(11,18),rr(37,58),rr(92,134)]){
+    const g=1.11-t*.005;
+    shock(t,1.91*g,.562);modes(t+.14,g,rock,rr(.8,1.32));
+    spray(t,.79*g,3.46,869,6422);
+    spray(t+.6,.736*g,12.3,151,1221);
+  }
+  for(let j=0;j<41;j++){
+    const u=s.r(),t=1.59+u*u*414,g=rr(.259,.694)*(1-u*.68);
+    spray(t,g,rr(.74,4.3),1310,rr(3802,10254));
+    if(j%3===0)modes(t,.934*g,rock,rr(1.6,3.64),.644);
+  }
+  finish(1.41,0,71,.519);
+}
+
+// A short impulse excites the lid. The looser catch taps back after it.
+export function lidHit(s){
+  const {rr,spray,modes,shock,finish}=bed(s,277);
+  const plate=[[212,.37,21],[393,.47,33],[772,.27,47],[1650,.185,17],[2420,.23,31],[3193,.11,26]];
+  shock(0,2,.28);modes(.13,1.25,plate,rr(.894,1.091));
+  spray(.3,.736,5.27,532,7912);
+  const t=rr(31,54);
+  shock(t,.831,.19);modes(t,.53,plate,1.315,.824);spray(t,.69,3.42,1221,7018);
+  spray(t+rr(18,38),.317,2.3,1785,4646);
+  finish(1.19,0,120,.223);
+}
+
+// Edge contact followed by the broad weight of the block. The last
+// fragments skip and skid at successively shorter intervals.
+export function slabHit(s){
+  const {rr,shock,modes,spray,finish}=bed(s,944);
+  const core=[[58,.41,73],[105,.27,59],[158,.32,36],[299,.31,19],[574,.17,16],[1781,.11,5]];
+  const t=rr(23,54),k=rr(.87,1.21);
+  shock(0,1.84,1.13);modes(.53,.91,core,k*1.31,.7);
+  spray(0,1.27,6.2,423,4020);
+  shock(t,3.29,2.97);modes(t,1.236,core,k);
+  spray(t,.846,59,42,302,4.15);spray(t+3,.83,21.4,209,957,.813);
+  spray(t+27,.223,117,142,1678,29);
+  for(let j=0;j<4;j++){
+    let h=t+rr(46,201),span=rr(83,155),vol=rr(.18,.521);
+    const step=rr(1.49,6.72);
+    while(vol>.127&&h<469){
+      shock(h,vol*.73,.263);
+      modes(h,vol,core,step,.357);
+      spray(h,vol*.946,rr(1.66,6.94),1204,rr(3564,8588));
+      h+=span;span*=.69;vol*=.465;
+    }
+  }
+  finish(1.229,0,37,.741);
+}
+
+// A folded rib pulls on short fasteners in succession. The released
+// flange rings longer than the rivets or the gritty tearing in between.
+export function girder(s){
+  const {rr,shock,modes,spray,finish}=bed(s,738);
+  const rib=[[131,.29,44],[297,.184,74],[519,.224,61],[893,.176,79],[1349,.188,58],[2186,.117,53],[3258,.17,38],[5282,.136,21]];
+  const k=rr(.836,1.143),span=rr(113,182);
+  shock(0,1.39,.43);modes(.48,.92,rib,k,.57);spray(.1,.65,7.37,521,8181);
+  for(let j=0;j<4;j++){
+    const t=span*(j*.264+j*j*.023)*rr(.923,1.074);
+    const a=rr(.67,1.075),f=rr(.78,1.17);
+    shock(t,a,.186);modes(t,.87*a,steel,f,1.89);
+    spray(t,.63*a,rr(2.11,5.3),1920,8530);
+    if(j>1){
+      modes(t,.537+.17*j,rib,k*rr(.923,1.189),j===2?.82:.654);
+      spray(t+1.7,.358,23,591,4863,2);
+    }
+  }
+  for(let i=0;i<43;i++){
+    const u=s.r(),t=17+span*(.89*u+.27*u*u),e=rr(.133,.54)*(.63+u*.65);
+    spray(t,e,rr(1.81,5.64),761+u*1217,rr(4101,8191));
+    if(!(i%4))modes(t,e*.825,rib,k*(1.12-.374*u),.18);
+  }
+  spray(span+7,.543,26,178,1861,.83);
+  spray(span+29,.18,41,1471,6112,7);
+  modes(span*1.84,.438,steel,1.17,1.747);
+  finish(1.24,0,114,.127);
 }

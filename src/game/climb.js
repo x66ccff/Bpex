@@ -57,7 +57,7 @@ export function grab(p,forward,pressed){
     if(overlaps(b,x,z,.387)||overlaps(b,x+nx*grip,z+nz*grip,.387))return;
     if(!over&&b.y1>top.y1+.01&&overlaps(b,tx,tz,.398))return;
   }
-  p.climb={face,top,h,x,y,z,nx,nz,px,pz,tx,tz,grip,over,age:0,t:0,w:0,
+  p.climb={load:p.reload>=0,face,top,h,x,y,z,nx,nz,px,pz,tx,tz,grip,over,age:0,t:0,w:0,
     carry:clamp(p.vx*nx+p.vz*nz,0,7),approach,catchAt,duration:catchAt+.552};
   p.wallUsed=true;p.ground=p.adsOn=p.grenade=p.pendingPunch=false;
   p.interact=null;p.inspect=p.reload=-1;p.arc.length=0;

@@ -64,8 +64,8 @@ export function muzzleJets(){
         if(shot.w==0. || shot.w==2.){
           // Hot gas escapes above the shoulder of the brake. Show the
           // light in the bottom of the sight window, below the red dot.
-          p.y+=shot.z*uv.x*(gas?.036:.025);
-          p.x*=1.-shot.z*.19;
+          p.y+=shot.z*uv.x*(gas?.021:.012);
+          p.x*=1.-shot.z*.09;
         }
         v=vec3(uv,vent);
         vec4 q=projectionMatrix*modelViewMatrix*vec4(p,1.);
@@ -78,7 +78,7 @@ export function muzzleJets(){
         float t=shot.y,x=v.x,a=abs(v.y),jet=v.z;
         vec2 s=clipXYW.xy/clipXYW.z;
         // Protect the target and reticle while preserving the side lobes.
-        float aim=smoothstep(.081,.181-.022*shot.z,length(s));
+        float aim=smoothstep(.081+.015*shot.z,.181+.014*shot.z,length(s*vec2(1.,1.-.16*shot.z)));
         float mask=mix(.022,1.,aim)*(1.-.78*shot.z*smoothstep(.0,.136,s.y));
         vec2 uv=vec2(6.*x-t*2.42,v.y*3.)+vec2(shot.x+jet*13.2,shot.x*.56);
         float n=noise2d(uv)*.644+noise2d(uv*2.63+13.)*.241+noise2d(uv*6.91)*.115;

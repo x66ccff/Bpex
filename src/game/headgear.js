@@ -148,8 +148,9 @@ function medic(k){
       const nose=Math.exp(-x*x/166-((y-106)**2)/1360)*18;
       const cheek=Math.exp(-((Math.abs(x)-49)**2+(y-106)**2)/426)*front;
       const shadow=Math.exp(-((y-161)**2)/178)*front;
+      const socket=eye*(4.41-5.16*Math.exp(-((y-119)**2)/117));
       const under=Math.max(0,Math.min(1,(y-126)/46))*Math.max(0,Math.min(1,(.34-Math.cos(a))*2.7));
-      return [x*(1-.105*under),y,z*(1-.128*under)+(eye*5-nose-3.1*cheek)*front,v*(1-.39*eye+.07*front+.09*nose/18-.26*shadow),
+      return [x*(1-.105*under),y,z*(1-.128*under)+(socket-nose-3.97*cheek)*front,v*(1-.312*eye+.07*front+.09*nose/18-.26*shadow),
         1+.092*cheek,.975-.128*eye-.128*cheek,.99-.066*eye-.093*cheek];
     });
   // Sweep the roots round the crown into a twisted knot. The dark valleys
@@ -187,7 +188,7 @@ function medic(k){
     // eye surface. The fragment shader places the iris behind both lids.
     const eye=(u,t)=>{
       const h=Math.sin(u*PI)**.9,x=18+37*u;
-      const y=129.75+3.9*u+h*(-4.9+11.67*t);
+      const y=130.02+3.47*u+h*(-4.21+10.69*t+.361*s+.84*Math.cos(u*PI));
       return [s*x,y,-97+u*10-6.2*h-1.4*Math.sin(t*PI)*h];
     };
     const head=B.bone;
@@ -198,40 +199,63 @@ function medic(k){
     // so the lid and eye can share one skinned draw.
     const ids=eyeMesh.attributes.skinIndex;
     for(let i=0;i<ids.count;i++)ids.setZ(i,26);
-    for(const [t,r,c] of [[1,1.45,0x271b20],[0,.72,0x783c31]]){
+    for(const [t,r,c] of [[1,1.02,0x2e1e22],[0,.31,0x994f3e]]){
       const pts=Array.from({length:12},(_,i)=>eye(i/11,t));pts.forEach(p=>p[2]-=.96);
       tube(pts,r,c,S,14,5);
-      const lid=surface(18,5,(u,v)=>{
+      const lid=surface(18,8,(u,v)=>{
         const [x,y,z]=eye(u,t),arc=Math.sin(u*PI);
-        const lift=(t?9.7:-7.2)*v*(.33+.67*arc**.63);
-        return [x+s*4*v*(u-.5),y+lift,z-1.07-1.36*arc*Math.sin(v*PI)+(14-4*arc)*v*v,.746+.29*v];
+        const lift=(t?10.6:-10.65)*v*(.53+.47*arc**.63);
+        // A recessed crease follows the upper lid when the eye closes.
+        const crease=arc**.641*Math.exp(-((v-.389)**2)/.0056);
+        const depth=t?z-.94-1.32*arc*Math.sin(v*PI)+(13.8-4*arc)*v*v+.35*crease
+          :z-.39+v*(3.18+v*(13.1-2.18*arc));
+        return [x+s*4*v*(u-.5),y+lift,depth,t?.802+.189*v-.462*crease:.751+.204*v];
       },(s<0)===(t===1));
-      const skinGeo=B.geo(lid,0,0,0,t?0x9d6146:0xc28160,S,{keepColor:true});
-      const {skinIndex:ids,skinWeight:w}=skinGeo.attributes;
+      const skinGeo=B.geo(lid,0,0,0,t?0xb27356:0xc58261,S,{keepColor:true});
+      const {skinIndex:ids,skinWeight:w,normal}=skinGeo.attributes;
       for(let i=0;i<ids.count;i++){
-        const a=Math.floor(i/19)/5;
+        const a=Math.floor(i/19)/8;
         ids.setY(i,head);w.setX(i,1-a);w.setY(i,a);
+        if(!t){
+          // Blend out into the cheek instead of exposing the lower arc
+          // as a separate rim in the side light.
+          const p=i%19/18,amount=Math.min(1,.19+a*2.31);
+          const n=vec(0,0,0).fromBufferAttribute(normal,i)
+            .lerp(vec(s*(.14+.411*p),-.095,-1).normalize(),amount).normalize();
+          normal.setXYZ(i,n.x,n.y,n.z);
+        }
       }
     }
     B.bone=head;
-    tube([[s*22,138,-100],[s*33,142,-101],[s*46,142,-97],[s*53,138,-90]],.91,0x763b30,S,9,5);
+
     // The brow has a thick inner arch and tapers around the temple.
-    const brow=surface(23,4,(u,v)=>{
-      const a=Math.sin(PI*u),w=(.5-v)*(.64+5.61*(1-u)+3.63*a)*Math.min(.46+11*u,1);
+    const arch=(u,v)=>{
+      const a=Math.sin(PI*u),w=(.5-v)*(.35+5.52*(1-u)+3.32*a)*Math.min(.36+11*u,1);
       const x=13+54*u;
-      return [s*x,148.8+9.53*Math.sin(2.86*u)+w,-105.4+.0065*x*x-1.52*Math.sin(PI*v),.57+.45*a];
-    },s>0);
-    B.geo(brow,0,0,0,hair,S,{keepColor:true});
-    for(let j=0;j<3;j++)tube(Array.from({length:9},(_,i)=>{
-      const u=i/9,x=14+53*u;
-      return [s*x,147+j*1.85+9.72*Math.sin(2.84*u)+u*(1.5-j),-106.7+.0065*x*x];
-    }),.68,j===2?0x4f322a:hair,S,13,4);
-    B.bone=25;
-    tube([[s*52.7,135,-89.6],[s*57.2,136,-86.5],[s*61,139.2,-82.3]],1.1,coal,S,5,4);
-    B.bone=head;
-    for(const [yy,xx] of [[120,54],[123,60],[117,61],[116,46],[113,56]]){
-      oval(.86,.85,.95,s*xx,yy,-102+.0058*xx*xx,0x77402d,S,{seg:6});
+      return [s*x,148.32+7.89*Math.sin(2.92*u)+w+s*.746*(1-u),-105.4+.0065*x*x-1.37*Math.sin(PI*v),.463+.41*a+.129*v];
+    };
+    B.geo(surface(23,4,arch,s>0),0,0,0,0x392420,S,{keepColor:true});
+    // Trace individual hairs on the curve itself. Even at the temples
+    // each root meets the brow and recedes into the skin at the tip.
+    for(let j=0;j<21;j++){
+      const t=j/23,a=Math.sin(j*57.3+s*76.2);
+      tube(Array.from({length:5},(_,i)=>{
+        const u=t+i*(.012+.009*t);
+        const [x,y,z]=arch(u,.871+.105*a-i*(.194-.064*t));
+        return [x,y,z-.22];
+      }),(.263+.068*a)*(1-.41*t),j%3===0?0x663929:0x261716,S,4,3);
     }
+    B.bone=25;
+    // The outside lashes share the same moving margin as the lid.
+    for(let j=0;j<7;j++){
+      const x=.597+j*.054,q=eye(x,1);
+      q[2]-=.96;
+      tube([q,[q[0]+s*1.41,q[1]+.51,q[2]-1.37],[q[0]+s*(1.93+.156*j),q[1]+1.56-.56*Math.sin(j*.95),q[2]-2.86]],.196+.033*(j%3),coal,S,3,3);
+    }
+    const corner=eye(.938,1);
+    corner[2]-=.96;
+    tube([corner,[s*55.1,134.94,-88.73],[s*57.3,136.24,-87.49]],.716,coal,S,5,4);
+    B.bone=head;
     // Gasket band and audio headset.
     tube([[s*75,92,-52],[s*92,140,-28],[s*92,168,3],[s*73,213,6]],14,P.armor2,F);
     disc(39,28,s*103,110,4,coal,A,{rx:0,rz:PI/2});

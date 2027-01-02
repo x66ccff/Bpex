@@ -1,10 +1,12 @@
+import {branches,place} from './branches.js';
+import {locate} from './foliage.js';
 import {breaches,building} from './breach.js';
 import {panels} from './panels.js';
 import {wrecks} from './wreck.js';
 import * as THREE from 'three';
 import {frames,patch} from './assemblies.js';
 import {fragments} from './fragments.js';
-import {ground,falling,trimCover} from './collision.js';
+import {ground,falling,trimCover,poseSheet} from './collision.js';
 import {refresh,buildNav} from '../game/navigation.js';
 
 // Integrity for direct hits, fraction of a close blast required, and surface.
@@ -20,41 +22,37 @@ const resistance={
 };
 const temp=new THREE.Matrix4(),axis=new THREE.Vector3();
 function plant(t,m){
-  for(const mesh of [t.trunks,t.canopy]){
-    mesh.setMatrixAt(t.i,m);mesh.instanceMatrix.addUpdateRange(16*t.i,16);
-    mesh.instanceMatrix.needsUpdate=true;
-  }
+  locate(t,m);
+  t.wood.pose.copy(m);poseSheet(t.wood);
+  place(t.rest||t,m);
 }
 function timber(f,time){
   const tree=f.p.tree;
-  const q=Math.min(1,time/.793),bounce=Math.max(0,time-.793);
-  const r=q*q*1.579-Math.sin(bounce*15)*.093;
-  const {dx,dz}=f;
+  const {dx,dz,h,floor}=f;
+  const q=Math.min(1,time/.854),bounce=Math.max(0,time-.854);
+  // The broken base stays on its stump as the leader falls with the slope.
+  const rise=ground(tree.point.x+dx*h,tree.point.z+dz*h)-floor;
+  const target=1.571-Math.atan2(rise-.085,h);
+  const r=(q*q*(1.14-.14*q))*target-Math.sin(bounce*21)*.071;
   temp.makeRotationAxis(axis.set(dz,0,-dx),r);
   temp.multiply(tree.base);
-  temp.setPosition(tree.point.x+dx*q*.39,tree.point.y+.111*q,tree.point.z+dz*q*.39);
+  const step=.244*Math.sin(r);
+  temp.setPosition(tree.point.x-dx*step,tree.point.y+.244*(1-Math.cos(r)),tree.point.z-dz*step);
   plant(tree,temp);
   if(!f.p.free)return;
-  if(time>=1){falling.delete(f.hull);return}
-  const g=tree.trunks.geometry,idx=g.index.array;
-  if(!f.hull){
-    const bb=new THREE.Box3();
-    f.hull={attr:g.attributes.position.clone(),index:idx,motion:true,frame:f.p,
-      kind:'trunk',contact:new THREE.Vector3(),bb,chunks:[{bb,begin:0,end:idx.length}]};
-    falling.add(f.hull);
-  }
-  const a=f.hull.attr;
-  a.array.set(g.attributes.position.array);a.applyMatrix4(temp);
-  f.hull.bb.setFromBufferAttribute(a);
+  // The static collider is released with the roots. Use the same local
+  // mesh in the list of moving surfaces until its logs hit the ground.
+  if(time>=1)falling.delete(tree.wood);
+  else falling.add(tree.wood);
 }
 export function breakables(G){
-  const dust=fragments(G),cases=panels(G,dust),debris=wrecks(G),falls=[],touched=new Set(),pos=new THREE.Vector3();
+  const limbs=branches(G),dust=fragments(G),cases=panels(G,dust),debris=wrecks(G),falls=[],touched=new Set(),pos=new THREE.Vector3();
   const detached=[],scars=[],local=breaches(G,dust,dirty);
   let changed=false;
   for(const f of frames){
     const [hp,blast,mat]=resistance[f.kind];
     f.hp=hp;f.blast=blast;f.mat=mat;
-    if(building(f)||['bridge','tower','relay','facility','awning','dock','billboard','tank','column'].includes(f.kind))trimCover(f);
+    if(f.shell||building(f)||['bridge','tower','relay','facility','awning','dock','billboard','tank','column'].includes(f.kind))trimCover(f);
     if(f.kind==='rock'&&f.size){
       const span=f.size.length();
       f.hp=Math.round(Math.min(3320,35+69*span));
@@ -62,6 +60,7 @@ export function breakables(G){
     }
   }
   function dirty(p){
+    local.invalidate(p);
     cases.invalidate(p.center,p.size.x+p.size.z+3);
     const {min,max}=p.bounds;
     refresh(min.x,min.z,max.x,max.z);
@@ -104,24 +103,32 @@ export function breakables(G){
     patch(p,'remove');
     p.gone=true;
   }
-  function fail(p,point){
+  function fail(p,point,blast=false){
     if(!p||p.broken||!p.center)return;
     p.broken=true;touched.add(p);
+    if(p.start||p.supports)debris.sever(p,dirty);
     if(p.kind==='sheet')p.shot=point.clone();
-    const large=p.kind!=='sheet'&&(!!p.tree||p.size.y>3.59||p.size.x+p.size.z>12);
+    const large=!p.start&&p.kind!=='sheet'&&(!!p.tree||p.size.y>3.59||p.size.x+p.size.z>12);
+    const chips=p.kind==='wreck'&&local.breakWreck(p,point,blast);
     if(p.wall||p.drum||p.shell||p.cache||p.releaseCase){
       release(p);cases.burst(p,point);p.gone=true;
     }else if(large&&p.kind!=='wire'){
       let dx=p.center.x-point.x,dz=p.center.z-point.z;
       if(dx*dx+dz*dz<.011){dx=.89;dz=.45}
       const length=Math.max(.1,Math.hypot(dx,dz));
+      if(p.slabs)debris.prime(p);
       falls.push({p,age:0,spot:point.clone(),dx:dx/length,dz:dz/length,floor:ground(p.center.x,p.center.z),h:p.size.y});
     }else{
       remove(p);
       if(p.kind==='rock'&&p.size.length()>4.51)debris.natural({p});
     }
     G.FX.shed(p);
-    if(p.kind==='sheet'||p.kind==='shard'||(p.kind==='rock'&&p.size.length()<1.73)){
+    if(chips){
+      dust.spray({...p,rubble:true},point,false);
+      const at=p.center.clone();at.y=p.bounds.min.y+.263;
+      G.FX.dust(at,3,[.61,.546,.477],.827);
+      G.A?.breach(blast?p.center:point,!blast,!!p.start);
+    }else if(p.kind==='sheet'||p.kind==='shard'||(p.kind==='rock'&&p.size.length()<1.73)){
       if(Math.hypot(p.center.x-G.player.x,p.center.z-G.player.z)<71)
         G.FX.dust(p.center,4,[.68,.475,.343],1.34);
     }else if(p.kind!=='wire'){
@@ -135,26 +142,28 @@ export function breakables(G){
       fail(q,point);
     }
   }
-  function weaken(p,value,pt){
+  function weaken(p,value,pt,blast=false){
     if(!p||p.broken)return;
     touched.add(p);p.lost+=value;
-    if(p.lost>=p.hp-.001)fail(p,pt);
+    if(p.lost>=p.hp-.001)fail(p,pt,blast);
     else if(p.lost-value<p.hp*.62&&p.lost>=p.hp*.62){
       G.FX.dust(pt,6,p.mat==='steel'?[.287,.313,.391]:[.58,.483,.372],2.03);
       G.A?.impact(pt,p.mat==='steel'?'metal':'concrete');
     }
   }
-  function strike(b,pt,amount,dir){
+  function strike(b,pt,amount,dir,face){
     if(b?.slab)return local.hit(b.slab,amount,dir);
     const p=b?.frame;
     if(!p)return;
+    if(p.tree&&!p.broken&&limbs.strike(p.tree,face,amount,dir))return;
     if(p.wall&&!p.broken){
       p.push=dir?.clone();cases.spider(p,pt,amount);
     }
     if(p.releaseCase&&!p.broken)p.push=dir?.clone();
     if(!p.broken)p.jolt?.(pt,dir);
     if(p.drum&&!p.broken)cases.dentDrum(p,pt,dir);
-    if(!p.broken&&(p.shell||p.cache||b.hatch))cases.indent(p,pt,amount,b.hatch);
+    if(!p.broken&&(p.shell||p.cache||b.hatch))cases.indent(p,pt,amount,b.hatch,b);
+    if(!p.broken&&p.kind==='wreck'&&!p.start&&amount+p.lost<p.hp)local.shot(p,b,pt,amount);
     if(!p.broken&&building(p)&&amount<p.hp){
       if(b.broken)return;
       local.shot(p,b,pt,amount);
@@ -180,11 +189,11 @@ export function breakables(G){
         value*=.205;
         if(p.lost+value<p.hp)local.blast(p,pt);
       }
-      weaken(p,value,pt);
+      weaken(p,value,pt,true);
     }
   }
   function tick(dt){
-    dust.tick(dt);debris.tick(dt,dirty);cases.tick(dt);local.tick(dt);
+    limbs.tick(dt);dust.tick(dt);debris.tick(dt,dirty,fail);cases.tick(dt);local.tick(dt);
     for(let i=falls.length-1;i>=0;i--){
       const a=falls[i],{p,h,floor}=a;
       a.age+=dt;
@@ -194,9 +203,14 @@ export function breakables(G){
       }
       if(p.tree){
         timber(a,t);
-        if(t>.753&&!a.impact){
+        // Break forks in sequence. The falling crown sheds its real
+        // geometry, with the same colour, visibility and collision.
+        const dir=axis.set(a.dx,0,a.dz);
+        for(let k=0;k<5;k++)if(t>.663+.035*k)limbs.sever(p.tree,k,dir,true);
+        if(t>.849&&!a.impact){
           a.impact=true;
           const at=pos.set(p.center.x+a.dx*h*.88,floor,p.center.z+a.dz*h*.88);
+          at.y=ground(at.x,at.z);
           debris.natural(a);
           for(let j=0;j<53;j++){
             const t=2.399*j,r=Math.random()*3.31;
@@ -205,7 +219,7 @@ export function breakables(G){
               life:1.11+r*.381,delay:Math.random()*.317,drag:1.24,g:3.38,ricochet:true,
               s0:.068+Math.random()*.171,s1:.088,r:.178,gg:j%2?.172:.347,b:.051,a:.87,type:6,spin:12}));
           }
-          G.FX.dust(at,10,[.471,.411,.225],2.38);G.A?.impact(at,'sand');
+          G.FX.dust(at,6,[.418,.306,.173],1.31);G.A?.twig(at,true,true);
         }
         if(t>=1){remove(p);falls.splice(i,1)}
         continue;
@@ -226,7 +240,7 @@ export function breakables(G){
     }
   }
   function reset(){
-    falling.clear();
+    falling.clear();limbs.reset();
     for(const p of touched){
       if(p.broken){
         if(p.tree)plant(p.tree,p.tree.base);

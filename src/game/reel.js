@@ -31,11 +31,15 @@ export class Reel {
   constructor(G){
     this.G=G;
     this.world=new Stage(G);
-    if(G.A)G.A.onSound=(name,o,take,rate,delay)=>{
-      if(G.mode==='play'&&G.player?.landed){
-        this.events.push({name,delay,opts:{...o,take,rate,vr:0,prop:false}});
-      }
-    };
+    if(G.A){
+      const add=e=>{
+        if(G.mode!=='play'||!G.player?.landed)return;
+        this.events.push(e);
+        return e;
+      };
+      G.A.onSound=(name,o,take,rate,delay)=>add({name,delay,opts:{...o,take,rate,vr:0,prop:false}});
+      G.A.onMix=(cue,...args)=>add({cue,args,delay:0});
+    }
   }
   sample(dt){
     const {G}=this,p=G.player;
@@ -84,7 +88,7 @@ export class Reel {
   }
   stop(){
     watchEdits(null);
-    if(this.G.A)this.G.A.onSound=null;
+    if(this.G.A)this.G.A.onSound=this.G.A.onMix=null;
   }
   finish(){
     this.stop();
@@ -114,14 +118,25 @@ export class Reel {
   play(time){
     const now=this.start+time*this.speed,{A}=this.G;
     this.seek(now,false);
+    const eye=this.G.E.camera;
+    A?.setListener(eye.position.x,eye.position.y,eye.position.z,eye.rotation.y);
     // Schedule the original variation, direction, delay and pitch through
     // the same mixer. There is no captured output or encoded media.
     while(this.nextSound<this.sounds.length){
       const h=this.sounds[this.nextSound],delay=(h.at-now)/this.speed;
       if(delay>.035)break;
       this.nextSound++;
-      if(delay<-.12)continue;
-      const v=A?._play(h.name,{...h.opts,rate:h.opts.rate*Math.max(.61,this.speed),when:Math.max(0,delay)});
+      if(delay<-.12||h.skip)continue;
+      if(h.cue){
+        if(h.cue==='cut')A?.endSpeech(...h.args);
+        else A?.accent(...h.args);
+        continue;
+      }
+      // Speech retains its native pitch in short, stretched highlights.
+      const speech=h.opts.cat==='call'||h.opts.cat==='callRoom';
+      const speed=speech?1:Math.max(.61,this.speed);
+      const v=A?._play(h.name,{...h.opts,rate:h.opts.rate*speed,when:Math.max(0,delay),
+        shape:h.shape,stretch:1/speed});
       if(v)this.voices.push(v);
     }
   }
@@ -129,7 +144,9 @@ export class Reel {
     this.stop();
     if(!hold)this.world.dispose();
     const now=this.G.A?.ctx?.currentTime;
+    if(this.voices.includes(this.G.A?.comVoice))this.G.A.endSpeech();
     for(const v of this.voices)if(v.end>now){
+      v.g.gain.cancelScheduledValues(now);
       v.g.gain.setTargetAtTime(0,now,.019);
       v.src?.stop(now+.12);
     }

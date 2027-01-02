@@ -116,3 +116,37 @@ test('rolling best agrees with all 5s windows across frame rates',()=>{
     }
   }
 });
+
+test('a wipe promotes only its own downs and keeps the weapon that did the damage',()=>{
+  const [p,a,b,c]=match();
+  Object.assign(p,{shieldMax:125,shield:0,evo:1200});
+  damage(a,300,p,{item:0});
+  G.t+=.33;
+  damage(b,300,p,{item:5});
+  const order=G.killfeed.slice();
+  assert.deepEqual(order.map(k=>[k.b,k.kind,k.item]),[[b.name,'knock',5],[a.name,'knock',0]]);
+  G.t+=.42;
+  p.shield=0;
+  damage(c,300,p,{item:2});
+  assert.deepEqual(G.killfeed.map(k=>[k.b,k.kind,k.item]),
+    [[c.name,'kill',2],[b.name,'kill',5],[a.name,'kill',0]]);
+  assert.equal(G.killfeed[1],order[0]);
+  assert.equal(G.killfeed[2],order[1]);
+  assert.deepEqual([p.damage,p.knocks,p.kills,p.shield],[450,2,3,37]);
+});
+test('a revived victim and a teammate finishing a target keep distinct attributions',()=>{
+  const [p,a,b]=match();
+  damage(a,150,p,{item:0});
+  G.t+=1;
+  revive(a);
+  G.t+=.65;
+  damage(a,150,p,{item:3});
+  const armour=p.shield,scored=p.damage;
+  damage(a,120,p,{punch:true});
+  assert.deepEqual([p.shield,p.damage],[armour,scored]);
+  assert.deepEqual(G.killfeed.map(k=>[k.a,k.kind,k.item]),[[p.name,'kill',7],[p.name,'knock',0]]);
+  damage(b,150,p,{item:5});
+  damage(b,125,G.my[1],{item:6});
+  assert.deepEqual(G.killfeed.slice(0,2).map(k=>[k.a,k.kind,k.item]),
+    [[G.my[1].name,'kill',6],[p.name,'knock',5]]);
+});

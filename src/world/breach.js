@@ -52,20 +52,21 @@ function gather(p,c){
     }
   }
 }
+function vertex(geometry,n){
+  const q=geometry.index?.array[n]??n,v=[];
+  for(const key in channels){
+    const attr=geometry.attributes[key],l=channels[key];
+    for(let i=0;i<l;i++)v.push(attr?.array[l*q+i]??0);
+  }
+  return v;
+}
 function collect(c,box){
   for(const chunk of c.parts){
     if(chunk.orig||!box.intersectsBox(chunk.bb))continue;
     const {r,first:i,end:j,k}=chunk,{geometry,indices,material,a}=r;
     const pieces=c.walls.get(material)||[];
     c.walls.set(material,pieces);
-    const vert=n=>{
-      const q=geometry.index?.array[n]??n,v=[];
-      for(const key in channels){
-        const attr=geometry.attributes[key],l=channels[key];
-        for(let i=0;i<l;i++)v.push(attr?.array[l*q+i]??0);
-      }
-      return v;
-    };
+    const vert=n=>vertex(geometry,n);
     for(let j=indices[k];j<indices[k+1];j+=3)pieces.push([vert(j),vert(j+1),vert(j+2)]);
     chunk.orig=a.array.slice(i,j);
     touch(a,i,j);
@@ -82,14 +83,19 @@ function collect(c,box){
 function skin(c){
   for(const [mat,faces] of c.walls){
     if(!faces.length)continue;
-    const attr={position:[],normal:[],color:[],uv:[]};
+    // One allocation per channel. The fragments are non-indexed triangle
+    // fans with a known size, including the fresh fractured edge.
+    let count=0,k=0;
+    for(const f of faces)count+=3*(f.length-2);
+    const pos=new Float32Array(count*3),norm=new Float32Array(count*3),color=new Float32Array(count*3),uv=new Float32Array(count*2);
     const emit=v=>{
-      let i=0;
-      for(const key in channels)for(let j=0;j<channels[key];j++)attr[key].push(v[i++]);
+      const j=3*k,i=2*k++;
+      pos[j]=v[0];pos[j+1]=v[1];pos[j+2]=v[2];norm[j]=v[3];norm[j+1]=v[4];norm[j+2]=v[5];
+      color[j]=v[6];color[j+1]=v[7];color[j+2]=v[8];uv[i]=v[9];uv[i+1]=v[10];
     };
     for(const f of faces)for(let j=2;j<f.length;j++){emit(f[0]);emit(f[j-1]);emit(f[j])}
     const geo=new T.BufferGeometry();
-    for(const key in attr)geo.setAttribute(key,new T.Float32BufferAttribute(attr[key],channels[key]));
+    for(const [key,arr] of Object.entries({position:pos,normal:norm,color,uv}))geo.setAttribute(key,new T.BufferAttribute(arr,channels[key]));
     const o=new T.Mesh(geo,mat);
     o.receiveShadow=true;o.castShadow=!mat.transparent;
     c.obj.add(o);
@@ -275,7 +281,70 @@ export function breaches(G,dust,dirty){
     if(metal)G.A?.plate(a,1.28,false);else G.A?.breach(a);
   }
   return {
-    tick:chunks.tick,wake:chunks.wake,hit:chunks.hit,
+    tick:chunks.tick,wake:chunks.wake,hit:chunks.hit,invalidate:chunks.invalidate,
+    // Keep the original peeled paint and bent reinforcing bars attached
+    // to the concrete. Read the triangle runs before the batch is cleared.
+    breakWreck(p,pt,blast){
+      const faces=[],n=p.size.x>p.size.z?'z':'x',u=n==='x'?'z':'x';
+      const distance=p.center.distanceTo(G.E.camera.position);
+      const near=distance<(p.start?158:84);
+      // The crater and its hairline fractures split on the same planes
+      // as the stone beneath them, retaining their original winding.
+      let focal=pt,gap=.29;
+      for(const q of sites.get(p)?.hits||[])if(q.mark){
+        if(near){
+          const {geometry,material}=q.mark;
+          const d=q.at.distanceToSquared(pt);
+          if(d<gap){gap=d;focal=q.at}
+          for(let j=0;j<geometry.attributes.position.count;j+=3)
+            faces.push([material,[vertex(geometry,j),vertex(geometry,j+1),vertex(geometry,j+2)]]);
+        }
+        unmark(q);
+      }
+      if(!near)return;
+      const deck=p.start&&p.origin,si=deck?Math.sin(p.angle):0,co=deck?Math.cos(p.angle):1;
+      // Cut a sloped roof in its own flat plane. Do not resurrect vertices
+      // already removed when the player punched a hole through the roof.
+      const local=v=>{
+        const x=v[0]-deck.x,y=v[1]-deck.y,X=v[3],Y=v[4];
+        v[0]=co*x+si*y;v[1]=co*y-si*x;v[2]-=deck.z;
+        v[3]=co*X+si*Y;v[4]=co*Y-si*X;
+      };
+      for(const {material,geometry,first,after,indices} of p.ranges){
+        if(!geometry||material.transparent)continue;
+        const cache=new Map(),idx=geometry.index.array;
+        const get=j=>{
+          const n=idx[j];
+          let v=cache.get(n);
+          if(!v){
+            v=vertex(geometry,j);
+            if(deck){
+              if(!v[0]&&!v[1]&&!v[2])return null;
+              local(v);
+            }
+            cache.set(n,v);
+          }
+          return v;
+        };
+        // Roofing, flashing and the steel rib can share a material but
+        // have different thicknesses. Derive each from its own index run.
+        const spans=deck?indices:[first,after];
+        for(let j=0;j<spans.length;j+=2){
+          const member=deck?{steel:material.metalness>.1}:null;
+          for(let i=spans[j];i<spans[j+1];i+=3){
+            const a=get(i),b=get(i+1),c=get(i+2);
+            if(a&&b&&c)faces.push([material,[a,b,c],member]);
+          }
+        }
+      }
+      if(deck){
+        const h=V().set(p.l*.5,.273,p.b*.5),q=pt.clone().sub(deck);
+        q.set(co*q.x+si*q.y,co*q.y-si*q.x,q.z);
+        q.x=max(-h.x,min(h.x,q.x));q.z=max(-h.z,min(h.z,q.z));
+        return chunks.tear(faces,V(),h,'y','x','z',null,q,false,blast,true,p,distance);
+      }
+      return chunks.tear(faces,p.center,p.size.clone().multiplyScalar(.5),n,u,'y',p.boxes[0],focal,false,blast,true,null,distance);
+    },
     shot(p,b,pt,amount){
       if(b.kind==='trim'){
         let d=.67,wall;
@@ -286,22 +355,23 @@ export function breaches(G,dust,dirty){
         if(!wall)return;
         b=wall;
       }
-      const n=axis(p,b);
+      const wreck=p.kind==='wreck',n=wreck?p.size.x>p.size.z?'z':'x':axis(p,b);
+      if(wreck)b=p.boxes.at(-1);
       if(b.broken||!n)return;
       const c=state(p),metal=p.kind==='hangar';
       const sign=pt[n]*2>b.bb.max[n]+b.bb.min[n]?1:-1;
-      let q=c.hits.find(h=>h.n===n&&h.at.distanceToSquared(pt)<1.53);
+      let q=c.hits.find(h=>h.n===n&&h.sign===sign&&h.at.distanceToSquared(pt)<(wreck?.23:1.53));
       if(!q){
         if(c.hits.length>27)unmark(c.hits.shift());
         c.hits.push(q={at:pt.clone(),n,sign,total:0,step:-1,seed:1+Math.floor(R()*87241)});
       }
       q.total+=amount;
-      const ratio=q.total/(metal?142:186);
+      const ratio=q.total/(wreck?p.hp:metal?142:186);
       if(ratio>=1){
         unmark(q);c.hits.splice(c.hits.indexOf(q),1);
         open(p,b,pt,false);
       }else if(Math.floor(ratio*5)>q.step&&G.E.camera.position.distanceToSquared(pt)<83**2){
-        if(!c.parts.length)gather(p,c);
+        if(!wreck&&!c.parts.length)gather(p,c);
         q.step=Math.floor(ratio*5);
         if(!live.has(q)&&live.size>=43)unmark(live.values().next().value);
         etch(G,p,c,b,q,n==='x'?'z':'x',n==='y'?'z':'y',ratio);live.add(q);

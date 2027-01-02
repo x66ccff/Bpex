@@ -8,7 +8,7 @@ import {scrap} from './scrap.js';
 import * as T from 'three';
 import {tear,peel} from './rend.js';
 import {assemble,patch,range} from './assemblies.js';
-import {query,floorAt,poseSheet,traceSurface} from './collision.js';
+import {query,floorAt,poseSheet,traceSurface,sheetSkin,falling} from './collision.js';
 
 const PI=Math.PI,V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z),Q=()=>new T.Quaternion();
 const Y=V(0,1),X=V(1),Z=V(0,0,1),one=V(1,1,1);
@@ -73,9 +73,10 @@ function lay(p,at,q){
       b.adjust=true;
     }
   }
-  if(p.proxy&&!p.proxy.broken){
+  if(p.proxy&&(!p.proxy.broken||p.tear)){
     pose.compose(at,baseQ.copy(q).multiply(p.orient||p.basis),one);
     poseSheet(p.proxy,p.original,pose);
+    if(p.proxy.pose&&!p.curl)p.proxy.settled=true;
   }
 }
 function stamp(f){
@@ -123,15 +124,15 @@ function unpack(G,c){
     if(lid){
       const sign=i===5?-1:1;
       local.set(sign,0,0);
-      basis.multiply(mat().makeTranslation(sign*W*.5,H,0)).multiply(mat().makeRotationY(sign===1?PI:0))
-        .multiply(mat().makeRotationZ(c.beforeHit*1.9));
+      basis.copy((i===5?c.capL:c.capR).pose);
       center=V(W*.25,.05,0).applyMatrix4(basis);
     }else{
       center=(base?V(0,.065,0):local.clone().multiplyScalar((i%2?W:D)*.5-.019).setY(H/2)).applyMatrix4(root);
     }
     const orient=Q().setFromRotationMatrix(basis);
     if(!base&&!lid)orient.multiply(turn(Y,angle));
-    list.push({j:lid?4:base?5:i,mesh,basis,dims,orient,
+    const part=lid?(i===5?c.capL:c.capR):c.bodyHit;
+    list.push({j:lid?4:base?5:i,mesh,basis,dims,orient,cachePart:true,paint:part.wear?.get(i),
       origin:center,outward:local.applyQuaternion(yaw),compact:true,pickup:c});
   }
   return list;
@@ -338,7 +339,7 @@ export function panels(G,debris){
     rot.premultiply(yaw.setFromAxisAngle(Y,s.shear+impulse*.013));
     lay(s,point,rot);marks.update(s,point,rot);
   }
-  function indent(f,at,amount,hatch){
+  function indent(f,at,amount,hatch,shape){
     if(f.lost+amount>=f.hp)return;
     const v=scratch.copy(at).sub(f.center),t=(f.lost+amount)/f.hp;
     if(hatch){
@@ -353,14 +354,34 @@ export function panels(G,debris){
       return;
     }
     if(f.cache){
-      const c=f.cache;
-      if(c.open||c.y!==c.startY||Math.abs(v.y)>.284)return;
-      const x=Math.abs(v.x)/f.size.x>Math.abs(v.z)/f.size.z;
-      const normal=x?V(Math.sign(v.x),0,0):V(0,0,Math.sign(v.z));
-      const origin=f.center.clone().addScaledVector(normal,.5*(x?f.size.x:f.size.z));
-      const sheet={origin,basis:Q().setFromUnitVectors(Z,normal),offset:.009,dims:V(x?f.size.z:f.size.x,.673,.1)};
-      marks.stamp(f,sheet,at,t);c.rattle=.159;
-      c.unmark=()=>marks.clear(f);
+      const c=f.cache,h=shape?.pose?shape:c.bodyHit;
+      const {W,H,D}=G.lootGroup,lid=h!==c.bodyHit;
+      const a=at.clone().applyMatrix4(h.inverse);
+      const j=lid?h===c.capL?5:6:a.y<.13?4:Math.abs(a.x)*D>Math.abs(a.z)*W?a.x>0?1:3:a.z>0?0:2;
+      const top=lid||j===4;
+      const outward=top?V(0,1):Z.clone().applyAxisAngle(Y,j*PI*.5);
+      const origin=lid?V(W*.25,.05):top?V(0,.073):outward.clone().multiplyScalar((j%2?W:D)*.5-.019).setY(H/2);
+      const offset=a.clone().sub(origin).dot(outward);
+      if(offset<0)outward.negate();
+      const wear=h.wear??=new Map();
+      let sheet=wear.get(j);
+      if(!sheet){
+        // Stored in the same local space as the hinge. A scorch travels
+        // with the cover as it opens, drops, detaches and bounces.
+        sheet={origin,basis:Q(),rotation:Q(),pivot:V(),dims:V(lid?W*.485:j%2?D:W,top?D:H)};
+        sheet.follow=()=>{
+          sheet.pivot.copy(origin).applyMatrix4(h.pose);
+          sheet.rotation.setFromRotationMatrix(h.pose);
+          marks.update(sheet,sheet.pivot,sheet.rotation);
+        };
+        wear.set(j,sheet);
+      }
+      if(top)sheet.basis.setFromAxisAngle(X,-outward.y*PI*.5);
+      else sheet.basis.setFromUnitVectors(Z,outward);
+      sheet.offset=Math.abs(offset)+.003;
+      marks.stamp(f,sheet,a,t);sheet.follow();
+      c.jolt=h;c.rattle=.159;
+      if(lid)G.A?.lid?.(at,t);
       return;
     }
     let sheet,best=-Infinity;
@@ -378,7 +399,7 @@ export function panels(G,debris){
     shake(sheet);
   }
   function burst(f,hit){
-    if(!f.supply)marks.clear(f);
+    if(!f.supply&&!f.cache)marks.clear(f);
     if(f.wall)weather.split(f);
     const big=f.kind==='container',lite=!!(f.cache||f.releaseCase||f.drum);
     const v=scratch.copy(hit).sub(f.center).setY(0).normalize();
@@ -424,6 +445,7 @@ export function panels(G,debris){
       const side=base?0:scale*(rng(-.41,.41)+chunk*.449);
       s.dest=s.origin.clone().addScaledVector(n,reach).addScaledVector(right,side)
         .addScaledVector(v,base?0:-(lid?.62:.14)*scale);
+      if(s.cachePart&&lid)s.dest.addScaledVector(Z.clone().applyQuaternion(s.orient),rng(.771,1.317));
       s.spin=base?0:(mass?.45:1)*rng(-.73,.77)+chunk*.317;
       if(s.pin){
         s.dest.addScaledVector(right,s.pin*rng(.13,.37));
@@ -443,8 +465,8 @@ export function panels(G,debris){
       s.lean=base||s.load?0:chunk===1?rng(-.264,-.114):lid&&!lite?rng(.102,.237):rng(-.028,.039);
       if(s.neutral){
         s.undo=s.neutral.clone().multiply(s.orient.clone().invert());s.flat.multiply(s.undo);
-      }else if(lite&&lid&&f.cache?.beforeHit){
-        const unhinge=turn(Z,-f.cache.beforeHit*1.9);
+      }else if(lid&&s.cachePart){
+        const m=s.basis.elements,unhinge=turn(Z,-Math.atan2(m[1],m[5]));
         s.undo=s.orient.clone().multiply(unhinge).multiply(s.orient.clone().invert());
         s.flat.multiply(s.undo);
       }
@@ -454,11 +476,12 @@ export function panels(G,debris){
       s.color=f.shell?.color||f.drum?.color||0x436078;
       s.lidRoll=s.load?.046:lid&&s.pickup?.death?.26:lid&&!lite?(right.dot(v)>0?1:-1)*(big?.483:.694):0;
       attach(s);
+      if(f.shell||s.cachePart)sheetSkin(s.proxy,s);
       if(s.load)for(const {b} of s.load)b.deck=s.proxy;
       const v0=s.load?.239:base?0:lid?(mass?.34:lite?rng(2.34,3.27):rng(1.47,2.19)):rng(.12,1.57)+force*.79;
       const fall=Math.max(0,s.origin.y-s.dest.y);
       s.time=(v0+Math.sqrt(v0*v0+41*fall))/20.5;
-      s.age=base||s.load?0:-((1-force)*rng(.046,.189)+(lid?.037:0));
+      s.age=base||s.load?0:s.cachePart&&lid?-rng(.009,.032):-((1-force)*rng(.046,.189)+(lid?.037:0));
       // A hit unzips the near seam first. The opposite end stays on its
       // last fastener until the corner between the plates has buckled.
       if(big&&s.j<4&&!s.halved){
@@ -470,6 +493,7 @@ export function panels(G,debris){
       if(s.time>.041)moving.push(s);
       else {lay(s,s.dest,s.end);shade.mark(s)}
     }
+    if(f.cache)marks.clear(f);
   }
   function attach(s){
     const {x,y,z}=s.dims;
@@ -495,6 +519,8 @@ export function panels(G,debris){
     f.burst=()=>{
       if(s.ink){marks.clear(f);s.ink=null}
       shade.clear(s);
+      // A failed fastener still holds the panel up during the last twist.
+      if(surf.skin)falling.add(surf);
       s.tear=s.proxy.frame.center.clone();s.age=0;s.breakTime=.096+.018*Math.min(8,pending++);
       s.angle=s.last||s.end;
       if(!moving.includes(s))moving.push(s);
@@ -523,6 +549,7 @@ export function panels(G,debris){
         lay(s,point,rot.setFromAxisAngle(s.right,.151*t).multiply(s.angle));
         if(t>=1&&cuts<2){
           cuts++;
+          falling.delete(s.proxy);
           if(s.masonry)debris.spray(s.proxy.frame,s.proxy.frame.shot,false);
           else if(!salvage.break(s,point,rot,s.proxy.frame.shot))debris.shred(s,point,rot,s.proxy.frame.shot);
           if(s.mesh)s.mesh.visible=false;

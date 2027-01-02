@@ -2,7 +2,7 @@ import {bind} from './assemblies.js';
 // Static collision world: axis-aligned boxes in a uniform grid + terrain heightfield.
 // Used for unit movement, floors, line-of-sight and hitscan.
 import * as THREE from 'three';
-import { heightAt, pavedAt, roadDist } from './terrain.js';
+import { heightAt, groundHit, pavedAt, roadDist } from './terrain.js';
 
 export const STEP = 0.45; // max step-up height
 const CELL = 8, ORIGIN = -320, N = 80;
@@ -31,23 +31,91 @@ function indexBox(b,add){
     else {const k=cell.indexOf(b);if(k>=0)cell.splice(k,1)}
   }
 }
+// Keep the authored ribs, corner posts and the curled edge of a ripped
+// cargo door in its hit surface. Ranges in the static batch already move
+// in world space. A torn piece has its own mesh with local coordinates.
+export function sheetSkin(b,s){
+  const chunks=[];
+  const add=(attr,index,start,end)=>{
+    for(let begin=start;begin<end;begin+=120){
+      chunks.push({attr,index,begin,end:Math.min(begin+120,end),bb:new THREE.Box3()});
+    }
+  };
+  if(s.halved||s.cachePart){
+    b.pose=s.mesh.matrix;
+    b.inverse=new THREE.Matrix4();
+    for(const o of s.mesh.children)if(!o.material.transparent&&!o.material.alphaTest&&!o.material.isMeshBasicMaterial){
+      const a=o.geometry.attributes.position,index=o.geometry.index?.array;
+      add(a,index,0,index?.length??a.count);
+    }
+  }else for(const r of s.ranges){
+    if(r.geometry&&!r.material.transparent&&!r.material.alphaTest&&!r.material.isMeshBasicMaterial)
+      add(r.a,r.geometry.index?.array,r.lo??r.from/3,r.hi??r.end/3);
+  }
+  if(chunks.length){b.chunks=chunks;b.skin=new THREE.Box3()}
+  else b.pose=b.inverse=null;
+}
+
+function fitSkin(b){
+  b.skin.makeEmpty();
+  for(const r of b.chunks){
+    r.bb.makeEmpty();
+    for(let j=r.begin;j<r.end;j++){
+      r.bb.expandByPoint(ta.fromBufferAttribute(r.attr,r.index?r.index[j]:j));
+    }
+    b.skin.union(r.bb);
+  }
+}
+// Rigid instances all share one local triangle set. Only their poses and
+// broad phase cells can change. Keep the walkable box independent.
+export function instanceCover(meshes,kind='loot'){
+  const hull={};
+  sheetSkin(hull,{ranges:meshes.map(({geometry,material})=>({
+    geometry,material,a:geometry.attributes.position,lo:0,hi:geometry.index.count
+  }))});
+  fitSkin(hull);
+  return frame=>{
+    const b=addBox(0,0,0,0,0,0,{...hull,frame,ghost:true,shot:true,noAO:true,kind,
+      settled:true,pose:new THREE.Matrix4(),inverse:new THREE.Matrix4(),contact:new THREE.Vector3()});
+    frame.boxes.push(b);
+    return b;
+  };
+}
+export function syncCover(b,im,index){
+  im.getMatrixAt(index,b.pose);
+  poseSheet(b);
+  b.wear?.forEach(s=>s.follow());
+}
+
 // Update a detached, moving sheet without erasing or re-registering a
 // world frame. Broad phase grid, triangle clusters and blast extents agree.
 export function poseSheet(b,base,matrix){
   const {bb,attr}=b;
-  attr.array.set(base);attr.applyMatrix4(matrix);
   indexBox(b,false);
-  bb.setFromBufferAttribute(attr);
+  if(b.skin){
+    // Only refit local clusters while the cut edge is still curling.
+    if(!b.pose||!b.settled)fitSkin(b);
+    bb.copy(b.skin);
+    if(b.pose){
+      bb.applyMatrix4(b.pose);
+      b.inverse.copy(b.pose).invert();
+    }
+  }else{
+    attr.array.set(base);attr.applyMatrix4(matrix);
+    bb.setFromBufferAttribute(attr);
+    b.chunks[0].bb.copy(bb);
+  }
   const {min,max}=bb;
   b.minX=min.x;b.minZ=min.z;b.maxX=max.x;b.maxZ=max.z;b.y0=min.y;b.y1=max.y;
-  b.chunks[0].bb.copy(bb);
   const f=b.frame;
+  indexBox(b,true);
+  // Trees keep a small footprint for movement, blast distance and support.
+  if(f.cache||f.tree)return;
   if(f.supply){
     f.bounds.makeEmpty();
     for(const shape of f.boxes)f.bounds.union(shape.bb);
   }else f.bounds.copy(bb);
   bb.getCenter(f.center);bb.getSize(f.size);
-  indexBox(b,true);
 }
 // Only temporary scenery uses removal. Leave the static colliders in place.
 export function removeBox(b) {
@@ -79,6 +147,50 @@ export function floorAt(x, z, y, r = 0.38) {
 }
 // Match the sound to the actual supporting collider, including low floors.
 const boot=new THREE.Vector3(),downward=new THREE.Vector3(0,-1,0);
+// Only bodies following the ground use loose masonry. A broken block
+// supplies a tread but never a new wall, AI obstacle or support for itself.
+let tread=null;
+export function treadAt(x,z,y,r=.38){
+  const floor=floorAt(x,z,y,r);
+  let top=floor;tread=null;
+  // Feet and hands follow the actual upper skin, not the five low
+  // steps of the movement hull. The hull never bounces the camera.
+  if(r<.125)for(const b of _q){
+    const p=b.frame;
+    if(!p?.ride?.hit||!p.start||b.ghost||b.y1!==floor||
+       x<b.minX-r||x>b.maxX+r||z<b.minZ-r||z>b.maxZ+r)continue;
+    const h=p.origin.y+(x-p.origin.x)*Math.tan(p.angle)+.212/Math.cos(p.angle);
+    if(Math.abs(h-floor)<.215)top=Math.max(top,h);
+  }
+  if(y>floor+1.36||!falling.size)return top;
+  const limit=Math.min(y+STEP,floor+.434);
+  for(const b of falling){
+    const s=b.slab;
+    if(!s?.park)continue;
+    const p=s.obj.position,dx=p.x-x,dz=p.z-z;
+    if(p.y<floor-.097||p.y>floor+.743)continue;
+    // From the edge of a broken board the centre of a boot can hang
+    // over air while the ball of the foot still bears the actor's weight.
+    const d2=dx*dx+dz*dz,sole=Math.min(.209,r*.74);
+    if(d2>b.radius2*2+sole*sole*2)continue;
+    const radius=Math.sqrt(b.radius2);
+    if(d2>(radius+sole)**2)continue;
+    const origin=p.y+radius+.006;
+    if(origin<top)continue;
+    boot.set(x,origin,z);
+    let at=traceTriangles(boot,downward,b,origin-top);
+    if(at<0||b.contact.y<.31){
+      if(!d2)continue;
+      const w=Math.min(1,sole/Math.sqrt(d2));
+      boot.x+=dx*w;boot.z+=dz*w;
+      at=traceTriangles(boot,downward,b,origin-top);
+      if(at<0||b.contact.y<.31)continue;
+    }
+    const h=Math.min(limit,origin-at);
+    if(h>top){top=h;tread=s;if(top===limit)return top}
+  }
+  return top;
+}
 // World-space palm seat shared by the arm solver and contact foley.
 export function palmSeat(v,p,j,reach=0,impact=0){
   const c=Math.cos(p.yaw),s=Math.sin(p.yaw),sign=j?-1:1;
@@ -88,10 +200,11 @@ export function palmSeat(v,p,j,reach=0,impact=0){
   if(!freeAt(v.x,v.z,.085,p.y)) {
     v.x=p.x+(v.x-p.x)*.512;v.z=p.z+(v.z-p.z)*.512;
   }
-  v.y=floorAt(v.x,v.z,p.y,.065);
+  v.y=treadAt(v.x,v.z,p.y,.065);
   return v;
 }
 export function footSurface(u,debris=false) {
+  if(falling.size&&Math.abs(treadAt(u.x,u.z,u.y)-u.y)<.095&&tread)return tread.metal?'tin':'grit';
   query(u.x-.31,u.z-.31,u.x+.31,u.z+.31,_q);
   if(debris)for(const b of _q){
     if(!b.rested||b.y0>u.y+.26||b.y1<u.y-.03||u.x+.18<b.minX||u.x-.18>b.maxX||
@@ -103,6 +216,19 @@ export function footSurface(u,debris=false) {
   for(const b of _q) {
     if (b.ghost || b.noFloor || Math.abs(b.y1-u.y)>.1 ||
         u.x+.31<b.minX || u.x-.31>b.maxX || u.z+.31<b.minZ || u.z-.31>b.maxZ) continue;
+    const p=b.frame;
+    if(p?.ride?.hit&&p.start){
+      // Painted steel flashing runs along the outside edges only.
+      const x=u.x-p.origin.x,z=u.z-p.origin.z,a=Math.cos(p.angle);
+      const rim=(x,z)=>p.offset*p.i>0&&Math.abs(p.l*.5-(x+.2*Math.sin(p.angle))*p.i/a)<.329||
+        Math.abs(p.b*.5-z*p.j)<.381;
+      if(rim(x,z))return 'metal';
+      const c=u.char;
+      if(c&&debris)for(const j of [16,19]){
+        const m=c.bones[j].matrixWorld.elements;
+        if(rim(x+m[12]-c.root.position.x,z+m[14]-c.root.position.z))return 'metal';
+      }
+    }
     return ['floor','rock','base','stair','barrier'].includes(b.kind) ? 'concrete':'metal';
   }
   if(Math.hypot(u.x,u.z)<141 && roadDist(u.x,u.z)<3.68)return 'asphalt';
@@ -121,7 +247,7 @@ export function acousticWall(o, p) {
     if (b.broken||(p.pickup&&b.frame?.pickup===p.pickup)||(b.ghost&&!b.shot)||b.noShot||b.y1<Math.min(o.y,p.y)) continue;
     if (rayBox(o,d,b,len-.18)>=0) return true;
   }
-  for(const b of falling)if(traceTriangles(o,d,b,len-.18)>0)return true;
+  for(const b of falling)if((!p.debris||p.debris!==b.slab?.batch)&&traceTriangles(o,d,b,len-.18)>0)return true;
   return false;
 }
 // is a point free of solid boxes (for spawn spots)
@@ -208,7 +334,7 @@ export function moveUnit(u, dt, r = 0.4, boundR = 176) {
     // Carry the current supporting tread into the next horizontal substep.
     // A single frame can cross two risers while sprinting on a slow device.
     if(s+1<n&&u.ground&&u.vy<=0){
-      const f=floorAt(u.x,u.z,u.y,r*.95);
+      const f=treadAt(u.x,u.z,u.y,r*.95);
       if(Math.abs(f-u.y)<=STEP)u.y=f;
     }
   }
@@ -225,7 +351,7 @@ export function moveUnit(u, dt, r = 0.4, boundR = 176) {
       if (b.y0 >= prevY + H - 0.05 && b.y0 < u.y + H && u.x + r > b.minX && u.x - r < b.maxX && u.z + r > b.minZ && u.z - r < b.maxZ) { u.y = b.y0 - H; u.vy = 0; }
     }
   }
-  const f = floorAt(u.x, u.z, Math.max(prevY, u.y), r * 0.95);
+  const f = treadAt(u.x, u.z, Math.max(prevY, u.y), r * 0.95);
   const wasGround = u.ground;
   if (u.y <= f + (wasGround && u.vy <= 0 ? STEP : 0)) {
     u.landVy = wasGround ? 0 : u.vy;
@@ -261,12 +387,16 @@ export function traceSurface(geo,kind='rock',rigid=false){
 // shots and sight lines. Movement still uses the navigable shell. Each
 // local hierarchy is flat. A miss skips a whole subtree without allocating.
 export function trimCover(frame,patch){
-  const parts=[];
+  const parts=[],wreck=frame.kind==='wreck';
   function part(attr,index,begin,end){
     const bb=new THREE.Box3();
     for(let i=begin;i<end;i++)bb.expandByPoint(ta.fromBufferAttribute(attr,index?index[i]:i));
     const {x,y,z}=bb.getSize(ta);
-    if(!patch&&Math.max(x*y,x*z,y*z)<.124)return;
+    // Include even the narrow posts of a cargo door. Bounds allow for
+    // rocking and dents while the triangles themselves track the skin.
+    if(!(x||y||z))return;
+    if(frame.shell)bb.expandByScalar(.42);
+    else if(!patch&&!wreck&&Math.max(x*y,x*z,y*z)<.124)return;
     parts.push({attr,index,begin,end,bb});
   }
   if(patch){
@@ -298,7 +428,14 @@ export function trimCover(frame,patch){
   split(parts);
   const bb=chunks[0].bb,{min:l,max:h}=bb;
   const b={minX:l.x,minZ:l.z,maxX:h.x,maxZ:h.z,y0:l.y,y1:h.y,bb,frame,patch,
-    ghost:true,shot:true,noAO:true,kind:'trim',chunks,contact:new THREE.Vector3()};
+    ghost:true,shot:true,noAO:true,kind:frame.shell?frame.kind:'trim',chunks,contact:new THREE.Vector3()};
+  if(frame.shell||wreck)for(const hull of frame.boxes)hull.noShot=true;
+  // A ruin is born and destroyed during the round. Register its ray mesh
+  // with the same lifetime as the supports, including a full match reset.
+  if(wreck){
+    b.kind='barrier';b.id=boxes.length;
+    boxes.push(b);frame.boxes.push(b);
+  }
   indexBox(b,true);
   if(patch)return ()=>indexBox(b,false);
 }
@@ -335,7 +472,15 @@ function entry(o,v,bb,limit){
 const localO=new THREE.Vector3(),localD=new THREE.Vector3(),localV=new THREE.Vector3(),orient=new THREE.Quaternion();
 function traceTriangles(o,d,b,limit){
   let inv=_inv;
-  if(b.slab){
+  if(b.pose){
+    if(entry(o,inv,b.bb,limit)<0)return -1;
+    // TransformDirection normalizes. A uniformly scaled tree needs its
+    // length limit and the winning hit in matching local / world units.
+    if(b.scale)limit/=b.scale;
+    o=localO.copy(o).applyMatrix4(b.inverse);
+    d=localD.copy(d).transformDirection(b.inverse);
+    inv=invertRay(localV,d);
+  }else if(b.slab){
     const {position,quaternion}=b.slab.obj;
     localO.subVectors(o,position);
     const t=Math.min(limit,Math.max(0,-localO.dot(d)));
@@ -363,13 +508,15 @@ function traceTriangles(o,d,b,limit){
       const dist=thit.sub(o).dot(d);
       if(dist<0||dist>=closest)continue;
       closest=dist;
+      if(b.kind==='trunk')b.face=i;
       THREE.Triangle.getNormal(ta,tb,tc,crossNormal);
       if(crossNormal.dot(d)>0)crossNormal.negate();
       b.contact.copy(crossNormal);
     }
   }
+  if(b.pose&&closest<limit)b.contact.transformDirection(b.pose);
   if(b.slab&&closest<limit)b.contact.applyQuaternion(b.slab.obj.quaternion);
-  return closest<limit?closest:-1;
+  return closest<limit?closest*(b.scale||1):-1;
 }
 
 function rayBox(o, d, b, tmax) {
@@ -377,7 +524,7 @@ function rayBox(o, d, b, tmax) {
   // stay fixed, so transform the ray once, keeping every triangle in sync.
   if(b.patch){
     localO.copy(o);localO.y-=b.patch.position.y;o=localO;
-  }else if(b.frame?.folding)return -1;
+  }else if(b.frame?.folding||b.frame?.shell&&b.frame.free)return -1;
   const t=entry(o,_inv,b.bb,tmax);
   return t<0||!b.chunks?t:traceTriangles(o,d,b,tmax);
 }
@@ -410,24 +557,9 @@ export function raycast(o, d, max = 300, { terrain = true, skipGhost = true, omi
     const h=traceTriangles(o,d,b,best);
     if(h>=0&&h<best){best=h;hitInfo.box=b}
   }
-  if (terrain) {
-    // march terrain
-    const step = 1.2; let prev = 0, prevAbove = o.y - ground(o.x, o.z);
-    if (prevAbove > -0.05) {
-      for (let s = step; s <= best + step; s += step) {
-        const tt = Math.min(s, best);
-        const px = o.x + d.x * tt, py = o.y + d.y * tt, pz = o.z + d.z * tt;
-        const above = py - ground(px, pz);
-        if (above < 0) {
-          let a = prev, bb = tt;
-          for (let q = 0; q < 6; q++) { const m = (a + bb) / 2; if (o.y + d.y * m - ground(o.x + d.x * m, o.z + d.z * m) < 0) bb = m; else a = m; }
-          if (bb < best) { best = bb; hitInfo.box = null; hitInfo.terrain = true; }
-          break;
-        }
-        prev = tt; prevAbove = above;
-        if (tt >= best) break;
-      }
-    }
+  if(terrain){
+    const h=groundHit(o,d,best);
+    if(h<best){best=h;hitInfo.box=null;hitInfo.terrain=true}
   }
   if(hitInfo.box?.contact)hitInfo.normal.copy(hitInfo.box.contact);
   else if (hitInfo.box) {

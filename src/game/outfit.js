@@ -9,7 +9,7 @@ export function torso(k,id){
   const shell=flight?0xb7b4a7:scout?0x384d53:0xcdd7cf;
   const cloth=flight?0x424044:scout?0x3d4b50:0x435653;
   const trim=flight?0xa44629:scout?0x857157:0x266051;
-  const safety=P.accent;
+  const safety=P.name?0xdc462c:P.accent;
   // Under suit, vents on the back and a layered belly panel that compresses as the pelvis bends.
   wrap([[-195,140,110,117,.5],[-150,135,115,108,.83],[-86,127,111,110,.67],
     [-31,137,111,107,.9],[8,146,110,110],[72,164,122,116],[140,177,124,115],
@@ -89,7 +89,7 @@ export function torso(k,id){
       box(41,17,8,s*115,209,-162,0xffb152,A,2,{rz:-s*.26,ry:-s*.29});
     }
     box(47,20,15,s*82,158,-156,coal,A,5);
-    light(box(40,9,5,s*82,160,-165,team,G,1.4),3.05);
+    light(box(45,12,6,s*82,160,-166,team,G,1.5),2.55);
     light(box(18,36,19,s*118,175,221,team,G,3),2);
   }
 }
@@ -252,7 +252,12 @@ export function shoulder(k,id,s){
     base,F,18,.9,(x,y,z,q,a,t)=>[x+s*2,y+6*Math.sin(2*a+t*16),z+2*Math.cos(a*5+t*19),q]);
   // Upper arm ID band and fabric fastener.
   wrap([[-190,71,73,74,.61],[-184,73,77,79],[-140,76,76,79],[-134,71,72,73,.61]],coal,F,15,.89);
-  wrap([[-173,74,78,80,.74],[-163,77,80,81,1],[-158,75,78,81]],P.accent,F,16,.89);
+  // Identification survives an over-the-shoulder view, without a label.
+  // Two narrow strips on hostile suits and one wider strip on the squad.
+  const band=P.name?0xcb321e:0x2fa3b5;
+  wrap([[-181,75,79,80,.71],[-175,77,81,82,1],[-152,76,79,82],[-145,76,78,80,.7]],band,F,16,.89);
+  for(const y of P.name?[-176,-159]:[-170])
+    light(wrap([[y,78,82,83,.74],[y+(P.name?6:11),78,82,83]],k.team,G,16,.89),1.11);
   box(61,39,15,s*9,-162,-73,gun,F,4);
   patch(id===2?3:id,54,29,s*9,-162,-81.5);
   // Rounded overlapping shoulder scales follow the upper arm roll.
@@ -271,12 +276,14 @@ export function shoulder(k,id,s){
     [45,R*.91,R*.95,R*.93],[70,R*.65,R*.68,R*.7],[79,32,37,35],[81,4,5,4]],
     color,A,20,scout?.91:.72,(x,y,z,q,a,t)=>[x,y+s*(1-t)*x*.36,z,q]);
   wrap([[-46,R*.79,R*.84,R*.85,.36],[-59,R+5,R+9,R+9,.73],[-53,R+7,R+11,R+11],[-26,R+6,R+11,R+11],[-21,R+4,R+8,R+8,.76]],
-    P.name?0xb4401e:color,A,18,.74,(x,y,z,q,a,t)=>[x,y+s*x*.18,z,q]);
+    P.name?0x9f2a18:0x296579,A,18,.74,(x,y,z,q,a,t)=>[x,y+s*x*.18,z,q]);
   for (const sign of [-1,1]){
     box(84,23,12,0,16,sign*(R+8),coal,A,3.2,{rz:s*.11});
-    light(box(62,8,7,0,17,sign*(R+13),k.team,G,2,{rz:s*.11}),2.49);
+    const wide=P.name?32:69;
+    for(const dx of P.name?[-21,21]:[0])
+      light(box(wide,12,7,dx,17+s*dx*.11,sign*(R+14),k.team,G,2,{rz:s*.11}),2.46);
   }
-  light(box(15,13,85,s*(R+1),-32,0,k.team,G,3,{rx:.05}),1.91);
+  light(box(13,11,89,s*(R+6),-32,0,k.team,G,3,{rx:.05}),1.82);
   box(82,44,15,0,-9,-R-8,coal,A,5.1,{rz:s*.11});
   patch(id===2?3:heavy?4:scout?6:0,74,34,0,-9,-R-16,{rz:s*.11});
   for(const u of [-1,1])hinge(u*41,-5,-R-14,3.4);

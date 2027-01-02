@@ -2,6 +2,7 @@
 // Gameplay hears the same stride / report with or without an audio device.
 import {G} from './state.js';
 import {lineOfSight} from '../world/collision.js';
+import {concealed} from '../world/foliage.js';
 import {freeSpot} from './navigation.js';
 
 export function noise(u,r){
@@ -28,12 +29,35 @@ export function listen(u,e){
     faceUntil:t+(shot?1.04:.733),until:t+(shot?4.1:2.21)};
 }
 
+// A close body can fill the entire view of a distant shooter. Recheck
+// the sightline on every tracking step so a crossing can actually block it.
+function screened(u,e,h){
+  const x=u.x-e.x,z=u.z-e.z,d=x*x+z*z;
+  if(d<.82)return false;
+  const y=e.y+e.eye;
+  for(const b of G.units){
+    if(b===e||b===u||!b.alive||b.air||b.down||b.shove)continue;
+    const X=b.x-e.x,Z=b.z-e.z;
+    if(X*X+Z*Z>67)continue;
+    const dot=x*X+z*Z;
+    if(dot<=0||dot>=d)continue;
+    const off=x*Z-z*X;
+    if(off*off>d*.081)continue;
+    const at=y+(h-y)*dot/d-b.y+.336*(b.char?.s.crouch||0);
+    if(at>.57&&at<1.804&&off*off<d*(at>1.548?.047:.081))return true;
+  }
+  return false;
+}
+
 // A selected target can step behind a corner between two decisions.
 // Resolve visibility before steering, picking a grenade solution or aiming.
 export function visible(u,e){
   const eye=e.down?.5:e.isPlayer?Math.min(1.27,e.eye*.806):1.27-.29*(e.char?.s.crouch||0);
   const y=u.y+1.54-.277*(u.char?.s.crouch||0);
   return lineOfSight(u.x,y,u.z,e.x,e.y+eye,e.z)&&
+    (e===G.player
+      ? !screened(u,e,y)&&!concealed(e.x,e.y+e.eye,e.z,u.x,y-.21,u.z,u.ai.target===e)
+      : !concealed(u.x,y,u.z,e.x,e.y+eye,e.z,u.ai.target===e))&&
     !G.FX?.alpha.obscures(u.x,y,u.z,e.x,e.y+eye,e.z,u.ai.target===e);
 }
 

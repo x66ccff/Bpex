@@ -605,7 +605,7 @@ async function boot() {
           gun:P.gun, brace:P.air?G.drop.viewAlt:0,flare:P.air?THREE.MathUtils.smoothstep(G.drop.viewAlt,0,3.72):0,ordnance:P.ordnance, kit:P.kit,cut:P.cut,cast:P.cast, ads:P.ads, speed: P.speed, vertical:P.vy, sprint, grounded: P.ground, crouch,
           slide: P.slide > 0 ? Math.min(1, P.slide / 0.79) : 0, step: P.step,
           strafe:P.strafe, nearWall:P.nearWall, cable:P.ride, mantle:P.climb?.w||0,climb:P.climb,shove:P.shove,
-          lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, kick: P.kick, returnAngle:P.pitchReturn,
+          lookDX: P.lookDX, lookDY: P.lookDY, fired: P.fired, contact:G.t-G.hit.t, kick: P.kick, returnAngle:P.pitchReturn,
           mode: P.semi ? 'semi' : 'auto',
           reload: P.reload >= 0 ? 1 - P.reload / P.reloadTotal : -1,
           swap: P.swap,

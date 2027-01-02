@@ -8,7 +8,7 @@ import { opponentRate,drawSkill } from './opposition.js';
 import { G } from './state.js';
 import {contact,heard,rescueCall,reloading} from './comms.js';
 import { DIFF, LEGENDS, WEAPONS, ORDNANCE, weaponSlot, equipped, RING_DPS } from './defs.js';
-import { boxes, ground, floorAt, footSurface, moveUnit, lineOfSight, freeAt, raycast, hitInfo } from '../world/collision.js';
+import { boxes, ground, floorAt, treadAt, footSurface, moveUnit, lineOfSight, freeAt, raycast, hitInfo } from '../world/collision.js';
 import { damage, punchHit, bombard, alive, enemies, revive,botGrenade } from './combat.js';
 import { clamp, angDiff } from '../core/math.js';
 
@@ -88,9 +88,25 @@ function station(lead,dx,dz){
   return edge||{x:lead.x,z:lead.z,y:lead.y};
 }
 
+// On a regroup there is no assigned left or right flank. Keep the two
+// runners in lateral order, especially if the leader has turned to aim.
+// The dead band prevents repeated slot exchanges around the centre.
+function wing(u,P,side,cy,sy){
+  const mate=G.my[side>0?2:1];
+  const paired=mate&&alive(mate)&&!mate.air&&!mate.ai?.reviving;
+  const anchor=paired?mate:P;
+  const offset=(u.x-anchor.x)*cy-(u.z-anchor.z)*sy;
+  const was=u.ai.wing??side;
+  const slot=Math.abs(offset)>(paired?.68:.306)?Math.sign(offset):was;
+  if(paired&&mate.ai?.regroup&&mate.ai.wing===slot){
+    mate.ai.wing=-slot;mate.ai.brain=0;
+  }
+  return u.ai.wing=slot;
+}
+
 function pickGoal(u) {
   const P = G.player, ai = u.ai, ring = ringOf();
-  ai.hold = false;
+  ai.hold = ai.regroup = false;
   // Commit one rescuer. A second teammate covers the approach from an offset.
   const squad=G.squads[u.team];
   const downed=ai.reviving?.alive&&ai.reviving.down&&!ai.reviving.action?ai.reviving:
@@ -165,7 +181,9 @@ function pickGoal(u) {
       }
     } else {
       const cy = Math.cos(P.yaw), sy = Math.sin(P.yaw);
-      goal=station(P,cy*3.6*side+sy*2,-sy*3.6*side+cy*2);
+      ai.regroup=true;
+      const flank=wing(u,P,side,cy,sy);
+      goal=station(P,cy*3.6*flank+sy*2,-sy*3.6*flank+cy*2);
     }
   } else if(u.objective&&!u.objective.open&&G.t-u.objective.eta<20&&inRing(u.objective.x,u.objective.z,7)){
     const a=2.094*G.squads[u.team].indexOf(u);
@@ -225,18 +243,155 @@ function crossfire(u,e,tempo){
 function inSights(P,x,y,z,margin=0){
   x-=P.x;z-=P.z;
   const s=Math.sin(P.yaw),c=Math.cos(P.yaw),d=-x*s-z*c;
-  if(d<.08||d>7.46)return false;
+  if(d<.08||d>10.28)return false;
   const height=P.y+P.eye+d*Math.tan(P.pitch)-y;
   return height>-.16&&height<2.08&&Math.abs(x*c-z*s)<.568+d*.046+margin;
 }
-function clearLane(u,P,goal){
+// A step can start and end safely yet run across the middle of the optic.
+function crosses(P,u,x,y,z,pad){
+  const c=Math.cos(P.yaw),s=Math.sin(P.yaw);
+  const from=(u.x-P.x)*c-(u.z-P.z)*s,to=(x-P.x)*c-(z-P.z)*s;
+  if(from*to>=0)return false;
+  const k=from/(from-to);
+  return inSights(P,u.x+k*(x-u.x),u.y+k*(y-u.y),u.z+k*(z-u.z),pad);
+}
+
+// When following orders, keep the route and dip before passing in front.
+// The player can also walk the sight towards a moving squad member.
+function passLow(u,P){
+  if(G.t-P.lastShot>.45&&P.ads<.28)return;
+  const dt=.207;
+  const x=u.x+(u.vx-P.vx)*dt,z=u.z+(u.vz-P.vz)*dt;
+  if(!inSights(P,u.x,u.y,u.z,-.075)&&!inSights(P,x,u.y,z,.032)&&!crosses(P,u,x,u.y,z,0))return;
+  if(!lineOfSight(P.x,P.y+P.eye,P.z,u.x,u.y+1.3,u.z))return;
+  u.ai.crouchT=Math.max(.244,u.ai.crouchT);
+}
+// A regroup can follow the same arc as a panning sight. Let the
+// returning wing open its approach, if the ground on that flank is clear.
+function fanOut(u,P,speed,dx,dz){
+  const c=Math.cos(P.yaw),s=Math.sin(P.yaw);
+  const x=u.x-P.x,z=u.z-P.z,across=x*c-z*s,d=-s*x-c*z;
+  const pan=u.ai.pan*d,go=dx*c-dz*s;
+  if(d<1.4||d>8||Math.abs(across)>1.24||dx*s+dz*c<.19*speed)return;
+  // If the sight is already centred on the runner, leave on the
+  // assigned side in one diagonal step before closing the distance.
+  const blocked=Math.abs(across)<.452&&Math.abs(go)>.37&&Math.abs(go)<speed*.781&&
+    go*across>-.113&&inSights(P,u.x,u.y,u.z);
+  if(!blocked&&(Math.abs(across)<.179||pan*across>=0||Math.abs(pan)<1.18||go*across<0))return;
+  if(!lineOfSight(P.x,P.y+P.eye,P.z,u.x,u.y+1.29,u.z))return;
+  const lateral=blocked?speed*(.893-.326*Math.abs(across)):Math.min(speed*.939,Math.abs(pan)+2.38*(1.25-Math.abs(across)));
+  if(lateral<Math.abs(go)+.16)return;
+  const l=Math.sign(blocked?go:across)*lateral,f=Math.sqrt(speed*speed-l*l);
+  const vx=c*l+s*f,vz=c*f-s*l,X=u.x+.178*vx,Z=u.z+.178*vz;
+  if(!lane(u.x,u.z,X,Z,.425,u.y)||Math.abs(floorAt(X,Z,u.y,.18)-u.y)>.274||
+     G.my.some(b=>b!==u&&b.alive&&Math.hypot(b.x-X,b.z-Z)<1.24))return;
+  return {vx,vz};
+}
+// Cross a short rally line behind the leader if there is a safe
+// passage. Keep a world-space heading while the leader aims.
+function shoulderPass(u,P,a,goal){
+  const mark=G.ping;
+  if(!a.hold||!mark||mark.kind!==0||mark.until<G.t||P.ads<.27||!P.alive||P.air||P.down||
+     Math.abs(u.y-P.y)>.54||!u.ground||G.t-u.lastHit<1.4||a.reviving||a.throwing||a.pursue){
+    a.detour=null;return;
+  }
+  let q=a.detour;
+  if(q&&(q.mark!==mark||G.t>q.end||Math.hypot(q.px-P.x,q.pz-P.z)>4.83))q=a.detour=null;
+  if(!q){
+    if(a.checked===mark)return;
+    const x=u.x-P.x,z=u.z-P.z,s=Math.sin(P.yaw),c=Math.cos(P.yaw);
+    const side=c*x-s*z,d=-s*x-c*z;
+    if(d<.1||d>3.62||Math.abs(side)<.94||Math.abs(side)>4.93||
+       !crosses(P,u,goal.x,goal.y??u.y,goal.z,.19))return;
+    a.checked=mark;
+    const dir=Math.sign(side),r=1.44*dir;
+    const p={x:P.x+c*r+1.07*s,z:P.z-s*r+1.07*c};
+    const b={x:P.x-c*r+1.07*s,z:P.z+s*r+1.07*c};
+    const len=(v,w)=>Math.hypot(v.x-w.x,v.z-w.z);
+    const clear=(v,w)=>lane(v.x,v.z,w.x,w.z,.452,u.y)&&
+      Math.abs(floorAt(w.x,w.z,u.y,.174)-u.y)<.353&&
+      Math.abs(floorAt((v.x+w.x)/2,(v.z+w.z)/2,u.y,.161)-u.y)<.311;
+    const cost=len(u,p)+len(p,b)+len(b,goal)-len(u,goal);
+    if(cost>4.91||!inRing(p.x,p.z,.68)||!inRing(b.x,b.z,.68)||
+       !clear(u,p)||!clear(p,b)||!clear(b,goal))return;
+    q=a.detour={p,b,c,s,dir,px:P.x,pz:P.z,mark,end:G.t+1.54};
+  }
+  // Reach around a moving shoulder instead of abandoning the pass as
+  // the player strafes into it. Keep the exit beyond the far shoulder.
+  const dx=P.x-q.px,dz=P.z-q.pz;
+  const lateral=(dx*q.c-dz*q.s)*q.dir,back=clamp(dx*q.s+dz*q.c,-.38,1.3);
+  const closing=(P.vx*q.c-P.vz*q.s)*q.dir;
+  const fast=closing>5.34;
+  for(const point of [q.p,q.b]){
+    if(!point)continue;
+    // Lead by the time to draw level. A faster standing strafe
+    // otherwise runs into the inside of the turn before we round it.
+    const depth=(P.x-u.x)*q.s+(P.z-u.z)*q.c;
+    const horizon=point===q.p?clamp(.087+depth/7.7,.081,.338)+(fast?.073:0):.108;
+    const estimate=lateral+horizon*closing;
+    // With a player sliding towards this wing, open out first,
+    // then take the full turn once the runner draws level.
+    const sweep=point===q.p&&fast?clamp((closing-5.41)*.61,0,1)*clamp((depth-.13)*1.05,0,1):0;
+    const bend=q.turn?clamp(1-(G.t-q.turn)/.19,0,1):0;
+    const retreat=back-.926*sweep+.41*bend;
+    const lead=(point===q.p?clamp(estimate,0,fast?3.91:2.92):clamp(estimate,-3.46,0))*q.dir;
+    let arrived=false;
+    // When a moving exit reaches a wall, walk the open part of the
+    // passage before turning out. Don't cut back across the leader.
+    for(let i=0;i<=(lead&&(point===q.b||fast)?5:0);i++){
+      const step=lead*(1-i*.2);
+      const x=point.x+step*q.c+retreat*q.s,z=point.z-step*q.s+retreat*q.c;
+      if(Math.hypot(x-u.x,z-u.z)<(point===q.p&&fast?.378:.47)){arrived=true;break}
+      if(lane(u.x,u.z,x,z,.421,u.y)&&Math.abs(floorAt(x,z,u.y,.165)-u.y)<.295&&
+         Math.abs(floorAt((x+u.x)/2,(z+u.z)/2,u.y,.143)-u.y)<.32&&inRing(x,z,.43))return {x,z,fast:fast&&point===q.p,bend};
+    }
+    if(arrived){if(fast&&q.p)q.turn=G.t;q.p=null;continue}
+    break;
+  }
+  a.detour=a.route=null;
+}
+
+// A distant order can still require crossing the player's aim. Keep
+// momentum through a short knee slide, only on clear, level ground.
+function slidePast(u,P,a,dx,dz,len){
+  if(P.ads<.33||!a.hold||G.ping?.kind!==0||G.ping.until<G.t||!P.alive||P.air||P.down||
+     len<4.52||u.speed<6.18||!u.ground||u.vy>0||a.slideCd>0||a.reviving||a.throwing||a.pursue||
+     a.transmit||a.reload||u.cut||G.t-u.lastHit<1.47||Math.abs(u.y-P.y)>.57)return;
+  const c=Math.cos(P.yaw),s=Math.sin(P.yaw);
+  const vx=dx/len,vz=dz/len,pace=Math.min(11.42,u.speed+3.47);
+  if(u.vx*vx+u.vz*vz<.94*u.speed)return;
+  const x=u.x-P.x,z=u.z-P.z,lateral=(vx*c-vz*s)*pace-(P.vx*c-P.vz*s);
+  if(Math.abs(lateral)<4.76)return;
+  const eta=-(x*c-z*s)/lateral;
+  if(eta<.079||eta>.273)return;
+  const d=-(x+(vx*pace-P.vx)*eta)*s-(z+(vz*pace-P.vz)*eta)*c;
+  const height=P.y+(P.height<1.3?.97:P.eye)+d*Math.tan(P.pitch)-u.y;
+  if(d<2.22||d>10.61||height<.491||height>1.36||
+     !lineOfSight(P.x,P.y+P.eye,P.z,u.x,u.y+1.18,u.z))return;
+  const duration=eta+.197,run=pace*duration;
+  const X=u.x+vx*run,Z=u.z+vz*run;
+  if(run>len-.63||!inRing(X,Z,1.2)||!lane(u.x,u.z,X,Z,.461,u.y)||
+     G.my.some(b=>b!==u&&b.alive&&Math.hypot(b.x-X,b.z-Z)<1.37))return;
+  for(let i=1;i<=5;i++)
+    if(Math.abs(floorAt(u.x+vx*run*i/5,u.z+vz*run*i/5,u.y,.19)-u.y)>.145)return;
+  a.slideT=duration;a.slideCd=3.22;a.dipUntil=G.t+duration-.042;
+  a.fold=clamp((1.186-height)*2.91,0,1);
+  u.vx=vx*pace;u.vz=vz*pace;
+}
+
+function clearLane(u,P,goal,dx,dz){
   const a=u.ai,t=G.t;
   // Finish a single sidestep. A panning player must not tow the squad.
   const q=a.yieldTo;
   if(q&&q.end>t&&Math.hypot(q.x-u.x,q.z-u.z)>.077)return q;
   a.yieldTo=null;
   const hot=P.ads>.27||t-P.lastShot<.47;
-  if(u.speed>.56||!inSights(P,u.x,u.y,u.z,hot?.091:0)){
+  // Let a crossing finish. When running along the optic, cut past the
+  // shoulder without coming to a stop in the middle of the sight.
+  const s=Math.sin(P.yaw),c=Math.cos(P.yaw);
+  const step=Math.hypot(dx,dz),run=step>.22;
+  if((run?Math.abs(c*dx-s*dz)>.486*step||Math.abs(c*u.vx-s*u.vz)>2.09:u.speed>.56)||
+     !inSights(P,u.x,u.y,u.z,hot?.091:run?-.148:0)){
     a.waitAim=0;
     return;
   }
@@ -244,18 +399,19 @@ function clearLane(u,P,goal){
   if(a.waitAim>t||a.trySide>t)return;
   a.trySide=t+.56;
   if(!lineOfSight(P.x,P.y+P.eye,P.z,u.x,u.y+1.36,u.z))return;
-  const s=Math.sin(P.yaw),c=Math.cos(P.yaw);
   const x=u.x-P.x,z=u.z-P.z,across=x*c-z*s;
+  const forward=run?Math.sign(dx*s+dz*c)*Math.min(1.26,step):0;
+  const reachGoal=run?Math.hypot(goal.x-u.x,goal.z-u.z)+.32:a.hold?1.24:2.14;
   const sign=Math.abs(across)>.111?Math.sign(across):u===G.my[1]?1:-1;
   const gap=1.07-.042*(x*s+z*c);
-  for(const reach of [gap,.842,.726])for(const side of [sign,-sign])for(const f of [0,.62,-.51]){
+  for(const reach of [gap,.842,.726])for(const side of [sign,-sign])for(const f of run?[forward,.54*forward,0]:[0,.62,-.51]){
     const k=reach*side-across;
     const X=u.x+c*k+s*f,Z=u.z-s*k+c*f;
-    if(X*X+Z*Z>175.8**2||Math.hypot(X-goal.x,Z-goal.z)>(a.hold?1.24:2.14)||
+    if(X*X+Z*Z>175.8**2||Math.hypot(X-goal.x,Z-goal.z)>reachGoal||
       !lane(u.x,u.z,X,Z,.393,u.y)||Math.abs(floorAt(X,Z,u.y,.16)-u.y)>.573||
       Math.abs(floorAt((X+u.x)/2,(Z+u.z)/2,u.y,.14)-u.y)>.303||
       G.my.some(m=>m!==u&&m.alive&&Math.hypot(m.x-X,m.z-Z)<1.29))continue;
-    return a.yieldTo={x:X,z:Z,end:t+.748};
+    return a.yieldTo={x:X,z:Z,run,end:t+(run?.539:.748)};
   }
   // A narrow doorway leaves no room. Get the helmet below the optic.
   if(hot)a.crouchT=.69;
@@ -303,7 +459,7 @@ function footwork(u,tgt,goal,leash){
       // Follow a continuous slope. Never treat a roof edge as a slope.
       if(y<u.y-1.17||Math.abs(floorAt((x+u.x)*.5,(z+u.z)*.5,u.y,.18)-(y+u.y)*.5)>.205)return false;
     }
-    if(watchLine&&inSights(player,x,y,z,.158))return false;
+    if(watchLine&&(inSights(player,x,y,z,.158)||crosses(player,u,x,y,z,0)))return false;
     if(d<20&&!lineOfSight(x,y+1.394,z,tgt.x,tgt.y+(tgt.down?.47:1.13),tgt.z))return false;
     if(reverse||!p.plant)p.plant=now+.473;
     p.post=0;p.dx=vx;p.dz=vz;p.x=vx*4;p.z=vz*4;
@@ -457,6 +613,9 @@ export function updateBot(u, dt) {
   if (u.air||u.action) return; // drop or paired interaction positions these units
   const eye=G.watch?.unit||P,distP=Math.hypot(u.x-eye.x,u.z-eye.z);
   const far = distP > 80;
+  if(!u.team){
+    ai.pan=clamp(angDiff(ai.look??P.yaw,P.yaw)/Math.max(dt,.004),-4,4);ai.look=P.yaw;
+  }
   if(u.ride&&rideLift(u,dt)){animate(u,dt,distP,false);return}
   if(u.shove){
     airborne(u,dt);animate(u,dt,distP,false);return;
@@ -720,31 +879,55 @@ export function updateBot(u, dt) {
     }
     if(!dx&&!dz&&Math.abs(side)<.72)ai.crouchT=.28;
   }
+  const skirt=!u.team&&!room&&!outside&&!ai.transmit&&!evading&&!fence&&
+    !ai.slideT&&!precise&&!turning&&!takingCover&&shoulderPass(u,P,ai,goal);
+  if(skirt){dx=skirt.x-u.x;dz=skirt.z-u.z;precise=true;}
   let spare;
   if(!room&&!u.team&&distP<7.74&&P.alive&&!P.air&&!P.down&&!ai.transmit&&u.ground&&
      !mustMove&&!ai.reviving&&!ai.throwing&&!ai.slideT&&!evading&&!fence&&!precise&&
-     (ai.yieldTo||Math.hypot(dx,dz)<.22)){
-    spare=clearLane(u,P,goal);
+     (ai.yieldTo||Math.hypot(dx,dz)<.22||distP<5.72&&!turning&&!ai.hold)){
+    spare=clearLane(u,P,goal,dx,dz);
     if(spare){dx=spare.x-u.x;dz=spare.z-u.z;precise=true}
   }
   const l = Math.hypot(dx, dz);
   const boost = u.team === 0 && G.buffs.speedUntil > G.t ? 1.4 : 1;
+  if(!u.team&&!turning&&!outside&&!precise&&!evading&&!takingCover&&!fence&&distP<10.8)
+    slidePast(u,P,ai,dx,dz,l);
   // Trigger slide when sprinting to cover/goal or dodging fire
-  if (!ai.reviving && u.ground && ai.slideCd <= 0 && !turning && l > 4.68 && ((mustMove && u.speed > 5.8 && Math.random() < dt * 0.9) || (recentlyHit && tgt && Math.random() < dt * 3.5))) {
+  if (!skirt&&!ai.reviving && u.ground && ai.slideCd <= 0 && !turning && l > 4.68 && ((mustMove && u.speed > 5.8 && Math.random() < dt * 0.9) || (recentlyHit && tgt && Math.random() < dt * 3.5))) {
     ai.slideT = 0.68; ai.slideCd = 2.8 + Math.random() * 2.4;
     u.vx = (dx / l) * 12.2; u.vz = (dz / l) * 12.2;
     if (distP < 50) G.FX?.dust(_v.set(u.x, u.y, u.z), 3, [0.66, 0.5, 0.36], 1.6);
   }
   // Evasive jump when cracked or dodging in close duel
   if (!fence&&!ai.reviving && !ai.throwing && u.ground && tgt && recentlyHit && ai.dodgeCd <= 0 && ai.slideT <= 0 && Math.random() < dt * 2.8) {
-    u.vy = 8.4; u.ground = false; ai.dodgeCd = 2.4 + Math.random() * 2.0; ai.strafe *= -1;
+    // Jump across a distant sight. If the other player is rushing in,
+    // load the outside leg and make a lower, quicker lateral bound.
+    const x=u.x-tgt.x,z=u.z-tgt.z,d=Math.hypot(x,z)||.001;
+    const closing=((tgt.vx-u.vx)*x+(tgt.vz-u.vz)*z)/d;
+    const space=d-clamp(closing*.278,0,3.34);
+    const low=1-THREE.MathUtils.smoothstep(space,1.95,7.62);
+    const vy=8.4-low*(4.23+Math.sin(u.id+G.t*1.73)*.324-dt*9.6);
+    if(low>.02&&!mustMove&&!evading&&!precise&&l>.08){
+      const tx=dx/l,tz=dz/l;
+      const push=Math.max(0,5.21-u.vx*tx-u.vz*tz)*low*.63;
+      const vx=u.vx+tx*push,vz=u.vz+tz*push;
+      const sx=u.x+vx*.293,sz=u.z+vz*.293;
+      if(lane(u.x,u.z,sx,sz,.401,u.y)&&Math.abs(floorAt(sx,sz,u.y,.14)-u.y)<.57){
+        u.vx=vx;u.vz=vz;
+      }
+    }
+    if(distP<18)G.A?.contact(u,footSurface(u,true),'takeoff',.598-.157*low);
+    u.vy=vy;u.ground=false;ai.dodgeCd=2.4+Math.random()*2;ai.strafe*=-1;
+    ai.skip=low;ai.skipUntil=G.t+vy*.091+.117;
   }
   let speed = l < 0.05 || !room&&G.t-(u.revivedAt??-2)<.38 ? 0 : ai.reviving && gd<3 ? Math.max(.8,(gd-.71)*2.82) : u.team === 0 ? (mustMove ? 9.5 : 5.8) * boost : outside ? 7.8 : tgt ? 4.8 : 5.4;
   if(room){
     const start=THREE.MathUtils.smoothstep(G.t+.96-ai.makeRoom,0,.156);
     speed=Math.min(2.81*start,l*8.14);
   }
-  else if(spare)speed=Math.min(3.44,l*9);
+  else if(skirt)speed=Math.min((skirt.fast?9.5:8.16-2.38*skirt.bend)*boost,l*9+3.14);
+  else if(spare)speed=spare.run?Math.min(5.73,l*11+2.97):Math.min(3.44,l*9);
   else if(fence)speed=Math.min(7.19,l*6.63);
   else if(precise)speed=Math.min(speed,4.57,.66+l*6.4);
   else if(turning)speed=Math.min(speed,ai.roundUntil>G.t?4.51:2.41+l*3.1);
@@ -761,10 +944,16 @@ export function updateBot(u, dt) {
     const dec = Math.exp(-0.9 * dt); u.vx *= dec; u.vz *= dec;
     if (distP < 45 && Math.random() < dt * 18) G.FX?.dust(_v.set(u.x, u.y, u.z), 1, [0.66, 0.5, 0.36], 0.9);
   } else {
-    const tvx = l > 0 ? (dx / l) * speed : 0, tvz = l > 0 ? (dz / l) * speed : 0;
-    const kk = u.ground ? room?19:precise?27:turning?17:11 : 2.6;
+    let tvx = l > 0 ? (dx / l) * speed : 0, tvz = l > 0 ? (dz / l) * speed : 0;
+    const arc=ai.regroup&&P.ads>.26&&distP<8.3&&P.alive&&!P.air&&!P.down&&
+      u.ground&&speed>2.76&&!outside&&!takingCover&&!precise&&!turning&&!evading&&!fence&&
+      !ai.reviving&&!ai.pursue&&!ai.throwing&&fanOut(u,P,speed,tvx,tvz);
+    if(arc){tvx=arc.vx;tvz=arc.vz;}
+    const kk = u.ground ? arc?16:room?19:skirt?.fast?25:skirt?17-6.71*skirt.bend:precise?27:turning?17:11 : 2.6;
     u.vx += (tvx - u.vx) * (1 - Math.exp(-kk * dt)); u.vz += (tvz - u.vz) * (1 - Math.exp(-kk * dt));
   }
+  if(!u.team&&distP<10.6&&P.alive&&!P.air&&!P.down&&!ai.transmit&&u.ground&&
+     !ai.reviving&&!ai.throwing&&!ai.slideT&&!evading&&!fence&&Math.hypot(u.vx,u.vz)>.64)passLow(u,P);
   // Mount small free-standing props without treating a slope like a launch pad.
   if(!precise&&!ai.reviving&&!u.team&&u.ground&&ai.padT<G.t&&P.alive&&!P.air&&distP<4.14&&
      !deck(P)&&!deck(u)&&P.ground&&P.y-ground(P.x,P.z)>.85&&!(G.ping&&G.ping.until>G.t)){
@@ -777,8 +966,10 @@ export function updateBot(u, dt) {
   const px = u.x, pz = u.z;
   const airborneStep=!u.ground;
   drive(u,dt);
-  if(airborneStep&&u.ground&&u.landVy< -4&&distP<23)
-    G.A?.contact(u,footSurface(u,true),'fall',Math.min(.736,-u.landVy*.055));
+  if(airborneStep&&u.ground&&u.landVy< -4&&distP<23){
+    const hop=ai.ledgeUntil>G.t;
+    G.A?.contact(u,footSurface(u,true),hop?'vault':'fall',Math.min(hop?.89:.736,-u.landVy*(hop?.104:.055)));
+  }
   // stuck detection
   if (speed > 0 && u.ground && Math.hypot(u.x - px, u.z - pz) < speed * dt * 0.2) {
     ai.stuckT += dt;
@@ -919,13 +1110,14 @@ function shoot(u, tgt, ty, distP) {
   const aim = _b.set(tgt.x,head?tgt.y+tgt.eye+.027:ty,tgt.z);
   if (!hitRoll) aim.add(_v.set((Math.random() - 0.5) * 4, Math.random() * 2.6 - 1, (Math.random() - 0.5) * 4));
   const dir = _v.subVectors(aim, muzzle); const len = dir.length(); dir.divideScalar(len);
-  const wd = raycast(muzzle, dir, len + 30),blocker=hitInfo.box;
+  const wd = raycast(muzzle, dir, len + 30),blocker=hitInfo.box,face=blocker?.face;
   const end = muzzle.clone().addScaledVector(dir, Math.min(wd, hitRoll ? len : len + 30));
   if (distP < 80) {
     // Hits use the pose at trigger time. Draw only after the moving
     // shooter's recoil, stride and current world transform have resolved.
     u.reportEnd=end;
-    G.A?.gunshot(rail?'sg':'ar',{x:u.x,y:u.y+1.4,z:u.z},'sand',ai.mag,!!u.ordnance);
+    const threat=tgt===(G.watch?.unit||P)&&G.t-(u.lastShot??-9)>.283;
+    G.A?.gunshot(rail?'sg':'ar',{x:u.x,y:u.y+1.4,z:u.z,threat},'sand',ai.mag,!!u.ordnance);
     if (!hitRoll && wd > len - 1) {
       // near miss whiz past the player
       if (vsPlayer) {
@@ -935,9 +1127,9 @@ function shoot(u, tgt, ty, distP) {
         if(near.length()<1.72) G.A?.bulletWhiz(near.multiplyScalar(-4).add(P));
       }
     }
-    if (!hitRoll && wd < len + 29) G.FX.impact(end,hitInfo.normal,hitInfo.terrain?'sand':['container','crate','metal','tower'].includes(hitInfo.box?.kind)?'metal':'concrete',false,wd,false,hitInfo.box);
+    if (!hitRoll && wd < len + 29) G.FX.impact(end,hitInfo.normal,hitInfo.terrain?'sand':hitInfo.box?.kind==='trunk'?'wood':['container','crate','metal','tower'].includes(hitInfo.box?.kind)?'metal':'concrete',false,wd,false,hitInfo.box);
   } else if (distP < 250) G.A?.gunshot(rail?'sg':'ar',{x:u.x,y:u.y+1.4,z:u.z},'sand',ai.mag,!!u.ordnance);
-  if(blocker&&wd<(hitRoll?len-.05:len+29))G.fracture.strike(blocker,end,u.ordnance?equipped(u).dmg:11,dir);
+  if(blocker&&wd<(hitRoll?len-.05:len+29))G.fracture.strike(blocker,end,u.ordnance?equipped(u).dmg:11,dir,face);
   u.lastShot = G.t;noise(u,u.ordnance?79:65);
   if (hitRoll && wd >= len - 0.05) {
     const dmg=u.ordnance?equipped(u).dmg:vsPlayer?DIFF.dmgVsPlayer[diff]:11;
@@ -1020,7 +1212,7 @@ function watchOpening(u,range,busy){
   if(t>q.end||Math.abs(gap)>1.87){a.watchSide=null;return 0}
   return clamp(gap,-1.1,1.1)*clamp((q.end-t)*9,0,1);
 }
-function animate(u, dt, distP, fired, tgt) {
+export function animate(u, dt, distP, fired, tgt) {
   const c = u.char;
   if (!c) return;
   // Keep a posed target throughout the playable map. Beyond 80 m
@@ -1033,6 +1225,7 @@ function animate(u, dt, distP, fired, tgt) {
   if (tgt) { const dy = tgt.y+(tgt===G.player?tgt.eye*.76:tgt.down?.4:1.2)-(u.y+1.4), dd = Math.hypot(tgt.x - u.x, tgt.z - u.z); aimPitch = Math.atan2(dy+(u.ordnance&&u.gun&&u.kit===2?loft(dd):0), dd); }
   if(u.ai?.reviving?.reviver===u)aimPitch=-.68;
   if(u.ride)aimPitch=(u.ride.down?-.32:.54)*u.ride.w;
+  const onLeft=c.feet[0].on,onRight=c.feet[1].on;
   const phase=c.phase,lastDrop=c.s.fall||0,sliding=c.s.slide||0,standing=c.s.stand;
   const toss=u.ai.throwing?G.t-u.ai.throwing.start:-1;
   if(toss>=0&&distP<30&&!c.frag){
@@ -1047,7 +1240,7 @@ function animate(u, dt, distP, fired, tgt) {
   const exchange=phaseArm>=0&&phaseArm<1&&!u.cut&&!u.down&&!u.shove&&u.alive;
   const weapon=exchange&&phaseArm<.427?u.ai.prevArm:weaponSlot(u);
   const handle=exchange?Math.sin(Math.PI*phaseArm)**2:0;
-  c.update(dt, {weapon,handle,slashAge:G.t-(u.sliced??-8),shove:u.shove,floor:distP<31?floorAt:null,pivot:distP<41&&!u.shove&&!u.ride&&!u.down&&!u.action,tuck,glance:watchOpening(u,distP,fired||tgt),cut,toss,winch:u.ride?.w,blast:u.ground?0:Math.max(0,1-(G.t-(u.blastAt??-8))/.86)*(u.impulse||0),focus:!!tgt&&!u.ai.throwing, hitSide:u.hitSide, aided:!!u.reviver, helping:u.ai.reviving?.reviver===u, slide:u.ai.slideT>0, speed: u.shove?0:u.speed, moveAngle: moveAng, crouch: u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (u.ordnance?68:c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
+  c.update(dt, {weapon,handle,bound:u.ai.skipUntil>G.t?u.ai.skip:0,hurdle:u.ai.ledgeUntil>G.t,slashAge:G.t-(u.sliced??-8),shove:u.shove,floor:distP<31?treadAt:null,pivot:distP<41&&!u.shove&&!u.ride&&!u.down&&!u.action,tuck,glance:watchOpening(u,distP,fired||tgt),cut,toss,winch:u.ride?.w,blast:u.ground?0:Math.max(0,1-(G.t-(u.blastAt??-8))/.86)*(u.impulse||0),focus:!!tgt&&!u.ai.throwing, hitSide:u.hitSide, aided:!!u.reviver, helping:u.ai.reviving?.reviver===u, slide:u.ai.slideT>0, dip:u.ai.dipUntil>G.t,fold:u.ai.fold, speed: u.shove?0:u.speed, moveAngle: moveAng, crouch: u.ai?.slideT > 0 || u.ai?.crouchT > 0, air: !u.ground, vy: u.vy, skydive: 0, jet: false, down: u.down, aimPitch, firing: fired, reloading: !u.down && u.ai.reload > 0, flinch: u.flinch || 0, dead: !u.alive, lod: distP < (u.ordnance?68:c.far?24:29) ? 0 : distP < 80 ? 1 : 2 });
   if(u.brawl)fistPose(c,u.brawl.age);
   if(u.ride?.grab&&distP<39){
     const a=u.ride,l=a.l;
@@ -1074,6 +1267,12 @@ function animate(u, dt, distP, fired, tgt) {
   }
   if(distP<35&&u.ground&&!u.shove){
     const plant=(phase<.5)!==(c.phase<.5);
+    if(c.stepRise&&distP<16&&c.s.slide<.16&&G.t>(u.gripAt??0)){
+      u.gripAt=G.t+.243;
+      G.A?.footstep(footSurface(u,true),Math.min(1,c.stepRise*2.34),{
+        x:u.x,y:u.y,z:u.z,team:u.team,grip:true
+      });
+    }
     if(u.down){
       if(lastDrop<.32&&c.s.fall>=.32)G.A?.contact(u,footSurface(u,true),'fall');
       else if(plant&&u.speed>.31&&c.s.fall>.61)G.A?.contact(u,footSurface(u,true),'crawl');
@@ -1082,9 +1281,21 @@ function animate(u, dt, distP, fired, tgt) {
       G.A?.footstep(footSurface(u),.391,{x:m[12],y:m[13],z:m[14],team:u.team,left:c.plant===1});
     }else if(standing<.178&&c.s.stand>=.178)G.A?.contact(u,footSurface(u),'stand');
     else if(sliding<.32&&c.s.slide>=.32)G.A?.contact(u,footSurface(u),'slide');
-    else if(plant&&u.speed>.6&&c.s.slide<.16&&c.s.down<.3&&c.s.air<.2){
-      const m=c.bones[c.phase<.5?16:19].matrixWorld.elements;
-      G.A?.footstep(footSurface(u),Math.min(1,u.speed/7),{x:m[12],y:m[13],z:m[14],team:u.team,left:c.phase<.5});
+    else if(c.s.slide<.16&&c.s.down<.3&&c.s.air<.2){
+      // A change of lead mirrors phase. Only a new load should sound.
+      const close=distP<29&&!c.far&&!u.ride&&!u.action;
+      const left=close?c.feet[0].on&&!onLeft:c.phase<.5;
+      const step=close?left||c.feet[1].on&&!onRight:plant;
+      const pace=close?Math.max(u.speed,c.s.speed*.83):u.speed;
+      if(step&&pace>(close?.475:.6)&&G.t>(u.ai.struckAt??-1)+.108){
+        u.ai.struckAt=G.t;
+        const m=c.bones[left?16:19].matrixWorld.elements;
+        const surface=close?_a.set(m[12],u.y+(c.feet[left?0:1].h||0),m[14]):u;
+        G.A?.footstep(footSurface(surface,close),Math.min(1,pace/7),{
+          x:m[12],y:m[13],z:m[14],team:u.team,left,side:-Math.sin(c.s.ma),
+          rear:c.s.backing,brake:Math.max(0,-c.s.load),duck:c.s.crouch
+        });
+      }
     }
   }
   u.flinch = Math.max(0, (u.flinch || 0) - dt * 4);

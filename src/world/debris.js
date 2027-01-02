@@ -30,17 +30,21 @@ export function groundDamage(scene,terrain,cover){
   let next=0;
   function expose(x,z,r){
     for(let n=0;n<cover.length;n++){
-      const m=cover[n],a=m.instanceMatrix.array,src=original[n];
+      const plant=n<2,m=cover[n],a=m.instanceMatrix.array,src=original[n];
+      if(!plant){
+        const {center,radius}=m.boundingSphere;
+        if((x-center.x)**2+(z-center.z)**2>(radius+r*1.47)**2)continue;
+      }
       let changed=false;
       for(let i=0;i<m.count*16;i+=16){
         const dx=a[i+12]-x,dz=a[i+14]-z;
         if(Math.abs(dx)>r*1.47||Math.abs(dz)>r*1.47)continue;
         const d=Math.hypot(dx,dz)/r;
         if(d>1.47)continue;
-        if(n&&d<.987)a[i+13]=-1000;
+        if(plant&&d<.987)a[i+13]=-1000;
         else if(a[i+13]>-500){
-          a[i+13]=heightAt(a[i+12],a[i+14])-(n===1?.052:n?.144:0);
-          if(n){
+          a[i+13]=heightAt(a[i+12],a[i+14])-(n===0?.052:n===1?.144:0);
+          if(plant){
             const tilt=Math.min(1,(1.47-d)*2);
             a[i+5]=src[i+5]*(1-.857*tilt);
             a[i+4]=src[i+5]*dx/d/r*tilt;

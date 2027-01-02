@@ -21,7 +21,19 @@ export const G = {
 
 export function toast(text, dur = 2.2, kind = 'info') { G.toast = { text, until: G.t + dur, start: G.t, kind }; }
 export function banner(title, sub = '', dur = 3, color = '#e8452a') { G.banner = { title, sub, until: G.t + dur, start: G.t, color }; }
-export function killfeed(a, b, mine, kind, aColor, bColor, item) {
-  G.killfeed.unshift({ a, b, mine, kind, item, until: G.t + 5, start: G.t, aColor, bColor });
-  if (G.killfeed.length > 5) G.killfeed.length = 5;
+export function killfeed(a,b,mine,kind,aColor,bColor,item,previous){
+  const log=G.killfeed,now=G.t;
+  // Promote the matching knock in place. An unrelated kill on the same
+  // name (including a new life after a revive) has its own entry.
+  if(previous&&previous.until>now&&log.includes(previous)){
+    previous.item=item;
+    previous.kind=kind;
+    previous.until=now+5;
+    previous.confirmed=now;
+    return;
+  }
+  const row={a,b,mine,kind,item,until:now+5,start:now,aColor,bColor};
+  log.unshift(row);
+  if(log.length>5)log.length=5;
+  if(kind==='knock')return row;
 }

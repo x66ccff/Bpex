@@ -1,3 +1,4 @@
+import {stones} from '../render/visibility.js';
 import {reserveRoutes,routes} from './crossings.js';
 import {track,assemble,linkFrames,frames} from './assemblies.js';
 import {decks,roofs} from './access.js';
@@ -294,15 +295,15 @@ export function buildMap(E, onProgress = () => {}) {
       stone.setMatrixAt(idx,tmp.matrix);
       stone.setColorAt(idx++,col.setHSL(rand.range(.043,.081),rand.range(.14,.38),rand.range(.29,.66)));
     }
-    stone.receiveShadow=true;
-    scene.add(stone);
+    const tiles=stones(stone);
+    scene.add(...tiles);
     groves(spots);
     for(const key of ['grass','shrubs'])
       spots[key]=spots[key].filter(v=>!MAP.pads.some(p=>(p.x-v.x)**2+(p.z-v.z)**2<9.61));
     bakeTerrainAO(terrain, boxes, spots);
     const veg = buildVegetation(E, spots);
     scene.add(veg);
-    MAP.groundDamage=groundDamage(scene,terrain,[stone,veg.children[0],veg.children[1]]);
+    MAP.groundDamage=groundDamage(scene,terrain,[veg.children[0],veg.children[1],...tiles]);
     MAP.windMats.push(...veg.userData.windMats);
     const motes = buildDustMotes(260);
     scene.add(motes);

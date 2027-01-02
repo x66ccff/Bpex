@@ -1,5 +1,6 @@
 // Renderer, scenes, cameras, sun + shadows, environment and the frame render.
 import * as THREE from 'three';
+import {visibility} from './visibility.js';
 import { Post } from './post.js';
 import { Sky } from './sky.js';
 import { TextureFactory } from './textures.js';
@@ -9,6 +10,7 @@ import { SUN_DIR, SUN_COLOR, SUN_INTENSITY, FOG, SKY } from './config.js';
 export class Engine {
   constructor(canvas, settings) {
     patchFog();
+    this.visibility=visibility();
     this.settings = settings;
     const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, alpha: false }));
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -29,6 +31,11 @@ export class Engine {
     this.M = new Materials(this.tex, settings.quality);
     this.sky = new Sky();
     this.scene.add(this.sky.mesh);
+    // The sky draws first, after shadow maps. Reserve a disjoint depth
+    // interval for first-person geometry only in the main colour pass.
+    this.sky.mesh.onAfterRender=(r,scene,cam)=>{
+      if(this.front&&cam===this.camera)r.getContext().depthRange(this.front,1);
+    };
 
     // sun
     const sun = (this.sun = new THREE.DirectionalLight(SUN_COLOR, SUN_INTENSITY));
@@ -67,6 +74,10 @@ export class Engine {
     this.time = 0;
     this.drawVM = true;
     this._v = new THREE.Vector3();
+    this.forward = new THREE.Vector3();
+    this.lightBasis=new THREE.Matrix4().lookAt(new THREE.Vector3(), SUN_DIR.clone().negate(), new THREE.Vector3(0,1,0));
+    this.toLight=this.lightBasis.clone().invert();
+    this.snap=new THREE.Vector3();
     this.resize();
     addEventListener('resize', () => this.resize());
   }
@@ -115,11 +126,9 @@ export class Engine {
     fwd.y = 0; fwd.normalize().multiplyScalar(ext * 0.45);
     const cx = c.x + fwd.x, cz = c.z + fwd.z;
     // snap in light space
-    const lm = new THREE.Matrix4().lookAt(new THREE.Vector3(), SUN_DIR.clone().negate(), new THREE.Vector3(0, 1, 0));
-    const inv = lm.clone().invert();
-    const p = new THREE.Vector3(cx, 0, cz).applyMatrix4(inv);
+    const p=this.snap.set(cx,0,cz).applyMatrix4(this.toLight);
     p.x = Math.round(p.x / texel) * texel; p.y = Math.round(p.y / texel) * texel;
-    p.applyMatrix4(lm);
+    p.applyMatrix4(this.lightBasis);
     s.target.position.copy(p);
     s.position.copy(p).addScaledVector(SUN_DIR, 300);
     s.target.updateMatrixWorld();
@@ -128,7 +137,7 @@ export class Engine {
     // sun screen position + visibility for lens flare
     const P = this.post.params;
     const v = this._v.copy(SUN_DIR).multiplyScalar(1000).add(this.camera.position).project(this.camera);
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const fwd = this.forward.set(0,0,-1).applyQuaternion(this.camera.quaternion);
     const facing = fwd.dot(SUN_DIR);
     P.sunUv.set(v.x * 0.5 + 0.5, v.y * 0.5 + 0.5);
     let vis = facing > 0 ? 1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(v.x), Math.abs(v.y)), .84, 1.2) : 0;
@@ -154,21 +163,24 @@ export class Engine {
     r.setRenderTarget(this.post.scene);
     r.setClearColor(0x000000, 1);
     r.clear(true, true, false);
-    r.render(this.inLobby ? this.lobby : this.scene, this.camera);
-    if (this.drawVM) {
+    const front=this.front=this.drawVM&&!this.inLobby?1/16:0;
+    if(this.inLobby)r.render(this.lobby,this.camera);
+    else{
+      try{
+        this.visibility.select(this.camera,this.sun);
+        r.render(this.scene,this.camera);
+      }finally{this.visibility.restore()}
+    }
+    if (front) {
       const blend = 1 - Math.exp(-dt * 12);
       this.vmSun.position.copy(SUN_DIR).transformDirection(this.camera.matrixWorldInverse).multiplyScalar(10);
       this.vmSun.intensity += (SUN_INTENSITY * (this.inShade ? .12 : 1.05) - this.vmSun.intensity) * blend;
       this.vmScene.environmentIntensity += ((this.inShade ? .78 : 1.25) - this.vmScene.environmentIntensity) * blend;
-      // Reserve the front part of the depth buffer for the weapon.
-      // Keep the world's depth intact for SSAO and projected cloud shadows.
-      const proj = this.vmCamera.projectionMatrix.elements;
-      const z = proj[10], w = proj[14];
-      proj[10] = z * .65 + .35;
-      proj[14] = w * .65;
-      r.render(this.vmScene, this.vmCamera);
-      proj[10] = z; proj[14] = w;
+      const gl=r.getContext();
+      gl.depthRange(0,front);
+      try{r.render(this.vmScene, this.vmCamera)}
+      finally{gl.depthRange(0,1);this.front=0}
     }
-    this.post.render(this.time, this.camera);
+    this.post.render(this.time, this.camera,front);
   }
 }

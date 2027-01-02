@@ -74,6 +74,59 @@ export function heightAt(x,z) {
   }
   return survey(x,z);
 }
+
+// Ray against the actual heightfield. Walk horizontal cells once and
+// reject any whose four corners lie below the whole segment. In a
+// candidate cell, clearance is linear on either side of its diagonal.
+// The outer rows are wider than one metre, so use their rendered positions.
+let axis,vertices;
+function cell(x,n){
+  if(x>=-HALF&&x<HALF)return Math.floor(x)+n/2;
+  let i=x<0?0:n/2+HALF;
+  while(i+1<n&&axis[i+1]<=x)i++;
+  return i;
+}
+export function groundHit(o,v,limit){
+  if(!axis)return limit;
+  const n=axis.length-1,extent=axis[n],row=3*(n+1);
+  let t=0;
+  const sx=v.x<0?-1:1,sz=v.z<0?-1:1;
+  const ix=Math.abs(v.x)<1e-10?0:1/v.x,iz=Math.abs(v.z)<1e-10?0:1/v.z;
+  if(Math.abs(o.x)>extent||Math.abs(o.z)>extent){
+    if(!ix&&Math.abs(o.x)>extent||!iz&&Math.abs(o.z)>extent)return limit;
+    t=Math.max(0,(-sx*extent-o.x)*ix,(-sz*extent-o.z)*iz);
+    if(ix&&(sx*extent-o.x)*ix<=t||iz&&(sz*extent-o.z)*iz<=t)return limit;
+  }
+  let i=cell(o.x+v.x*t,n),j=cell(o.z+v.z*t,n);
+  while(i>=0&&j>=0&&i<n&&j<n&&t<limit){
+    const x=axis[i],X=axis[i+1],z=axis[j],Z=axis[j+1];
+    const tx=ix?((sx>0?X:x)-o.x)*ix:Infinity;
+    const tz=iz?((sz>0?Z:z)-o.z)*iz:Infinity;
+    const end=Math.min(tx,tz,limit);
+    const k=j*row+i*3+1;
+    const a=vertices[k],b=vertices[k+3],c=vertices[k+row],d=vertices[k+row+3];
+    const low=o.y+v.y*(v.y<0?end:t);
+    if(low<Math.max(a,b,c,d)){
+      const u=(o.x+v.x*t-x)/(X-x),w=(o.z+v.z*t-z)/(Z-z);
+      const U=(o.x+v.x*end-x)/(X-x),W=(o.z+v.z*end-z)/(Z-z);
+      const l=u+w-1,r=U+W-1;
+      let h=o.y+v.y*t-(l<=0?a+(b-a)*u+(c-a)*w:d+(c-d)*(1-u)+(b-d)*(1-w));
+      if(t===0&&h<-.05)return limit;
+      if(l*r<0){
+        const f=l/(l-r),mid=t+(end-t)*f;
+        const g=o.y+v.y*mid-c-(b-c)*(u+(U-u)*f);
+        if(g<0)return h<=0?t:t+(mid-t)*h/(h-g);
+        t=mid;h=g;
+      }
+      const g=o.y+v.y*end-(r<=0?a+(b-a)*U+(c-a)*W:d+(c-d)*(1-U)+(b-d)*(1-W));
+      if(g<0)return h<=0?t:t+(end-t)*h/(h-g);
+    }
+    if(tx<=end)i+=sx;
+    if(tz<=end)j+=sz;
+    t=end;
+  }
+  return limit;
+}
 function survey(x,z) {
   const rd=roadDist(x,z);
   let h=baseHeight(x,z,rd);
@@ -112,6 +165,8 @@ export function buildTerrain(M, size=640, seg=408) {
   for(let j=0;j<COUNT;j++)for(let i=0;i<COUNT;i++)
     pos.setY((j+crop)*(seg+1)+i+crop,elevations[j*COUNT+i]);
   // Use normals of the triangles actually drawn. Additional high frequency relief is in the splat.
+  vertices=pos.array;
+  axis=Float32Array.from({length:seg+1},(_,i)=>pos.getX(i));
   geo.computeVertexNormals();
   const soil=excavate(geo,seg,crop);
   geo.deleteAttribute('uv');
@@ -316,10 +371,47 @@ export function buildTerrain(M, size=640, seg=408) {
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
         reflectedLight.indirectDiffuse *= tO.r; reflectedLight.indirectSpecular *= tO.r;`);
   };
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.receiveShadow = true;
-  mesh.castShadow = true;
-  mesh.name = 'terrain';mesh.userData.soil=soil;
+  // Shadow and eye cameras see different strips. Share the original
+  // vertices and wound data across both, selecting only index ranges.
+  const mesh=new THREE.Group();
+  mesh.name='terrain';mesh.userData.soil=soil;mesh.userData.terrain=uniforms;
+  const columns=17,rows=34,projection=new THREE.Matrix4(),view=new THREE.Frustum();
+  const point=new THREE.Vector3(),tri=geo.index.array;
+  for(let z=0;z<seg;z+=rows){
+    const part=new THREE.BufferGeometry(),end=Math.min(z+rows,seg);
+    for(const [name,a] of Object.entries(geo.attributes))part.setAttribute(name,a);
+    const tiles=[],index=new Uint32Array((end-z)*seg*6),bounds=new THREE.Box3();
+    let head=0;
+    for(let x=0;x<seg;x+=columns){
+      const bb=new THREE.Box3(),first=head,last=Math.min(x+columns,seg);
+      for(let j=z;j<=end;j++){
+        for(let i=x;i<=last;i++)bb.expandByPoint(point.fromBufferAttribute(pos,j*(seg+1)+i));
+        if(j===end)break;
+        const from=(seg*j+x)*6,next=(seg*j+last)*6;
+        index.set(tri.subarray(from,next),head);head+=next-from;
+      }
+      // Include the deepest allowed crater, lip and normal bias.
+      bb.min.y-=1.41;bb.max.y+=.24;bounds.union(bb);
+      tiles.push({first,end:head,bb});
+    }
+    part.setIndex(new THREE.BufferAttribute(index,1));
+    part.boundingSphere=bounds.getBoundingSphere(new THREE.Sphere());
+    const strip=new THREE.Mesh(part,mat);
+    strip.castShadow=strip.receiveShadow=true;
+    const clip=camera=>{
+      projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+      view.setFromProjectionMatrix(projection);
+      let lo=0,hi=tiles.length-1;
+      while(lo<=hi&&!view.intersectsBox(tiles[lo].bb))lo++;
+      while(hi>lo&&!view.intersectsBox(tiles[hi].bb))hi--;
+      if(lo>hi)part.setDrawRange(0,0);
+      else part.setDrawRange(tiles[lo].first,tiles[hi].end-tiles[lo].first);
+    };
+    strip.name='terrain';
+    strip.onBeforeRender=(r,s,c)=>clip(c);
+    strip.onBeforeShadow=(r,o,c,sun)=>clip(sun);
+    mesh.add(strip);
+  }
   return mesh;
 }
 
@@ -397,9 +489,9 @@ export function bakeTerrainAO(mesh, boxes, spots) {
     }
   },false);
   yardsTex.flipY=false;
-  mesh.material.userData.terrain.tYard.value=yardsTex;
-  mesh.material.userData.terrain.tAO.value = tex;
-  mesh.material.userData.terrain.uAOScale.value = 1 / S;
+  mesh.userData.terrain.tYard.value=yardsTex;
+  mesh.userData.terrain.tAO.value = tex;
+  mesh.userData.terrain.uAOScale.value = 1 / S;
 }
 
 // Blasts edit the same mesh samples used by movement, sweeps and shots.

@@ -1,5 +1,6 @@
 import {airborne,closeEnough} from './impact.js';
 import {grab,climbStep} from './climb.js';
+import {concealed} from '../world/foliage.js';
 import {noise} from './perception.js';
 import {cleave,drive,drawn} from './sabre.js';
 import {finishTarget,beginPair,cancelPair,canHelp} from './interaction.js';
@@ -80,6 +81,22 @@ function releaseAt(P,camera,delay,tvx,tvz,target){
   return leadOrigin.set(camera.x+u.x-P.x,camera.y+u.y-P.y,camera.z+u.z-P.z);
 }
 
+// A vault or a blast occupies both hands. Retain the intent only on
+// that action, never the elapsed reload time or any unseated rounds.
+function carryReload(P,action,ready){
+  const W=equipped(P),armed=ready&&!G.ui.wheel&&!P.down&&!P.holster&&!W.loose;
+  const ammo=P.ammo[P.gun];
+  if(hit('KeyR')||P.autoReloadAt&&!ammo)action.load=true;
+  if(!armed||ammo>=W.cap||ammo&&(hit('Mouseleft')||input.mouse.left))action.load=false;
+  return armed;
+}
+function releaseGrip(P,action){
+  if(action.load){P.autoReloadAt=0;startReload(P)}
+  if(settings.adsHold&&input.mouse.right){
+    P.adsHoldStart=G.rt;P.adsOn=true;G.A?.aim(true);
+  }
+}
+
 export function updatePlayer(dt) {
   // Release before consuming the same frame's aim, melee or fire inputs.
   if(G.player.action?.a===G.player&&!down('KeyE')){
@@ -94,7 +111,7 @@ export function updatePlayer(dt) {
   const sliding=P.slide>0, aiming=P.adsOn;
   const overrun = P.fireT>0 ? Math.max(0,dt-P.fireT) : 0;
   P.fireCarry = overrun;
-  if (P.autoReloadAt && G.t>=P.autoReloadAt) {
+  if (!P.climb && !P.shove && P.autoReloadAt && G.t>=P.autoReloadAt) {
     P.autoReloadAt=0;
     if (!P.down && !P.holster && !P.ammo[P.gun] && P.punch<0 && !P.grenade) startReload(P);
   }
@@ -140,7 +157,12 @@ export function updatePlayer(dt) {
     return;
   }
   if(P.shove){
-    airborne(P,dt);updateCamera(P,dt);
+    // Accept a tap only at the end of getting up. Do not fire in flight.
+    const fall=P.shove,armed=carryReload(P,fall,playing&&!uiOpen);
+    if(armed&&fall.rest>0&&fall.span-fall.rest<.098&&hit('Mouseleft'))P.fireBuffer=.187;
+    airborne(P,dt);
+    if(!P.shove&&armed)releaseGrip(P,fall);
+    updateCamera(P,dt);
     if(P.down&&playing&&!uiOpen)updatePing(P,dt,true);
     return;
   }
@@ -163,7 +185,9 @@ export function updatePlayer(dt) {
   if(P.ground)P.wallUsed=false;
   if(canAct&&!crouch&&(P.jumpBuffer||down('Space')))grab(P,mz,!!P.jumpBuffer);
   if(P.climb){
+    const grip=P.climb,armed=carryReload(P,grip,playing&&!uiOpen);
     climbStep(P,dt,down('Space'),f<-.22||down('ControlLeft'));
+    if(!P.climb&&armed)releaseGrip(P,grip);
     updateCamera(P,dt);
     return;
   }
@@ -555,7 +579,7 @@ function fire(P) {
       G.FX.impact(h.point,h.normal,h.surface||'sand',true,h.dist,i>1,h.box,pelletDir);
       if (i===0 || Math.random()<.12) A?.impact(h.point, h.surface || 'sand');
       const panel=h.box?.frame,catchHeld=panel?.releaseCase&&!panel.broken;
-      G.fracture.strike(h.box,h.point,W.dmg,pelletDir);
+      G.fracture.strike(h.box,h.point,W.dmg,pelletDir,h.face);
       if(catchHeld&&panel.broken)A?.caseBreak();
     }
   }
@@ -621,7 +645,8 @@ function updateInteract(P, dt, canAct) {
     const finish=!target;
     P.deploy=null;
     P.interact={kind:finish?'finish':'revive',unit:victim,
-      text:'按住 E  '+(finish?'处决  ':'救援  ')+victim.name+(finish?'   6s  ·  回满生命和护甲':'   3s')};
+      text:(finish?'处决  ':'救援  ')+victim.name,
+      sub:finish?'6 秒  ·  回满生命和护甲':'3 秒  ·  拉起队友'};
     if(canAct&&down('KeyE')&&!P.actionLatch&&!P.throwPending&&P.ground){
       // Confirm a hold before the camera or the player's feet move. The
       // confirmation counts toward the full action; tapping E keeps position.
@@ -707,7 +732,7 @@ export function placePing(P, kind, at = null) {
   if (!point) {
     const h = hitscan(cam.position, _d, 250, P);
     point = h.point.clone();
-    if (h.unit) { target = h.unit; kind = 1; }
+    if (h.unit && !concealed(cam.position.x,cam.position.y,cam.position.z,h.unit.x,h.unit.y+(h.unit.down?.46:1.3),h.unit.z)) { target = h.unit; kind = 1; }
     else if (kind === 1) {
       // aim assist: enemy near the crosshair ray
       let bestA = 0.06;
@@ -715,7 +740,8 @@ export function placePing(P, kind, at = null) {
         if (!u.alive || u.team === 0) continue;
         _v.set(u.x - cam.position.x, u.y + 1.2 - cam.position.y, u.z - cam.position.z);
         const dist = _v.length(); const ang = Math.acos(clamp(_v.dot(_d) / dist, -1, 1));
-        if (ang < bestA && lineOfSight(cam.position.x, cam.position.y, cam.position.z, u.x, u.y + 1.2, u.z)) { bestA = ang; target = u; }
+        if (ang < bestA && lineOfSight(cam.position.x, cam.position.y, cam.position.z, u.x, u.y + 1.2, u.z)&&
+            !concealed(cam.position.x,cam.position.y,cam.position.z,u.x,u.y+(u.down?.46:1.3),u.z)) { bestA = ang; target = u; }
       }
     }
   }
@@ -747,9 +773,19 @@ export function updateCamera(P, dt) {
     cam.rotation.x=clamp(cam.rotation.x-.103*fall-.012*P.drag*Math.sin(P.crawl*2),-1.54,1.54);
   }
   if(P.shove){
-    const {w,hand,sign,side,age,back,rest}=P.shove;
-    cam.rotation.z+=sign*w*(hand?.105:.431+.148*Math.sin(5*age))+.116*side*w;
-    cam.rotation.x=clamp(cam.rotation.x+w*(back*(hand?.164:.405)-(hand?.108:.174)*Math.sin(8*rest)),-1.54,1.54);
+    const {w,hand,sign,side,age,back,rest,wall,power}=P.shove;
+    if(hand){
+      cam.rotation.z+=sign*w*.105+.116*side*w;
+      cam.rotation.x=clamp(cam.rotation.x+w*(back*.164-.108*Math.sin(8*rest)),-1.54,1.54);
+    }else{
+      // The eye catches up to the horizon mid-flight. Wall and ground
+      // contact each add a short, damped impulse without moving the body.
+      const front=Math.exp(-4.96*Math.max(0,age-.174)),k=w*(.626+.374*power);
+      const bump=t=>Math.sin(t*22)*Math.exp(-7*t);
+      const land=bump(rest),hit=wall?bump(age-wall):0;
+      cam.rotation.z+=k*(sign*(.044+.248*front+.113*land+.081*hit)+.043*side);
+      cam.rotation.x=clamp(cam.rotation.x+k*(back*(.041+.164*front)-.079*land-.046*hit),-1.54,1.54);
+    }
   }else if(G.t-P.fistAt<.18){
     const k=(G.t-P.fistAt)/.18;
     cam.rotation.z-=.043*Math.sin(k*Math.PI*1.5)*(1-k);

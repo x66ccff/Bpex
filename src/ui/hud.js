@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import {insignia} from './insignia.js';
 import {clamp} from '../core/math.js';
 import { G } from '../game/state.js';
-import { LEGENDS, weaponSlot, equipped, EVO, TIERS, tierOf, PING_KINDS, SQUAD_COLORS, RING, RING_DPS } from '../game/defs.js';
+import { LEGENDS, ORDNANCE, weaponSlot, equipped, EVO, TIERS, tierOf, PING_KINDS, SQUAD_COLORS, RING, RING_DPS } from '../game/defs.js';
 import { squadsLeft, unitColor,blastDistance } from '../game/combat.js';
 import { betweenMags } from '../game/player.js';
 import { input } from '../core/input.js';
@@ -217,7 +217,7 @@ export class HUD {
         g.restore();
       }
       g.restore();
-      if(!broke&&!P.down){
+      if(!broke&&!P.down&&!this.compactArmor()){
         const x=32*s,y=h-240*s;
         g.save();g.globalAlpha=Math.min(1,t*10,(1-t)*6);
         this.slant(x,y,258*s,31*s,'#081323de',6*s);
@@ -314,14 +314,41 @@ export class HUD {
       if (ch > 0.85) { g.beginPath(); g.arc(cx, cy, 4 * s, 0, TAU); g.stroke(); }
     }
     }
-    // The optic stays on the weapon. Draw just the point at native HUD
-    // resolution on the collimator ray, clear of bloom and temporal shake.
+    // The centre is the actual shot ray. The outer lines follow the
+    // canted glass and recede with its rim, independent of render scale.
     if(!P.gun&&P.ads>.48&&G.VM.visible&&G.VM.rig.visible){
       const rifle=G.VM.guns[0],lens=rifle.reticle;
       if(rifle.root.visible&&lens.visible){
-        const r=Math.max(1.175,s*1.65);
-        g.save();g.globalAlpha=lens.material.opacity*clamp((P.ads-.48)*4,0,1);
-        g.beginPath();g.arc(cx,cy,r+Math.max(.764,s*1.043),0,TAU);g.fillStyle='#190d0cf7';g.fill();
+        const cam=G.E.vmCamera,r=Math.max(1.18,s*1.55);
+        const m=lens.matrixWorld;
+        _v.set(.005426,0,0).applyMatrix4(m).project(cam);
+        const x=_v.x*cx/23,y=-_v.y*cy/23;
+        _v.set(0,-.005426,0).applyMatrix4(m).project(cam);
+        g.save();
+        g.transform(x,y,_v.x*cx/23,-_v.y*cy/23,cx,cy);
+        g.lineCap='round';
+        g.beginPath();
+        for(const a of [0,Math.PI]){
+          g.moveTo(23*Math.cos(a-.221),23*Math.sin(a-.221));
+          g.arc(0,0,23,a-.221,a+.221);
+          const side=a?-1:1;
+          g.moveTo(side*23,0);g.lineTo(side*29,0);
+        }
+        const w=clamp(1.19/Math.max(.25,this.dpr*Math.hypot(x,y)),1.52,2.06);
+        g.globalAlpha=lens.ink*clamp((P.ads-.48)*4,0,1);
+        for(let i=0;i<2;i++){
+          if(i){
+            // A range tick can sit on the target at medium distance.
+            g.globalAlpha*=.677+.16*lens.ink;
+            g.beginPath();
+            g.moveTo(-3,22);g.lineTo(3,22);g.moveTo(-1.7,27);g.lineTo(1.7,27);
+          }
+          g.strokeStyle='#1a0e0cdc';g.lineWidth=w+2.04;g.stroke();
+          g.strokeStyle='#ffa932';g.lineWidth=w;g.stroke();
+        }
+        g.restore();
+        g.save();g.globalAlpha=(lens.point??0)*clamp((P.ads-.48)*4,0,1);
+        g.beginPath();g.arc(cx,cy,r+Math.max(.914,s*1.12),0,TAU);g.fillStyle='#0d1016';g.fill();
         g.beginPath();g.arc(cx,cy,r,0,TAU);g.fillStyle='#fff7c2';g.fill();g.restore();
       }
     }
@@ -334,8 +361,8 @@ export class HUD {
       const power=H.power||.75, k=age/life;
       const snap=Math.max(0,1-age/.046)**2;
       const far=clamp(((H.range||0)-5)/13,0,1)*P.ads;
-      const gap=5.6+far*7.26+(H.kill?2+far*5.27+close*6.37:0)+snap*4.3*power+6*k*k;
-      const size=(H.kill?11.9:H.head?10.4:6.48)+power*(3.7+snap*2.7)-k*k*3.9-far*(H.kill?3.68:2.37)-close*2.62;
+      const gap=5.6+P.ads*(H.crack?7.53:4.77)+far*5.14+(H.kill?2+far*5.27+close*6.37:0)+snap*4.3*power+6*k*k;
+      const size=(H.kill?11.9:H.head?10.4:6.48)+power*(3.7+snap*2.7)-k*k*3.9-far*(H.kill?3.68:2.37)-close*2.62-P.ads*(H.kill?1.32:1.93);
       g.save();g.translate(cx,cy);g.scale(s,s);
       g.globalAlpha=Math.min(1,(G.clinch?2.43:1.72)*(1-k));
       g.beginPath();
@@ -347,13 +374,13 @@ export class HUD {
         }
         g.rotate(Math.PI/2);
       }
-      const w=1.67+power*1.04+(H.kill?.92:0)+snap*.6-far*(H.kill?.47:.38);
+      const w=1.67+power*1.04+(H.kill?.92:0)+snap*.6-far*(H.kill?.47:.38)-P.ads*.15;
       g.lineWidth=w+(H.dead?2.81:2.06);g.strokeStyle=H.dead?'#290c10ea':'#091121bc';g.stroke();
       g.lineWidth=w;g.strokeStyle=H.color;g.stroke();
       if(H.crack||H.kill&&far<.71){
         g.beginPath();
         for(let j=0;j<4;j++){
-          const a=(j+.5)*Math.PI/2,z=.35*(1-k),r=24+10*(1-(1-k)**3);
+          const a=(j+.5)*Math.PI/2,z=(.35-.105*P.ads)*(1-k),r=24+P.ads*5+10*(1-(1-k)**3);
           g.moveTo(Math.cos(a-z)*r,Math.sin(a-z)*r);g.arc(0,0,r,a-z,a+z);
         }
         g.lineWidth=1.88;g.stroke();
@@ -366,6 +393,10 @@ export class HUD {
       g.strokeStyle = WHITE; g.beginPath(); g.arc(cx,cy,26*s,-Math.PI/2,-Math.PI/2+TAU*prog); g.stroke();
       const ready=P.gun?(P.ordnance?prog<.52?'换芯中':P.reloadEmpty&&prog<.86?'闭锁中':'举枪中':'逐发装填'):prog<.655?'装填中':P.reloadEmpty&&prog<.805?'上膛中':'举枪中';
       this.text(ready,cx,cy+46*s,14*s,WHITE,'center');
+    } else if (P.climb?.load||P.shove?.load) {
+      const k=Math.max(.837,s),y=cy+this.h*.196;
+      this.slant(cx-54*k,y-13*k,108*k,26*k,'#08121dd6',5*k);
+      this.text(P.climb?'翻越后装填':'起身后装填',cx,y,15*k,'#ffce86','center',700,false);
     } else if (!P.grenade && !P.holster && !W.loose && P.ammo[P.gun] <= Math.ceil(equipped(P).cap * 0.15)) {
       this.text(P.ammo[P.gun] === 0 ? '[R] 装填' : '弹药不足  [R]', cx, cy + 46 * s, 13 * s, P.ammo[P.gun] === 0 ? RED : '#ffc04a', 'center');
     }
@@ -406,8 +437,21 @@ export class HUD {
     g.restore();
   }
   vitals(u,x,y,w,s){
+    if(u.down){
+      // Do not make a knock look like the opponent just healed to full.
+      const f=Math.max(.792,s),cx=x+w/2,cy=y+4*s;
+      this.slant(cx-33*f,cy-10*f,66*f,20*f,'#22150def',5*f);
+      const g=this.g;
+      g.save();g.translate(cx-17*f,cy-4*f);g.scale(f,f);
+      g.strokeStyle='#ffaf4c';g.lineWidth=2.3;
+      g.beginPath();
+      for(const t of [0,5]){g.moveTo(-5,t);g.lineTo(0,t+4);g.lineTo(5,t)}
+      g.stroke();g.restore();
+      this.text('倒地',cx+8*f,cy+f,14*f,'#ffe4b4','center',850,false);
+      if(u.hp<100)this.rect(cx-30*f,cy+9*f,56*f*clamp(u.hp/100,0,1),2.4*f,'#ff8658');
+      return;
+    }
     this.rect(x-1,y-1,w+2,9*s+2,'rgba(0,0,0,0.55)');
-    if(u.down){this.rect(x,y,w*clamp(u.hp,0,100)/100,7*s,RED);return;}
     this.rect(x,y,w*u.shield/(u.shieldMax||1),3.5*s,TIERS[tierOf(u.shieldMax)].color);
     this.rect(x,y+4*s,w*clamp(u.hp,0,100)/100,3.5*s,'#f2f2f2');
   }
@@ -422,7 +466,7 @@ export class HUD {
       let j=i,f=i,gap=Infinity,top=marks[i].y;
       while(++j<marks.length){
         const a=marks[j],dx=a.x-marks[j-1].x;
-        if(dx>56*s||Math.abs(a.y-marks[i].y)>49*s)break;
+        if(dx>62*s||Math.abs(a.y-marks[i].y)>49*s)break;
         top=Math.min(top,a.y);gap=Math.min(gap,dx);
         const last=marks[f].hit;
         if(a.hit.t>last.t||a.hit.t===last.t&&a.hit.aim<last.aim)f=j;
@@ -432,7 +476,7 @@ export class HUD {
         const anchor=marks[f].x;
         // Three short lanes only when two ordinary lanes cannot fit. Keep
         // a common baseline instead of shifting individual pairs at the scope.
-        const eye=this.h*(.424-.093*clamp((G.player.ads-.26)*1.42,0,1));
+        const eye=this.h*(.424-.116*clamp((G.player.ads-.26)*1.42,0,1));
         let base=top-38*s;
         if(Math.abs(anchor-this.w*.5)<this.h*.242)base=Math.min(base,eye);
         for(const sign of [-1,1]){
@@ -443,7 +487,7 @@ export class HUD {
             a.place=x;
             a.main=k===f;
             a.lift=base-((k-f+24)%levels)*49*s;
-            x+=sign*68*s/levels;
+            x+=sign*75*s/levels;
           }
         }
       }
@@ -467,7 +511,7 @@ export class HUD {
       this.font((d.head?27:24)*sx*pop,850);
       const label=String(Math.round(d.v)),w=g.measureText(label).width;
       // Keep the full group centered over its own bar even as the total grows.
-      const left=broken?20:0,right=burst?(d.n>9?30:22):0;
+      const left=broken?20:0,right=burst?(d.n>9?40:32):0;
       const pair=this.barPairs?.find(o=>o.hit===d);
       const crowded=d.group||=G.dmgNums.length>1;
       const hw=Math.max(crowded?28:0,label.length*(d.head?8:7.15)+3+(left+right)*.5)*sx;
@@ -484,7 +528,7 @@ export class HUD {
       if(!G.player.gun&&Math.abs(x-center)<this.h*.24){
         const sight=clamp((G.player.ads-.26)*1.42,0,1);
         const rim=clamp((Math.abs(x-center)/this.h-.16)/.08,0,1);
-        y=Math.min(y,this.h*(.424-.093*sight+rim*rim*.26));
+        y=Math.min(y,this.h*(.424-.116*sight+rim*rim*.26));
       }
       if(pair?.lift!=null)y=pair.lift-5*k*sx;
       y=Math.max(67*s,y);
@@ -510,7 +554,7 @@ export class HUD {
         x=bx;y=by;
       }
       d.lane=lane;
-      visible.push({x,y,w:hw,h:hh});
+      visible.push({x,y,w:hw,h:hh,damage:true});
       const stale=latest-d.t>.026?clamp((age-.04)*5.4,0,1):0;
       // A held trigger can move off the target before this tally expires.
       // Forget only its visual emphasis, never its effective damage.
@@ -561,12 +605,26 @@ export class HUD {
         const span=clamp(w/s+1,25,56)*s;
         if(!pair){this.rect(x-span/2,y+15*s,span,3*s,'#051221d1');
         this.rect(x-span/2,y+15*s,span*(1-age/1.05),1.7*s,d.color);}
-        this.font(14.4*numSize,800);g.textAlign='left';g.lineWidth=3.2*sx;
-        const mark='×'+d.n;
+        this.font(Math.max(11.5,14.85*numSize),800);g.textAlign='left';g.lineWidth=3.2*sx;
+        const mark=d.n+'次';
         g.strokeText(mark,x+w/2+4*sx,y+4*sx);g.fillStyle='#f3f7ff';g.fillText(mark,x+w/2+4*sx,y+4*sx);
       }
     }
     g.restore();
+  }
+  compactArmor(){
+    return G.radio?.until>G.t||G.player.summaryUntil>G.t;
+  }
+  // All heights here are shared with the final draw calls. Reserve the
+  // newest receipt before a delayed combo pulse reaches the screen.
+  stackScale(s){
+    return Math.min(Math.max(.776,s),this.w/927,this.h/677);
+  }
+  stackBase(s,k){
+    return Math.min(this.h*.685,this.h-264*s-18*k);
+  }
+  mapScale(s){
+    return Math.min(s,this.h/868);
   }
   // ---------- world markers ----------
   drawWorldMarkers(s) {
@@ -574,33 +632,56 @@ export class HUD {
     (this.barPairs??=[]).length=0;
     // Preserve the line of fire when two squadmates and a target share a bearing.
     const tags=[];
+    const k=this.stackScale(s),m=this.mapScale(s);
+    const heads=[];
+    for(const v of G.my){
+      if(v===P||!v.alive||!v.char?.root.visible)continue;
+      const head=v.char.headWorld(_v);
+      const d=Math.hypot(head.x-P.x,head.y-P.y-P.eye,head.z-P.z);
+      const pos=this.project(head.x,head.y,head.z);
+      if(pos.behind||d<.2)continue;
+      pos.r=Math.min(76*s,.096*this.h*cam.projectionMatrix.elements[5]/d)+3*s;
+      heads.push(pos);
+    }
+    let count=0;
+    if(P.summaryUntil>G.t)for(const r of P.receipts)if(G.t-r.at<2.65)count++;
     const w=this.w,h=this.h,cx=w*.5,cy=h*.5;
     G.my.forEach((u,i)=>{
       if(u===P||!u.alive)return;
       const dx=u.x-P.x,dz=u.z-P.z,dy=u.y-P.y,d=Math.hypot(dx,dy,dz);
-      const p=this.project(u.x,u.y+(u.down?1.16:2.16),u.z);
+      const kneel=u.char?.s.down??(u.down?1:0);
+      const p=this.project(u.x,u.y+2.16-kneel,u.z);
       const side=dx*Math.cos(P.yaw)-dz*Math.sin(P.yaw);
       const front=-dx*Math.sin(P.yaw)-dz*Math.cos(P.yaw);
       const a=Math.atan2(side,front);
       const col=u.down?'#ff6848':SQUAD_COLORS[i];
       const talk=G.radio?.speaker===u&&G.radio.voiceUntil>G.t;
+      const short=w<1480*s,back=front<0&&Math.abs(side)<-.52*front;
       const dist=Math.round(d)+'m'+(dy>3?' ↑':dy<-3?' ↓':'');
       const tick=u.down?'  '+Math.max(0,Math.ceil(u.downUntil-G.t))+'s':'';
       let x=p.x,y=p.y-16*s;
-      const middle=this.project(u.x,u.y+(u.down?.52:1.02),u.z);
+      const middle=this.project(u.x,u.y+1.02-.5*kneel,u.z);
       const visible=!middle.behind&&middle.x>0&&middle.x<w&&middle.y>0&&middle.y<h;
       if(visible) {
         x=Math.min(w-74*s,Math.max(74*s,middle.x));
         y=Math.max(82*s,Math.min(y,middle.y-35*s));
       }
       const edge=!visible&&(p.behind||x<76*s||x>w-76*s||y<70*s||y>h-118*s);
+      const trail=(this.tagSide??=[])[i];
       if(edge) {
-        // Off-screen teammates sit in the margin, with a true relative bearing.
-        x=(side<0?83*s:w-83*s);
+        // Sweep the rear arc across the lower sight rather than
+        // teleporting a name between margins at exactly 180 degrees.
+        // A cramped view has no continuous route between the receiver
+        // and the sight. Keep a short turn at the margin on its entry side.
+        const keep=short&&trail?.u===u&&front<0&&Math.abs(side)<-.368*front;
+        const left=keep?trail.x<cx:side<0;
+        x=front<0&&!short?clamp(cx+Math.sin(a)*w*.689,83*s,w-83*s):left?83*s:w-83*s;
         y=cy-Math.cos(a)*h*.21;
+        if(front>0&&!p.behind){
+          const side=clamp((Math.abs(p.x-cx)-cx)/(.41*w),0,1);
+          y+=(clamp(p.y-16*s,82*s,h-122*s)-y)*(1-side);
+        }
         if(front>0&&Math.abs(a)<.46){x=cx+Math.sin(a)*w*.72;y=p.y<cy?128*s:h-158*s}
-        if(x<230*s)y=Math.max(y,310*s);
-        if(x<390*s)y=Math.min(y,h-270*s);
       } else {
         if(Math.abs(x-cx)<98*s&&Math.abs(y-cy)<92*s)y=cy-104*s;
         if(x<266*s&&y<285*s)x=284*s;
@@ -611,16 +692,97 @@ export class HUD {
         const q=this.project(a.x,a.y+(a===pg?.6:2.4),a.z);
         if(!q.behind&&Math.abs(x-q.x)<97*s&&Math.abs(y-q.y)<48*s)y=q.y-56*s;
       }
-      const label=u.name+'  '+dist+tick;
+      const label=u.name+(edge&&back?'  后 ':'  ')+dist+tick;
       const bw=this.measure(label,13*s)+32*s,bh=23*s;
-      if(tags.some(t=>Math.abs(x-t.x)<124*s&&Math.abs(y-t.y)<31*s))y+=y<cy?32*s:-32*s;
-      y=Math.max(78*s,Math.min(h-116*s,y));
-      if(G.radio?.until>G.t&&x<419*s&&Math.abs(h-279*s-y)<37*s)y=h-323*s;
+
       if(visible&&!u.down&&d<3.9&&p.y<96*s&&middle.y<cy+58*s){
         x=Math.max(74*s,Math.min(w-74*s,middle.x+(middle.x>cx?-1:1)*Math.min(147*s,279*s/d)));
         y=Math.max(92*s,middle.y-52*s);
       }
-      tags.push({x,y});
+      // Place labels *after* the near-camera and ping adjustments. Only
+      // move the label, keep the triangle on the true heading.
+      const half=bw*.5+(edge?19:6)*s;
+      x=clamp(x,half+6*s,w-half-6*s);
+      let high=80*s,low=h-122*s;
+      if(x-half<231*m)high=(P.outside||G.ring.closing?303:265)*m+16*s;
+      const rear=edge&&front<0;
+      const pad=rear&&!short?bw*.5+3*s:half;
+      const card=rear?Math.max(390*s,34*s+(P.receipts?.[0]?.bonus?486:392)*k):472*s;
+      let floor=h-(G.radio?.until>G.t?278:229)*s;
+      if(count)floor=Math.min(floor,this.stackBase(s,k)-k*(count===3?79:count===2?52:21)-16*s);
+      if(x-half<card)low=floor;
+      if(x+half>w-386*s){
+        low=Math.min(low,h-165*s);
+        const size=Math.max(s,Math.min(.82,w/1024));
+        if(x+half>w-30*s-264*size)high=Math.max(high,(G.king?126:90)*s+30*size*G.killfeed.length);
+      }
+      const rail=h*.609,it=P.interact;
+      const ui=Math.min(Math.max(s,.842),w/865,h/531);
+      const startX=Math.min(cx+h*.359,w-355*ui);
+      const prompt=it&&x+half>startX;
+      const reserve=it?(it.progress||P.ads<=.19&&G.t-P.lastShot>=.422&&P.reload<0?28:16)*ui+17*s:0;
+      // Project onto available intervals directly, avoiding several pixels
+      // of jitter as the next frame changes the spacing between two tags.
+      const t=tags[0],gap=30*s;
+      // Reserve a pair of slots before choosing a side of the E prompt.
+      // On short screens there is room for only one name on either side.
+      if(rear&&!short){
+        // The rear lane bends before the prompt and the lower-left
+        // notification stack. Keep both roles ordered through each bend.
+        const reach=Math.max(16*s,cx-card-half-5*s);
+        const bend=clamp((cx-x)/reach,0,1);
+        const right=clamp((x-cx)/Math.max(16*s,startX-half-cx-5*s),0,1);
+        const off=i===1?gap:0;
+        const mid=h*.635;
+        const target=mid-Math.max(0,mid-floor)*bend-
+          (it?Math.max(0,mid-rail+reserve)*right:0);
+        // Ease into the rear lane when crossing either shoulder.
+        y+=(target-off-y)*clamp(-front*2.16/(Math.abs(side)+.001),0,1);
+        if(t&&Math.abs(t.x-x)<t.pad+pad+9*s&&t.y+gap<=low)y=Math.max(y,t.y+gap);
+      }
+      if(edge&&x>cx&&(!rear||short||-front<Math.abs(side)*.464)){
+        const ceiling=Math.min(low,prompt?rail-reserve:low);
+        if(prompt&&ceiling-high<gap*2.44&&rail+reserve<=low){
+          if(i===1)low=Math.max(high,ceiling);
+          else high=rail+reserve;
+        }else if(ceiling-high>=gap){
+          low=ceiling;
+          if(i===1)low-=gap;
+          else if(t&&t.x>cx&&t.y+gap<=low)high=Math.max(high,t.y+gap);
+        }
+      }
+      const above=pos=>pos.y-pos.r-15*s;
+      const free=v=>v>=high&&v<=low&&(!prompt||Math.abs(v-rail)>=reserve-.01)&&
+        !heads.some(pos=>Math.abs(x-pos.x)<half+pos.r&&v>above(pos)+.01&&v<pos.y+pos.r+15*s-.01)&&
+        (!t||Math.abs(x-t.x)>=pad+t.pad||Math.abs(v-t.y)>=gap-.01);
+      if(edge&&trail?.u===u&&Math.abs(x-trail.x)<w*.16&&(!rear||short)){
+        const step=Math.max(1,h*(G.dt||1/60)*.46);
+        y=clamp(y,trail.y-step,trail.y+step);
+      }
+      const aim=clamp(y,high,low);
+      if(free(aim))y=aim;
+      else{
+        let score=Infinity;
+        const book=v=>{
+          const d=Math.abs(v-aim);
+          if(d<score&&free(v)){score=d;y=v}
+        };
+        for(const pos of heads){
+          book(above(pos));book(pos.y+pos.r+15*s);
+        }
+        book(high);book(low);
+        if(t){book(t.y-gap);book(t.y+gap)}
+        if(prompt){book(rail-reserve);book(rail+reserve)}
+        if(score===Infinity){
+          // A short window may leave room for one label between map and
+          // receipts. Use the adjacent column, keeping the facing arrow.
+          x=x<cx?Math.max(235*m+half,t?t.x+t.half+half:0):Math.min(w-272*s-half,t?t.x-t.half-half:w);
+          y=clamp(aim,80*s,low);
+        }
+      }
+      const tag=trail?.u===u?trail:(this.tagSide[i]={u});
+      tag.x=x;tag.y=y;tag.half=half;tag.pad=pad;
+      tags.push(tag);
       if(!edge)this.occupied.push({x,y,w:bw*.54,h:bh*.57,marker:true});
       g.save();
       if(!u.down&&!talk)g.globalAlpha=edge?.92:P.ads>.62?.68:.9;
@@ -654,7 +816,8 @@ export class HUD {
         this.rect(left+2*s,y+bh*.5-2*s,(bw-4*s)*t,2.7*s,u.hp<42?'#ff7455':col);
       }
       if(edge) {
-        g.translate(x+(x<cx?-1:1)*(bw*.5+9*s),y);g.rotate(a);
+        const marker=clamp((x-cx)/(.217*w),-1,1);
+        g.translate(x+marker*(bw*.5+9*s),y+(1-marker**4)*20*s);g.rotate(a);
         g.beginPath();g.moveTo(0,-9*s);g.lineTo(6*s,6*s);g.lineTo(0,2*s);g.lineTo(-6*s,6*s);g.closePath();
         g.strokeStyle='#05111c';g.lineWidth=2*s;g.stroke();g.fillStyle=col;g.fill();
       }
@@ -715,9 +878,12 @@ export class HUD {
         }
         const edge=Math.abs(p.x-cx)/s;
         if(edge<109&&y>cy-h*.083&&y<cy+h*.09)y+=(cy-Math.max(42*s,h*.083)-y)*clamp((109-edge)/62,0,1);
-        for(let i=0;i<3&&tags.some(t=>Math.abs(t.x-p.x)<(t.hp?57:85)*s&&Math.abs(t.y-y)<(t.hp?12:22)*s);i++)y-=15*s;
+        const pad=u.down?Math.max(12*s,10):0;
+        if(u.down&&Math.abs(p.x-cx)<h*.174&&Math.abs(y-cy)<h*.153)
+          y=cy-h*(.104+.057*sight)-pad;
+        for(let i=0;i<3&&tags.some(t=>Math.abs(t.x-p.x)<(t.hp?57:85)*s&&Math.abs(t.y-y)<(t.hp?12:22)*s+pad);i++)y-=15*s+pad;
         tags.push({x:p.x,y,hp:true});
-        this.occupied.push({x:p.x,y:y+4*s,w:29*s,h:8*s,marker:true,hp:u.name});
+        this.occupied.push({x:p.x,y:y+4*s,w:29*s+pad,h:8*s+pad,marker:true,hp:u.name});
         this.vitals(u,x,y,w,s);
       }
     }
@@ -998,7 +1164,7 @@ export class HUD {
     }
   }
   drawPrompts(s) {
-    const P = G.player, cx = this.w / 2, y = this.h * (G.t<P.summaryUntil?.641:P.interact?.unit?.alive?.727:P.interact?.kind==='hoist'?.746:.64);
+    const P = G.player, cx = this.w / 2, y = this.h * (P.interact?.kind==='hoist'?.746:.64);
     if(P.down){
       const life=Math.max(0,P.downUntil-G.t),g=this.g;
       const aid=G.my.find(u=>u!==P&&u.alive&&!u.down&&u.ai?.reviving===P);
@@ -1032,8 +1198,55 @@ export class HUD {
       this.rect(x+7*f,y+34*f,401*f*clamp(life/30,0,1),4*f,red);
       return;
     }
-    const it = P.interact;
-    if(it?.unit&&P.cut?.age<.53)return;
+    const it=P.interact;
+    if(!it||it.unit&&P.cut?.age<.53)return;
+    // Leave the glass, trigger hand and receiver clear when moving
+    // across a prompt. Keep the key at one bearing during a hold.
+    const k=Math.min(Math.max(s,.842),this.w/865,this.h/531);
+    const save=it.kind==='revive';
+    const col=save?'#69efce':it.box?.death?TIERS[it.box.tier].color:'#ffb256';
+    const slot=width=>Math.min(cx+this.h*.369,this.w-width-24*k);
+    const rail=this.h*.609;
+    if(!it.progress&&(P.ads>.19||G.t-P.lastShot<.422||P.reload>=0)&&(it.unit||it.pod||it.box)){
+      const g=this.g,q=it.pod;
+      let label;
+      if(it.unit)label='按住  '+it.text;
+      else if(q)label=(q.salvaged?(P.ordnance?'交换':'拾取'):'空投')+'  '+ORDNANCE[q.kit||1].name;
+      else if(it.box.death)label=(it.box.name?it.box.name+' 的':'')+'死亡箱';
+      else label=it.box.destroyed?'散落物资':'补给箱';
+      const sub=it.unit?save?'3 秒':'6秒 满血满甲':P.frags>=4?'手雷已满':'手雷 +1';
+      const a=Math.max(212,59+this.measure(label,15)+(q?q.salvaged?68:132:this.measure(sub,14)));
+      g.save();g.translate(slot(a*k),rail);g.scale(k,k);
+      g.globalAlpha=save?1:.913;
+      this.slant(0,-15,a,30,'#08121ddc',6);
+      this.slant(6,-11,25,22,col,3);
+      this.text('E',18.5,1,17,'#0a1621','center',900,false);
+      this.text(label,38,.6,15,WHITE,'left',760,false);
+      if(q)manifest(this,q,a-(q.salvaged?39:72),0,1);
+      else this.text(sub,a-12,.6,14,col,'right',700,false);
+      g.restore();
+      return;
+    }
+    if(it.unit){
+      const w=Math.max(216*k,this.measure(it.text,16*k)+98*k);
+      const x=slot(w),y=rail;
+      const g=this.g;
+      g.save();g.translate(x,y);g.scale(k,k);
+      const a=w/k;
+      this.slant(0,-26,a,52,'#08121ddb',8);
+      this.slant(1,-26,12,52,col,8);
+      this.rect(18,-15,29,29,col);
+      this.text('E',32,.5,19,'#0a1621','center',900,false);
+      this.text('按住',56,-9,13,col,'left',750,false);
+      this.text(it.text,89,-9,16,WHITE,'left',800,false);
+      this.text(it.sub,56,11,14,'#dfe8f3','left',650,false);
+      if(it.progress){
+        this.rect(4,24,a-12,4,'#061017');
+        this.rect(4,24,(a-12)*it.progress,4,col);
+      }
+      g.restore();
+      return;
+    }
     if(it?.pod){
       const top=this.h*.633;
       const w=Math.max(278*s,this.measure(it.text,16*s)+76*s);
@@ -1090,9 +1303,26 @@ export class HUD {
     this.text(name,tx,y,15*s,color,'left',800);
     if(live)this.meter(tx+label+6*s,y,s,color);
     else this.rect(tx+label+11*s,y-6*s,1*s,12*s,color);
-    this.text(R.text,tx+label+25*s,y,size,WHITE,'left',650);
+    const seen=R.faced!=null&&R.az!=null&&!cinema?clamp((G.t-R.faced)/.156,0,1):0;
+    let start=tx+label+25*s;
+    if(seen){
+      // Leave time to read, giving the rotating arrow priority after the turn.
+      R.parts??=R.text.split(/(左边，左边|看左手边|[左右]边|身后|后面|背后)/);
+      for(let i=0;i<R.parts.length;i++){
+        const part=R.parts[i];
+        if(!part)continue;
+        g.globalAlpha=fade*(i%2?1-.462*seen:1);
+        this.text(part,start,y,size,WHITE,'left',650);
+        start+=this.measure(part,size);
+      }
+      g.globalAlpha=fade;
+    }else this.text(R.text,start,y,size,WHITE,'left',650);
     if(R.az!=null&&!cinema&&(!R.targetPing||R.targetPing===G.focus&&R.targetPing.side)){
       const a=R.az+(G.watch?.yaw??G.player.yaw);
+      // A left/right cue is useful even when the recorded line says 'behind'.
+      if(R.flank&&!seen&&Math.cos(a)<-.706&&Math.abs(Math.sin(a))>.262){
+        this.text(Math.sin(a)>0?'右后':'左后',x+w+30*s,y,size,'#ffd59c','left',800);
+      }
       g.translate(x+w+15*s,y);g.rotate(a);
       g.beginPath();g.moveTo(0,-11*s);g.lineTo(9*s,7*s);g.lineTo(0,3*s);g.lineTo(-9*s,7*s);g.closePath();
       g.strokeStyle='#1a1111';g.lineWidth=4*s;g.lineJoin='round';g.stroke();g.fillStyle='#ffad64';g.fill();
@@ -1115,17 +1345,35 @@ export class HUD {
     const hurt=P.alive&&!P.down&&P.hp<100, growing=hurt&&delay<=0;
     const pulse=G.t-P.returnAt;
     const returned=P.returned-(P.bonusSum||0);
+    // A wipe may promote both knock notices before their bonus can be
+    // read. Keep the paid amount by the shield until the exchange clears.
+    const paid=P.bonusSum||0;
+    const tight=this.w<1194*s,credit=x0+(tight?80:368)*s,bonus=x0+(tight?204:368)*s;
+    const base=py+(tight?75:20)*s,extra=py+(tight?75:48)*s;
+    if(paid&&!P.down&&pulse<1.24&&P.summaryUntil>G.t&&
+      !P.receipts.find(r=>r.at<=G.t&&G.t-r.at<2.65)?.bonus){
+      g.save();g.globalAlpha=Math.min(1,(1.24-pulse)*4.75);
+      this.slant(bonus,extra,120*s,25*s,'#0a293bee',5*s);
+      this.text((paid>30?'击倒合计 +':'击倒回甲 +')+paid,bonus+59*s,extra+13*s,14*s,'#91fbff','center',850);
+      g.restore();
+    }
     if(!P.down&&pulse<1.3&&returned>0){
       g.save();g.globalAlpha=Math.min(1,(1.3-pulse)*3.7);
-      this.slant(x0+368*s,py+20*s,120*s,25*s,'rgba(6,32,46,.94)',5*s);
-      this.text('伤害回甲 +'+returned,x0+427*s,py+33*s,14*s,'#82f2ff','center',850);
+      this.slant(credit,base,120*s,25*s,'rgba(6,32,46,.94)',5*s);
+      this.text('伤害回甲 +'+returned,credit+59*s,base+13*s,14*s,'#82f2ff','center',850);
       g.restore();
     }
     if(hurt){
       this.text(growing?'回血 +'+(link?10:5)+'/秒':'回血 '+(Math.ceil(delay*10)*.1).toFixed(1)+'s',bx+117*s,py+11*s,13*s,growing?'#81ffc5':'#ffd792','center',760);
     }
-    this.text(L.name,bx,py+11*s,15*s,WHITE,'left',700);
-    this.text(TIERS[tier].name[0]+'甲',bx+42*s,py+12*s,12*s,shc,'left',800);
+    const restore=G.t-(P.restored??-8);
+    if(this.compactArmor()&&!P.down&&Math.min(age,restore)<1.84){
+      const title=restore<age?'处决回满':TIERS[tier].name[0]+'甲上限 '+P.shieldMax;
+      this.text(title,bx,py+11*s,13*s,shc,'left',850);
+    }else{
+      this.text(L.name,bx,py+11*s,15*s,WHITE,'left',700);
+      this.text(TIERS[tier].name[0]+'甲',bx+42*s,py+12*s,12*s,shc,'left',800);
+    }
     this.text(next?'进化还需  '+Math.ceil(EVO[tier+1]-P.evo):'进化完成',bx+bw+28*s,py+11*s,13*s,next?.color||shc,'right',800);
     this.slant(bx,py+21*s,bw,3*s,'#5e6a78',1*s);
     if(progress>0)this.slant(bx,py+21*s,bw*Math.min(1,progress),3*s,next?.color||shc,1*s);
@@ -1162,8 +1410,11 @@ export class HUD {
     if (lagW > hpW) this.rect(bx + hpW, py + 44 * s, lagW - hpW, 13 * s, 'rgba(232,69,42,0.85)');
     this.slant(bx, py + 44 * s, hpW, 13 * s, P.down ? RED : growing ? '#76f6bb' : P.hp < 35 ? '#ff6a4a' : WHITE, 3 * s);
     if(hurt&&!growing)this.slant(bx,py+61*s,bw*clamp(1-delay/5,0,1),2*s,'#efc579',1);
-    this.text(`${Math.ceil(Math.max(0, P.shield))}`, bx + bw + 8 * s, py + 33 * s, 11 * s, shc, 'left', 700);
-    this.text(`${Math.ceil(clamp(P.hp,0,100))}`, bx + bw + 8 * s, py + 51 * s, 11 * s, WHITE, 'left', 700);
+    const digit=Math.max(10.5,15*s),edge=bx+bw+37*s;
+    this.slant(bx+bw+3*s,py+24*s,39*s,37*s,'#040b13ed',2*s);
+    this.text(Math.ceil(Math.max(0,P.shield)),edge,py+32.5*s,digit,
+      !P.shield?'#ffa28a':tier===3?'#ffb0ae':tier===2?'#e2c4ff':tier?'#a2e4ff':WHITE,'right',850,false);
+    this.text(Math.ceil(clamp(P.hp,0,100)),edge,py+51.5*s,digit,growing?'#86ffbe':WHITE,'right',850,false);
     // teammates
     let ty = py - 14 * s;
     G.my.forEach((u, i) => {
@@ -1447,6 +1698,7 @@ export class HUD {
     g.restore();
   }
   drawMinimap(s) {
+    s=this.mapScale(s);
     const g=this.g,P=G.watch?.unit||G.player,R=G.ring;
     const size = 190 * s, x = 30 * s, y = 30 * s, cx = x + size / 2, cy = y + size / 2;
     const ship=G.drop?.phase==='ship';
@@ -1680,6 +1932,12 @@ export class HUD {
       const wi=(short?46:70)*u,total=wa+wb+wi+36*u;
       this.slant(x1-total,ky,total,26*u,k.mine?'rgba(179,44,24,.92)':PANEL,6*u);
       this.text(k.b,x1-11*u,ky+13*u,13*u,k.mine?WHITE:k.bColor,'right',700);
+      if(k.confirmed&&G.t-k.confirmed<.38){
+        const pulse=1-(G.t-k.confirmed)/.38;
+        this.g.globalAlpha=a*pulse;
+        this.slant(x1-total,ky+24*u,total*(1-pulse*.55),2*u,'#ffe2a1',2*u);
+        this.g.globalAlpha=a;
+      }
       feedMark(this.g,k,x1-wb-(short?48:60)*u,ky+13*u,u);
       this.text(k.a,x1-24*u-wb-wi,ky+13*u,13*u,k.aColor,'right',700);
       this.g.globalAlpha = 1;
@@ -1688,23 +1946,23 @@ export class HUD {
   }
   // ---------- toasts, banner, radio ----------
   takedowns(s,p){
-    const g=this.g,k=Math.min(Math.max(.776,s),this.w/927,this.h/677);
+    const g=this.g,k=this.stackScale(s);
     const now=G.t,rows=p.receipts.filter(a=>now>=a.at&&now-a.at<2.65);
-    const offset=clamp(((p.ads||0)-.17)*1.6,0,1)*(p.gun?0:1);
-    let y=this.h-143*s-offset*21*k;
-    if(p.down)y-=33*s;
+    // Build upward from a fixed gap above the radio. An ADS transition
+    // must never sweep the counter, contact badges or squad vitals.
+    let y=this.stackBase(s,k);
     for(let i=0;i<rows.length;i++){
       const a=rows[i],age=now-a.at,fresh=i===0;
       const w=clamp(age/.16,0,1),pop=(1-w)**3;
-      const h=fresh?18:15,rank=fresh&&a.n>1&&now-a.born<2.677;
+      const h=fresh?18:14,rank=fresh&&a.n>1&&now-a.born<2.677;
       const ink=a.kill?'#ff6a4b':'#ffb251';
       const label=a.finish?'处决':a.wipe?'灭队':a.kill?a.damage?'淘汰':'补杀':'击倒';
-      const extra=a.bonus>0?119:0;
+      const extra=fresh&&a.bonus>0?119:0;
       const x=-((a.damage?285:197)+extra)*.5;
       g.save();
-      g.globalAlpha=Math.min(1,(2.65-age)*3.6,.53+age*10)*(fresh?1:.831);
-      g.translate(this.w*.5+((rank?28:0)-offset*(217+extra/2))*k,y+5*pop*k);
-      const f=k*(fresh?1+.079*pop:.897);
+      g.globalAlpha=Math.min(1,(2.65-age)*3.6,.53+age*10)*(fresh?1:i===1?.813:.754);
+      const f=k*(fresh?1+.041*pop:.866);
+      g.translate(34*s+((rank?69:0)-x)*f,y-4*pop*f);
       g.scale(f,f);
       this.slant(x,-h,-2*x,2*h,'#07111ee8',9);
       this.slant(x+1,-h,14,2*h,ink,9);
@@ -1717,7 +1975,7 @@ export class HUD {
         this.text(a.damage,r-36,1,20,ink,'right',900,false);
         this.text('伤害',r,1,15,'#dce5ed','right',700,false);
       }
-      if(extra)this.text('击倒回甲 +'+a.bonus,-x-14,1,16,'#85f3ff','right',850,false);
+      if(extra)this.text(a.paid>a.bonus?'击倒合计 +'+a.paid:'击倒回甲 +'+a.bonus,-x-14,1,16,'#85f3ff','right',850,false);
       if(fresh){
         this.slant(x+2,h-2,(-2*x-8)*(1-age/2.65),2,ink,1);
         if(rank){
@@ -1728,7 +1986,7 @@ export class HUD {
         if(pop>.01)this.slant(x+(-2*x-44)*w,-h,12+pop*25,h*2,'rgba(255,246,212,'+pop*.72+')',9);
       }
       g.restore();
-      y-=(fresh?35:30)*k;
+      y-=(fresh?34:27)*k;
     }
   }
   drawToasts(s) {
@@ -1752,9 +2010,19 @@ export class HUD {
     if (T && T.until > G.t) {
       const a = Math.min(1, (T.until - G.t) / 0.4, .57+(G.t - T.start) * 6);
       this.g.globalAlpha = a;
-      const w = Math.max(260 * s, this.measure(T.text, 15 * s) + 60 * s), y = 96 * s;
-      this.g.drawImage(this.toastBand,cx-w/2,y-15*s,w,30*s);
-      this.text(T.text, cx, y, 15 * s, T.kind==='cover'?'#95f7dc':T.kind === 'kill' ? '#ff6a4a' : T.kind === 'knock' ? '#ffb25c' : T.kind === 'ult' ? LEGENDS[G.legend].color : WHITE, 'center', 700);
+      const w = Math.max(260 * s, this.measure(T.text, 15 * s) + 60 * s);
+      let x=cx,y=96*s;
+      if(T.kind==='break'||G.dmgNums.length){
+        const gap=w*.5+71*s;
+        const clear=dx=>this.occupied.every(o=>!o.damage||Math.abs(o.x-cx-dx)>o.w+w*.47||Math.abs(o.y-y)>o.h+19*s);
+        // Keep the notification still throughout a burst when possible.
+        const next=[T.side??(T.kind==='break'?1:0),0,1,-1].find(side=>
+          (!side||cx>gap+w*.5+(side>0?362:242)*s)&&clear(gap*side));
+        if(next!=null){T.side=next;x+=next*gap}
+        else if(!clear(0))this.g.globalAlpha=0;
+      }
+      this.g.drawImage(this.toastBand,x-w/2,y-15*s,w,30*s);
+      this.text(T.text, x, y, 15 * s, T.kind==='cover'?'#95f7dc':T.kind === 'kill' ? '#ff6a4a' : T.kind === 'knock' ? '#ffb25c' : T.kind === 'ult' ? LEGENDS[G.legend].color : WHITE, 'center', 700);
       this.g.globalAlpha = 1;
     }
     const B = G.banner;
@@ -1769,7 +2037,7 @@ export class HUD {
       this.g.globalAlpha = 1;
     }
     const R=G.radio;
-    if(R?.until>G.t)this.caption(s,R,this.h-(R.bearing!=null?238:279)*s);
+    if(R?.until>G.t)this.caption(s,R,this.h-238*s);
   }
   // ---------- drop HUD ----------
   drawShip(s) {

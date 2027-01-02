@@ -52,7 +52,7 @@ export function batch(geometry,sources,material){
       part.first??=before;part.after=before+item.index.count;
     }
     if(item.frame&&(item.frame.start||item.frame.shell||item.frame.drum||item.frame.wall))item.frame.ranges.at(-1).normal=geometry.attributes.normal;
-    if(item.frame&&(item.frame.shell||item.frame.drum||item.frame.start||item.frame.kind==='house'||item.frame.kind==='hangar')){
+    if(item.frame&&(item.frame.shell||item.frame.drum||item.frame.start||item.frame.kind==='house'||item.frame.kind==='hangar'||item.frame.kind==='wreck')){
       const span=item.frame.ranges.at(-1);
       span.geometry=geometry;span.material=material;
       (span.indices??=[]).push(before,before+item.index.count);

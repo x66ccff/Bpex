@@ -28,6 +28,28 @@ export const SURFACES = {
     rough = .93 - stone * .12 - peb * .1; metal = 0.;
     ao = 1. - (1. - smoothstep(.0, .5, h)) * .35;
   }`,
+  bark: /* glsl */ `
+  // Elongated islands of dry bark divided by deep, meandering fissures.
+  void surf(vec2 uv,out vec3 alb,out float h,out float rough,out float metal,out float ao){
+    vec2 q=vec2(7.,4.);
+    float twist=gfbm(uv*q,q,4);
+    vec2 b=uv+vec2(.042,.031)*twist;
+    vec2 size=vec2(35.,9.);
+    vec2 cell=worley(b*size,size);
+    float cut=1.-smoothstep(.015,.154,cell.y-cell.x);
+    float grain=fbm(b*vec2(128.,18.),vec2(128.,18.),3);
+    float plate=fbm(uv*vec2(19.,5.),vec2(19.,5.),5);
+    float weather=fbm(uv*5.,vec2(5.),4);
+    float fibre=smoothstep(.327,.683,grain);
+    float lift=smoothstep(.164,.63,cell.x);
+    float chip=smoothstep(.632,.75,plate+fibre*.061);
+    float rift=cut*(.19+.73*smoothstep(.21,.69,plate));
+    h=.029*plate+.017*fibre-.039*rift+.032*lift-.026*chip;
+    alb=mix(vec3(.198,.121,.081),vec3(.491,.361,.263),.094+.38*plate+.417*fibre+.239*lift);
+    alb=mix(alb,vec3(.582,.496,.411),.39*smoothstep(.45,.829,weather)+.23*chip);
+    alb*=1.-.598*rift;
+    rough=.89+.102*(1.-fibre);metal=0.;ao=.97-.49*rift;
+  }`,
   rock: /* glsl */ `
   void surf(vec2 uv, out vec3 alb, out float h, out float rough, out float metal, out float ao){
     // layered sandstone: horizontal strata (v axis = world up on walls), vertical fractures, erosion grit

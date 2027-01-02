@@ -2,9 +2,10 @@
 import { G } from './state.js';
 import { SQUAD_COLORS } from './defs.js';
 import { ground,floorAt,freeAt,lineOfSight } from '../world/collision.js';
+import {concealed} from '../world/foliage.js';
 import { lines, releaseTime } from '../audio/lines.js';
 
-const spoken = lines.map(([id,k,,seconds,text,short,joins])=>({id,k,seconds,text,short:releaseTime(short,joins),key:'com'+id+'_'+k}));
+const spoken = lines.map(([id,k,,seconds,text,short,joins])=>({id,k,seconds,text,cut:short,join:short&&short-joins[0]*.001,short:releaseTime(short,joins),key:'com'+id+'_'+k}));
 const canTalk=u=>u?.team===0&&u.alive&&!u.air;
 const ready=u=>canTalk(u)&&!u.down;
 const meter=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
@@ -33,7 +34,7 @@ function candidates(actor,keys,subject) {
     }
     for(const k of keys) {
       const l=spoken.find(l=>l.id===u.legend&&l.k===k);
-      if(l && (G.comms.calls[l.key]??-50)<G.t-6)options.push({u,l,rank});
+      if(l && (k===34||(G.comms.calls[l.key]??-50)<G.t-6))options.push({u,l,rank});
     }
   }
   options.sort((a,b)=>b.rank-a.rank||
@@ -43,8 +44,18 @@ function candidates(actor,keys,subject) {
 }
 function request(tag,actor,keys,priority,delay,life,gap,valid,subject) {
   const c=G.comms;
-  if(!c || (c.cool[tag]??-1)>G.t || (actor&&!canTalk(actor)))return;
-  const old=c.queue.find(e=>e.tag===tag);
+  if(!c || actor&&!canTalk(actor))return;
+  // A new flank may appear in the same frame as the previous knock.
+  if(tag==='threat'||tag==='danger'){
+    checkBearing(c,G.t);
+    const eye=G.watch?.unit||G.player;
+    if(c.redirect>G.t&&Math.cos(Math.atan2(subject.x-eye.x,eye.z-subject.z)-c.lastAz)<.705)
+      priority=5.76;
+  }
+  if((c.cool[tag]??-1)>G.t)return;
+  // Two different teammates can see different lanes before either keys up.
+  // Retain both live sightings until the direction is known at playback.
+  const old=c.queue.find(e=>e.tag===tag&&(tag!=='threat'||actor===e.actor||subject===e.subject));
   if(old && old.end>=G.t && old.priority>=priority && old.valid())return;
   if(old)c.queue.splice(c.queue.indexOf(old),1);
   c.queue.push({tag,actor,keys,priority,start:G.t+delay,end:G.t+delay+life,gap,valid,subject});
@@ -61,10 +72,16 @@ function alertFor(e){
   const k=bearing(e,engaged?.338:.66);
   if(k[0]||G.watch)return k;
   if(engaged||e.hitBy===p&&t-e.lastHit<1.87||G.focus?.enemy===e&&t-G.focus.seen<1.24)return [];
-  if((p.adsOn||-p.vx*Math.sin(p.yaw)-p.vz*Math.cos(p.yaw)>1.44)&&!bearing(e,.093)[0]){
-    const d=meter(p,e),y=e.y+1.28;
-    if(d<18&&Math.abs(p.pitch-Math.atan2(y-p.y-p.eye,d))<.136&&
-      lineOfSight(p.x,p.y+p.eye,p.z,e.x,y,e.z))return [];
+  // Hold the channel open for flanks when the reticle is already over
+  // a visible torso, including a stationary player firing from the hip.
+  const d=meter(p,e),y=p.y+p.eye;
+  if(d<18&&!bearing(e,.093)[0]){
+    const tracking=p.adsOn||-p.vx*Math.sin(p.yaw)-p.vz*Math.cos(p.yaw)>1.44;
+    const at=y+Math.tan(p.pitch)*d,body=e.y+1.28;
+    if(Math.abs(at-body)<.48&&!bearing(e,.328/Math.max(.76,d))[0]&&
+       lineOfSight(p.x,y,p.z,e.x,at,e.z))return [];
+    if(tracking&&Math.abs(p.pitch-Math.atan2(body-y,d))<.136&&
+       lineOfSight(p.x,y,p.z,e.x,body,e.z))return [];
   }
   return k;
 }
@@ -188,6 +205,7 @@ function updateFocus(t) {
     const low=.289*(e.char?.s.crouch||0);
     const y=u.y+1.48-.27*(u.char?.s.crouch||0);
     if(lineOfSight(u.x,y,u.z,e.x,e.y+1.33-low,e.z)&&
+       !concealed(u.x,y,u.z,e.x,e.y+1.33-low,e.z,true)&&
        !G.FX.alpha.obscures(u.x,y,u.z,e.x,e.y+1.33-low,e.z,true)){
       if(e.shield>0||f.n&&e.hp>[100,38,15,5][f.n]){G.focus=null;return}
       f.x=e.x;f.y=e.y+1.49-low;f.z=e.z;f.seen=t;
@@ -226,7 +244,8 @@ function windup(eye){
       if(!ready(u))continue;
       const x=e.x-u.x,z=e.z-u.z;
       if(x*x+z*z<1156&&-x*Math.sin(u.yaw)-z*Math.cos(u.yaw)>0&&
-        lineOfSight(u.x,u.y+1.37,u.z,e.x,e.y+1.48,e.z))return true;
+        lineOfSight(u.x,u.y+1.37,u.z,e.x,e.y+1.48,e.z)&&
+        !concealed(u.x,u.y+1.37,u.z,e.x,e.y+1.35,e.z))return true;
     }
   }
   return false;
@@ -259,7 +278,11 @@ export function thanks(u) {
 }
 export function cleared(by,team) {
   if(ready(by)&&team!==0&&!G.squads[team].some(u=>u.alive&&!u.down)){
-    request('clear',by===G.player?null:by,[16],6,.79,2.5,7,()=>!exchanging(team));
+    request('clear',by===G.player?null:by,[16],6,.79,2.5,7,()=>!exchanging(team)&&!G.my.some(m=>{
+      const v=m.ai?.target;
+      return ready(m)&&v?.alive&&!v.down&&v.team>0&&meter(m,v)<51&&
+        lineOfSight(m.x,m.y+1.37,m.z,v.x,v.y+1.24,v.z);
+    }));
   }
 }
 export function reloading(u) {
@@ -296,7 +319,7 @@ function announce(c,t) {
   G.coronation=null;
   G.A?.speak(l.key,1.02,0,duration,true);
   c.next=t+duration+.448;c.last=t;c.crownCD=t+3.4;
-  G.radio={name:'赛场播报',text:l.text,color:'#ffcd67',start:t,voiceUntil:t+duration,until:t+duration+.64};
+  G.radio={notice,name:'赛场播报',text:l.text,color:'#ffcd67',start:t,voiceUntil:t+duration,until:t+duration+.64};
 }
 // Only call a squad that a wingmate can see crossing our flight path.
 // Follow that same diver while visible. Occlusion freezes the last bearing.
@@ -342,17 +365,73 @@ function airContact(c,t,p){
   G.radio.mark=subject;G.radio.scan=t+.043;
   c.airDone=!!c.airTeam;c.airTeam=subject.team;c.airScan=t+3.24;
 }
+// Keep the original bearing fixed. Another opponent already spotted by
+// this squad may still be holding that lane when the first target falls.
+function checkBearing(c,t){
+  const r=c.heading,e=r?.threat;
+  if(!e)return;
+  if(r.until<=t){c.heading=null;return}
+  const eye=G.watch?.unit||G.player;
+  if(e.alive&&!e.down){
+    // The spoken direction becomes historical when the listener turns.
+    if(r.flank&&Math.cos(r.az+(G.watch?.yaw??eye.yaw))>.955)r.faced??=t;
+    return;
+  }
+  for(const mate of G.my){
+    const q=mate.ai?.target;
+    if(!ready(mate)||!q?.alive||q.down||q.team!==e.team||meter(q,e)>14)continue;
+    if(Math.cos(Math.atan2(q.x-eye.x,eye.z-q.z)-r.az)>.866){
+      r.threat=q;return;
+    }
+  }
+  c.heading=null;
+  const az=r.az;r.az=null;
+  if(r!==G.radio)return;
+  c.lastAz=az;c.redirect=t+.832;
+  // Finish a short final syllable, never interrupt a higher priority line.
+  const tail=r.voiceUntil>t?G.A?.endSpeech(true,false,true)||0:0;
+  r.voiceUntil=t+tail;
+  r.until=Math.min(r.until,t+tail+.093);
+  c.next=Math.min(c.next,t+Math.max(.337,tail+.077));
+  c.cool.threat=c.cool.danger=t;
+}
 export function updateComms() {
   const c=G.comms,t=G.t,p=G.player;
   if(!c||(!p.alive&&!G.watch)||G.mode!=='play')return;
   if(p.air){if(p.alive&&!G.watch)airContact(c,t,p);return}
-  if(G.pair){
+  const r=G.radio,enemy=r?.targetPing?.enemy;
+  if(enemy&&(!enemy.alive||enemy.down)){
+    // A new marker can replace G.focus before the original call ends.
+    // Follow the actual target heard on the receiver, once per line.
+    r.targetPing=r.az=null;
+    if(r.order&&r.voiceUntil>t){
+      const {key,cut,text,join}=r.order;
+      const rest=G.A?.releaseCall?.(key,cut,join)??(!G.A?.comVoice&&r.start+cut-t);
+      if(rest>0){
+        r.text=text.split(/[，！]/)[0]+'！';
+        r.voiceUntil=t+rest;
+        r.until=Math.min(r.until,r.voiceUntil+.582);
+        c.next=Math.min(c.next,r.voiceUntil+.224);
+        c.breath=Math.min(c.breath,c.next+.162);
+      }
+    }
+  }
+  checkBearing(c,t);
+  // Rescue and finisher dialogue may wait. A live grenade warning may
+  // not. Resume a deferred cue only if that exact action is still live.
+  if(c.warning>t){if(!G.pair)updateFocus(t);return}
+  const danger=c.queue.some(e=>e.tag==='frag'&&e.start<=t&&t<e.end&&e.valid());
+  if(c.resume&&!danger){
+    const {action,k}=c.resume;c.resume=null;
+    if(action===G.pair&&action.time<action.span-1.09)pairCall(action,k);
+  }
+  if(G.pair&&!danger){
     const r=G.pair;
     // Carry an active coaching line across the camera cut.
     if(G.radio?.speaker?.team===0&&G.radio.voiceUntil>t&&t-(p.guideAt??-9)<3)G.radio.action=r;
     return;
   }
-  updateFocus(t);
+  if(!G.pair)updateFocus(t);
   if(c.queue.length>16)c.queue=c.queue.filter(e=>e.end>t);
   if(G.ring?.closing && Math.hypot(p.x-G.ring.tx,p.z-G.ring.tz)>G.ring.tr+3&&!p.down){
     if(c.ring!==G.ring.index) {
@@ -370,7 +449,14 @@ export function updateComms() {
   }
   if(!c.queue.length&&!G.coronation)return;
   c.queue=c.queue.filter(e=>e.end>t&&(!e.actor||canTalk(e.actor))&&e.valid());
-  c.queue.sort((a,b)=>b.priority-a.priority||a.start-b.start);
+  for(const m of c.queue){
+    m.order=m.priority;
+    if(m.tag==='threat'){
+      m.lane=bearing(m.subject)[0];
+      if(m.lane)m.order+=m.lane===10?.65:.522;
+    }
+  }
+  c.queue.sort((a,b)=>b.order-a.order||a.start-b.start);
   // Pings stay immediate. Let a danger warning finish before a follow-up,
   // and wait for the blast / last shot to die out before reporting a wipe.
   const e=c.queue.find(x=>{
@@ -390,6 +476,7 @@ export function updateComms() {
     announce(c,t);
     if(c.next>t)return;
   }
+  if(e?.tag==='threat'&&!e.lane&&t<e.start+.126)return;
   if(!e||e.start>t||e.priority<5&&t-c.last<(e.tag==='praise'?1.23:1.9))return;
   c.queue.splice(c.queue.indexOf(e),1);
   const opts=candidates(e.actor,typeof e.keys==='function'?e.keys():e.keys,e.subject);
@@ -404,6 +491,9 @@ function transmit(e,{u,l}){
   if(e.tag==='cover'||e.tag==='danger')c.cool.threat=t+7;
   if(e.tag==='cover')c.cool.danger=t+3.39;
   if(e.tag==='threat')c.cool.danger=t+2.1;
+  if(e.tag==='threat'||e.tag==='danger'){
+    c.redirect=0;c.queue=c.queue.filter(q=>q.tag!=='threat');
+  }
   c.calls[l.key]=t;u.spokeAt=t;c.serial++;
   c.witness=u;c.subject=e.subject||u.ai?.target;
   if(e.subject?.team)c.reported[e.subject.team]=t;
@@ -416,25 +506,35 @@ function transmit(e,{u,l}){
   const focus=e.tag==='focus'&&G.focus;
   const short=focus&&l.short&&(focus.blocked||t-focus.seen>.38);
   const length=short?l.short:l.seconds;
+  if(e.tag==='frag'){
+    c.warning=t+length+.217;
+    if(G.radio?.notice&&G.radio.voiceUntil>t&&!G.coronation)G.coronation=G.radio.notice;
+  }
   const ear=u===p?0:G.my.indexOf(u)===1?-.136:.136;
-  const pan=l.k===8||l.k===9?(l.k-8.5)*.482+ear*.18:ear+Math.max(-.061,Math.min(.061,side/98));
+  const rear=l.k===10&&e.subject?Math.sin(Math.atan2(e.subject.x-eye.x,eye.z-e.subject.z)+yaw):0;
+  const pan=rear?rear*.653+ear*.123:l.k===8||l.k===9?(l.k-8.5)*.482+ear*.18:ear+Math.max(-.061,Math.min(.061,side/98));
   G.A?.speak(short?l.key+'s':l.key,1,pan,length,false,hot);
   c.next=t+length+.26;
   c.breath=c.next+(e.tag==='frag'?.564:e.tag==='third'?.357:.162);
   c.last=t;
   G.radio={name:u.name,text:short?l.text.split(/[，！]/)[0]+'！':l.text,start:t,until:t+Math.max(1.74,length+.84),
-    voiceUntil:t+length,speaker:u,color:SQUAD_COLORS[G.my.indexOf(u)]};
+    voiceUntil:t+length+(e.tag==='frag'?.128:0),speaker:u,color:SQUAD_COLORS[G.my.indexOf(u)]};
   // Snapshot just the call direction. A turn moves it on the compass,
   // a hidden enemy moving after the call does not.
   if(e.subject&&(focus?.side||e.tag==='threat'||e.tag==='danger'||e.tag==='third')){
     const mark=focus||e.subject;
     G.radio.az=Math.atan2(mark.x-eye.x,eye.z-mark.z);
+    if(!focus){G.radio.threat=e.subject;G.radio.flank=l.k>=8&&l.k<=10}
     c.heading=G.radio;
   }
-  if(focus)G.radio.targetPing=focus;
+  if(focus){
+    G.radio.targetPing=focus;
+    if(l.cut&&!short)G.radio.order=l;
+  }
 }
 
 export function interruptCall(victim){
+  if(G.comms.warning>G.t)return;
   if(victim===G.player){
     // Local finishers take over the camera and suspend normal callouts.
     // Give the cover unit time to shout before the opponent answers.
@@ -448,6 +548,7 @@ export function interruptCall(victim){
 }
 export function pairCall(action,k){
   const u=action.a,c=G.comms,t=G.t,d=action.b;
+  if(c.warning>t){c.resume={action,k};return}
   if(!action.finish){
     const pressure=t-u.lastHit<3.2||t-d.lastHit<4.5||t-d.downAt<4.2||d.downUntil-t<7||aliveThreat(d);
     d.hardAid=!!pressure;

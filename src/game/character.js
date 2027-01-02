@@ -35,8 +35,8 @@ export const LEGENDS = [
 export const ENEMY_PALETTES = [
   { name: 'crimson', armor: 0x9a2226, armor2: 0x2b2a2d, cloth: 0x3d2e2d, cloth2: 0x1e1818, accent: 0xff4a32, boot: 0x231d1d, metal: 0x5b5555 },
   { name: 'desert', armor: 0xc8a978, armor2: 0x5d5040, cloth: 0x7b6a4f, cloth2: 0x3a3226, accent: 0xe2782a, boot: 0x4a3d2e, metal: 0x6c6458 },
-  { name: 'olive', armor: 0x606d3b, armor2: 0x2f3425, cloth: 0x4a5037, cloth2: 0x24271c, accent: 0xc9d34a, boot: 0x2b2c22, metal: 0x5c5f52 },
-  { name: 'navy', armor: 0x253b66, armor2: 0x161a22, cloth: 0x2c3544, cloth2: 0x161a22, accent: 0x4fa3ff, boot: 0x1a1d24, metal: 0x575e6a },
+  { name: 'olive', armor: 0x606d3b, armor2: 0x2f3425, cloth: 0x4a5037, cloth2: 0x24271c, accent: 0xd5ad42, boot: 0x2b2c22, metal: 0x5c5f52 },
+  { name: 'navy', armor: 0x253b66, armor2: 0x161a22, cloth: 0x2c3544, cloth2: 0x161a22, accent: 0xd16b3d, boot: 0x1a1d24, metal: 0x575e6a },
   { name: 'charcoal', armor: 0x393c41, armor2: 0x1b1c1f, cloth: 0x27292c, cloth2: 0x141516, accent: 0xff5a1f, boot: 0x18191b, metal: 0x55575a },
   { name: 'bone', armor: 0xdcd5c5, armor2: 0x6f685d, cloth: 0x8d8679, cloth2: 0x45413a, accent: 0xb83a2e, boot: 0x3e3a34, metal: 0x7d776c },
   { name: 'purple', armor: 0x5c3484, armor2: 0x201a29, cloth: 0x3c3148, cloth2: 0x1b1622, accent: 0xd65cff, boot: 0x1c1822, metal: 0x5d5866 },
@@ -76,7 +76,7 @@ function jetFrame(r, s) {
   return { q, dir, c, exit: c.clone().addScaledVector(dir, r.len * 0.5 + 0.01) };
 }
 
-function makeTemplate(legend) {
+export function makeTemplate(legend) {
   const r = RIG[legend];
   const jl = jetFrame(r.jet, -1), jr = jetFrame(r.jet, 1);
   const I = new Q();
@@ -167,7 +167,7 @@ function buildVariant(M, legend, P, glowHex, mats, T) {
   const glow = (g, k) => { const a = g.attributes.color.array; for (let i = 0; i < a.length; i++) a[i] *= k; return g; };
   const L = legend, kit=tailored(B,mats,P,glowHex);
 
-  const accentGlow = P.accent;
+  const accentGlow = glowHex;
 
   // ---------------- hips (full tactical utility belt + pelvis armor bridging torso & thighs cleanly)
   at(HIPS, J.hips);
@@ -347,7 +347,7 @@ export class CharacterFactory {
         shader.vertexShader='attribute float guardSide; varying float vGuard; varying vec3 vPanel;\n'+shader.vertexShader.replace('#include <project_vertex>',`
           #include <project_vertex>
           vPanel=transformed;
-          vGuard=guardSide*(.54+.46*smoothstep(.72,1.39,position.y))*smoothstep(.37,6.3,-mvPosition.z);
+          vGuard=guardSide*(.54+.46*smoothstep(.72,1.39,position.y))*(.443+.557*smoothstep(.65,6.3,-mvPosition.z));
         `);
         shader.fragmentShader='varying float vGuard; varying vec3 vPanel; uniform vec4 uStrike; uniform vec4 uPlate;\n'+shader.fragmentShader.replace('#include <opaque_fragment>',`
           float rim=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.);
@@ -356,7 +356,15 @@ export class CharacterFactory {
           outgoingLight+=rim*(vec3(.032,.047,.068)+.137*diffuseColor.rgb)*(.56+.44*normal.y);
           vec3 bounce=vGuard<0.?vec3(.026,.509,.681):vec3(1.072,.068,.035);
           float edgeLight=pow(1.-max(dot(normal,normalize(vViewPosition)),0.),1.72);
-          outgoingLight+=abs(vGuard)*bounce*(.029+.474*edgeLight)*(.86+.14*normal.y)*(.76+.24*shade);
+          // A shoulder in shade should separate from painted cover even
+          // when the silhouette is only a few pixels wide. Keep near
+          // materials intact and leave the range falloff to the fog.
+          float depth=vViewPosition.z;
+          float range=smoothstep(6.,23.,depth)*(1.-smoothstep(73.,132.,depth));
+          float body=abs(vGuard),sky=max(0.,normal.y);
+          float accent=.029+.474*edgeLight+range*(.032+.184*edgeLight+.045*sky*shade);
+          outgoingLight+=body*bounce*accent*(.86+.14*normal.y)*(.76+.24*shade);
+          outgoingLight+=range*body*(.019+.026*shade)*vec3(.756,.873,1.)*(sky+rim*.63);
           if(uStrike.w<1.){
             float t=uStrike.w,broken=uPlate.w;
             vec3 d=vPanel-uStrike.xyz;
@@ -437,51 +445,123 @@ const qe = (x, y, z, out = _q1) => out.setFromEuler(_e.set(x, y, z, 'YXZ'));
 // Solve in world space. Lock a contact on the *unrolled* sole, then put the
 // heel/toe offset back with the planted heading. The swing unwinds any
 // correction without dragging the loaded boot around a turning capsule.
-function stepContact(pin,to,root,dt,p,stance,yaw,roll,w,st){
+function stepContact(pin,to,root,dt,p,stance,yaw,roll,w,st,joint){
   if(!st.floor||!st.pivot||st.down||st.air||st.dead||st.pair||st.slide){
-    pin.on=pin.swap=false;pin.dx=pin.dz=pin.da=pin.h=pin.blend=0;
-    pin.lastX=null;return yaw;
+    pin.on=pin.swap=pin.strain=false;pin.reseat=0;pin.dx=pin.dz=pin.da=pin.h=pin.blend=0;
+    pin.lastX=pin.boot=pin.baseY=null;pin.step=0;return yaw;
   }
   pin.set=false;pin.shiftX=pin.shiftZ=0;
   const a=root.rotation.y+yaw;
   const x=to.x-roll*Math.sin(a),z=to.z-roll*Math.cos(a);
-  const load=p<stance&&w>.24;
+  let load=p<stance&&w>(pin.on?.054:.24);
+  // A planted boot cannot teleport into an idle stance. Unload it,
+  // lift the heel and take up the excess over a short gathering step.
+  if(pin.on&&!load&&st.speed<.94&&pin.lastX!=null){
+    const gap=Math.hypot(pin.lastX-to.x,pin.lastZ-to.z);
+    if(gap>.081&&gap<.839){
+      pin.x0=pin.lastX;pin.z0=pin.lastZ;
+      pin.reseat=.001;
+      pin.transfer=clamp(.117+gap*.184,.133,.209);
+      pin.pickup=clamp(.015+.118*gap,.029,.063);
+    }
+  }
+  if(pin.reseat){
+    pin.reseat+=dt;
+    if(pin.reseat<pin.transfer){
+      load=false;pin.swap=false;pin.blend=pin.dx=pin.dz=0;
+    }else pin.reseat=0;
+  }
   // At a hard reversal the other leg changes sides in the gait cycle.
   // Carry over the actual free foot instead of changing both contacts at once.
   if(pin.swap&&pin.lastX!=null){
-    pin.tx=pin.lastX-x;pin.tz=pin.lastZ-z;pin.swap=false;pin.blend=1;
-    if(load){pin.on=true;pin.x=pin.lastX;pin.z=pin.lastZ;pin.a=a;pin.p=p;}
+    pin.tx=pin.lastX-x-(pin.dx||0);pin.tz=pin.lastZ-z-(pin.dz||0);pin.swap=false;pin.blend=1;
+    if(load){
+      // A foot that was already bearing weight keeps its contact and
+      // orientation as the driving leg takes over.
+      if(!pin.on){pin.x=pin.lastX;pin.z=pin.lastZ;pin.a=a;}
+      pin.on=true;pin.p=p;
+    }
   }
   if(load){
-    if(!pin.on||p<pin.p-.48||Math.hypot(x-pin.x,z-pin.z)>.52){
-      pin.x=x;pin.z=z;pin.a=a;
+    if(!pin.on||p<pin.p-.48||Math.hypot(root.position.x-pin.x,root.position.z-pin.z)>.87){
+      // A heel already skimming the surface should finish its current
+      // step before the torso returns to the narrower idle stance.
+      if(pin.lastX!=null&&Math.hypot(pin.lastX-x,pin.lastZ-z)<.714&&(st.speed<1.49||pin.strain)){
+        pin.x=pin.lastX-roll*Math.sin(a);pin.z=pin.lastZ-roll*Math.cos(a);
+      }else{pin.x=x;pin.z=z;}
+      pin.a=a;
     }
-    const dx=pin.x-x,dz=pin.z-z;
-    const drift=Math.hypot(dx,dz);
-    const scale=Math.min(1,.195/Math.max(.001,drift));
-    pin.dx=dx*scale;pin.dz=dz*scale;pin.da=clamp(wrap(pin.a-a),-.49,.49);
+    // The desired ankle passes the support foot when the stride collapses
+    // into a stop. Limit reach from the pelvis, never from that moving goal.
+    pin.da=clamp(wrap(pin.a-a),-.49,.49);
+    const q=a+pin.da;
+    const ox=pin.x+roll*Math.sin(q)-joint[12],oz=pin.z+roll*Math.cos(q)-joint[14];
+    const dy=joint[13]-to.y-(pin.h||0);
+    // A flexed leg can hold its planted sole much longer at a stop.
+    const span=Math.max(.146,(THIGH_LEN+SHIN_LEN-.003)**2-dy*dy);
+    const d=ox*ox+oz*oz,pull=d>span?1-Math.sqrt(span/d):0;
+    pin.dx=pin.x-x-ox*pull;pin.dz=pin.z-z-oz*pull;
   }
   pin.p=p;pin.on=load;
   if(!load){
     const f=1-damp(17,dt);
     pin.dx=(pin.dx||0)*f;pin.dz=(pin.dz||0)*f;pin.da=(pin.da||0)*f;
   }
-  const k=sstep(.16,.91,w);
-  const turn=k*pin.da;
-  to.x=x+pin.dx*k+roll*Math.sin(a+turn);
-  to.z=z+pin.dz*k+roll*Math.cos(a+turn);
+  const turn=pin.da;
+  to.x=x+pin.dx+roll*Math.sin(a+turn);
+  to.z=z+pin.dz+roll*Math.cos(a+turn);
   if(pin.blend>.001){
     pin.blend*=1-damp(16,dt);
     if(!load){to.x+=pin.tx*pin.blend;to.z+=pin.tz*pin.blend;}
     else pin.blend=0;
   }
+  if(pin.reseat){
+    const t=pin.reseat/pin.transfer,f=sstep(0,1,t);
+    to.x=lerp(pin.x0,to.x,f);to.z=lerp(pin.z0,to.z,f);
+    to.y+=pin.pickup*Math.sin(PI*t);
+  }
+  pin.strain=false;
+  if(!load&&pin.lastX!=null){
+    const dx=to.x-pin.lastX,dz=to.z-pin.lastZ,r=Math.hypot(dx,dz);
+    // Rising out of stance or a mirrored stride can move the swing
+    // target abruptly. A low ankle has to catch up over time.
+    const reach=dt*(.69+2.29*(st.speed||0)+1.77*sstep(.006,.059,to.y-root.position.y-ANKLE));
+    if(r>reach&&r<.717){
+      to.x=pin.lastX+dx*reach/r;to.z=pin.lastZ+dz*reach/r;
+      pin.strain=true;
+    }
+  }
   pin.lastX=to.x;pin.lastZ=to.z;
-  const h=st.floor(to.x,to.z,root.position.y,.067)-root.position.y;
-  // A real stair is reachable. Do not stretch the leg down a cliff.
-  const y=h<-.241?-.051:Math.min(.278,h);
-  const last=pin.h??y;
-  pin.h=Math.max(y-.032,lerp(last,y,damp(y>last?39:22,dt)));
+  const base=root.position,dy=base.y-(pin.baseY??base.y);
+  const h=st.floor(to.x,to.z,base.y,.067)-base.y;
+  // Reach the lip on the swing. Keep the trailing toe back while the
+  // knee comes forward. A step in the collision root is not a leg jump.
+  const last=(pin.h||0)-dy;
+  let y=h<-.523?-.053:clamp(h,-.258,.369);
+  if(w>.35&&pin.baseY!=null&&dt>0){
+    const vx=(base.x-pin.bx)/dt,vz=(base.z-pin.bz)/dt;
+    if(vx*vx+vz*vz<142){
+      const ahead=st.floor(to.x+vx*.072,to.z+vz*.072,base.y,.059)-base.y;
+      if(ahead>h+(load?.211:.147)){
+        const lift=load?.369+.263*sstep(.53,1,p/stance):.784;
+        y+=Math.min(.226,ahead-h)*lift;
+      }
+    }
+  }
+  pin.h=Math.max(y-.037,lerp(last,y,damp(y>last?39:22,dt)));
   to.y+=pin.h;
+  if(Math.abs(dy)>.062&&Math.abs(dy)<.629)pin.step=.197;
+  if(pin.step>0&&pin.boot!=null){
+    pin.step-=dt;
+    const level=base.y+h+.087;
+    const goal=Math.min(to.y,Math.max(level,pin.boot+.047)+.024);
+    to.y=clamp(goal,pin.boot-dt*3.7,pin.boot+dt*(load?4.94:4.37));
+    if(load&&h<.38&&level-to.y<.056)to.y=Math.max(to.y,level);
+    const stay=sstep(.072,.312,level-to.y);
+    to.x=lerp(to.x,pin.fx,stay);to.z=lerp(to.z,pin.fz,stay);
+  }
+  pin.bx=base.x;pin.bz=base.z;pin.baseY=base.y;
+  pin.fx=to.x;pin.fz=to.z;pin.boot=to.y;
   return yaw+turn;
 }
 
@@ -684,8 +764,9 @@ class Character {
     this.feet=[{},{}];
     this.back = false;
     this.rec = { x: 0, v: 0 };
-    this.fl={front:1,side:0,dir:1,power:.72,head:0,edge:.31,fold:0,heavy:0,hand:0};
+    this.fl={front:1,side:0,dir:1,power:.72,at:-1,arm:0,head:0,edge:.31,fold:0,heavy:0,hand:0};
     this.blink=this.t+1.82+Math.random()*2;
+    this.impulses=[this.fl];
     this.fireT = 9; this.flashT = 0; this.flashRoll = 0;
     this.reloadT = 0;
     this.deadT = -1; this.deadDir = 1; this.deadSide = 1; this.deadH0 = 0.95; this.deadYaw0 = 0; this._recYaw = 0;
@@ -709,6 +790,13 @@ class Character {
   headWorld(out = new V3()) { return out.set(0, 0.145, 0).applyMatrix4(this.bones[HEAD].matrixWorld); }
   chestWorld(out = new V3()) { return out.set(0, 0.1, 0).applyMatrix4(this.bones[CHEST].matrixWorld); }
   setVisible(v) { this.root.visible = !!v; }
+  // A local impact flexes the loaded knee. Do not change the path,
+  // firing direction, or the player's view.
+  absorb(x,z,force){
+    if(this.jolt&&this.t-this.jolt.at<.23&&this.jolt.force>=force*.94)return;
+    const a=this.root.rotation.y,c=Math.cos(a),s=Math.sin(a),r=Math.max(.452,Math.hypot(x,z));
+    this.jolt={at:this.t,side:(x*c-z*s)/r,front:(z*c+x*s)/r,force};
+  }
   dispose() {
     if(this.edge){this.edge.geometry.dispose();this.edge.material.dispose()}
     this.root.removeFromParent(); this.skeleton.dispose(); this.contact.material.dispose();this.contact.pad?.dispose();
@@ -796,7 +884,12 @@ class Character {
 
   takeHit(t,from,point,power,head){
     const x=t.x-from.x,z=t.z-from.z,k=1/(Math.hypot(x,z)||1);
-    const c=Math.cos(t.yaw),s=Math.sin(t.yaw),f=this.fl;
+    const c=Math.cos(t.yaw),s=Math.sin(t.yaw);
+    const q=this.impulses,rest=sstep(.058,.227,this.t-this.fl.at);
+    const f=this.fl=q.length<4?{}:q.shift();
+    f.rest=rest;
+    f.at=this.t;q.push(f);
+    f.arm=point?clamp(((point.x-t.x)*c-(point.z-t.z)*s)*5.5,-1,1):0;
     f.front=(s*x+c*z)*k;f.side=(c*x-s*z)*k;
     const spin=point?((point.z-t.z)*x-(point.x-t.x)*z)*k*4.36:-.32;
     f.edge=clamp(spin,-1,1);
@@ -805,6 +898,11 @@ class Character {
     f.hand=Math.abs(f.edge)>.185?Math.sign(f.edge):Math.abs(f.side)>.46?-Math.sign(f.side):-1;
     f.fold=point&&!head?clamp((1.284+t.y-point.y)*4.11,0,1):0;
     f.power=power/(1+Math.max(0,power-.77)*.64);f.head=head?1:0;
+    // Squint once on impact. Successive rounds do not hold the lids shut.
+    if(this.legend===2&&this.t-(this.wince??-1)>(head?.211:.424)){
+      this.wince=this.t;
+      this.winceDepth=head?.986:.589+.318*f.heavy;
+    }
   }
 
   // A broken grip can leave a forearm extended or a knee raised.
@@ -823,6 +921,7 @@ class Character {
   }
 
   update(dt, st = {}) {
+    this.stepRise=0;
     this.releaseViewArms();
     if(this.struck.w<1)this.struck.w+=(this.struck.w?dt:Math.min(.012,dt))/(this.tint.w?.115:.078);
     if (st.firing) this._pendingFire = true;
@@ -927,16 +1026,22 @@ class Character {
     const v = S.speed;
     // A change of leading foot is not a turn through 180 degrees.
     const delta=wrap((st.moveAngle||0)-S.ma);
-    const reverse=st.pivot&&!st.down&&speed>.23&&Math.abs(delta)>2.47;
+    // The movement controller publishes its heading above .3 m/s.
+    // Preserve the last one while stopped, including on the frame when
+    // the next step crosses the reversal threshold.
+    const heading=st.down||speed>(st.pivot?.3:.12);
+    const reverse=st.pivot&&!st.down&&heading&&Math.abs(delta)>2.47;
     if(reverse){
       S.ma+=delta;this.back=!this.back;
       this.feet[0].swap=this.feet[1].swap=true;
       this.phase=(1+(S.duty||.46)-this.phase)%1;
-    }else if(speed>.12||st.down)S.ma+=delta*kf(st.down?18:16);
+    }else if(heading)S.ma+=delta*kf(st.down?18:16);
     S.ma = wrap(S.ma);
     const mx = -Math.sin(S.ma), mz = -Math.cos(S.ma); // movement dir in root frame
     const skyT = clamp(st.skydive || 0, 0, 1);
     const inAir = !!st.air && skyT < 0.01;
+    if(inAir&&!S.leaping)S.lead=this.phase<.218||this.phase>.726;
+    S.leaping=inAir;
     // Stay soft in the knees through a burst. Decouple the transfer of
     // weight from both the stance switch and the weapon's recoil.
     const guard=st.pivot&&st.focus&&!st.reloading&&st.speed<1.5;
@@ -962,10 +1067,18 @@ class Character {
     const buckle=st.down?Math.sin(PI*sstep(0,.341,S.fall)):0;
     const impact=st.down?Math.sin(PI*sstep(.385,.829,S.fall)):0;
     const push=S.stand?Math.sin(PI*sstep(0,.585,S.stand)):0;
-    S.slide+=((st.slide&&!st.down&&!inAir?1:0)-S.slide)*kf(st.slide?14:10);
+    // Let the outside of the thigh take a low crossing slide, then
+    // lift the chest to load the bent knee on the way out.
+    const low=st.slide&&st.dip&&!st.down&&!inAir;
+    S.dip=clamp((S.dip||0)+dt*(low?5.84:-4.23),0,1);
+    const dip=sstep(0,.977,S.dip)*(1-S.down);
+    const driveUp=low?0:4*dip*(1-dip),fold=st.fold??1;
+    if(low)S.slide=Math.min(1,S.slide+dt*6.36);
+    else S.slide+=((st.slide&&!st.down&&!inAir?1:0)-S.slide)*kf(st.slide?14:S.dip?5.3:10);
+    const skim=dip*(1-S.reload)*(1-S.help)*(st.cut||st.dead||st.pair||st.reloading?0:1);
     S.help+=((st.helping&&!st.down?1:0)-S.help)*kf(8);
     S.aided+=((st.aided&&st.down?1:0)-S.aided)*kf(5);
-    S.land=Math.max(S.land*Math.exp(-dt*9),(!inAir&&beginAir>.69)?beginAir:0);
+    S.land=Math.max(S.land*Math.exp(-dt*9),(!inAir&&beginAir>.69)?beginAir*(1-.316*(st.bound||0)):0);
     const pose=st.pair;
     const slide=S.slide,help=pose?.kneel??S.help,weight=Math.max(help,S.down);
 
@@ -982,25 +1095,63 @@ class Character {
     const n=Math.max(1,Math.ceil(dt/.008)),h=dt/n,r=this.rec;
     for(let i=0;i<n;i++){r.v+=(-520*r.x-30*r.v)*h;r.x+=r.v*h}
     const rec=r.x;
-    // Only the upper-body impulse briefly holds at full extension. The
-    // player's input, shot cadence and locomotion keep moving. Hit tests follow the posed suit.
+    // Each impact has an independent clock. A change of hit side must not
+    // rotate an earlier impulse into the new direction during a burst.
     const f=this.fl,elapsed=(1-clamp(st.flinch||0,0,1))*.25;
-    const pulse=elapsed<.25?(.48+.52*sstep(0,.026,elapsed))*(1-sstep(.044,.146,elapsed))
-      -.154*sstep(.124,.177,elapsed)*(1-sstep(.177,.249,elapsed)):0;
-    const demand=pulse*f.power*(1-.54*S.down)*(1-(st.pair?.blend||0));
-    const force=S.knockShock=st.down&&S.fall<.36?lerp(S.knockShock||0,demand,kf(27)):demand;
-    // The struck shoulder gives first. The stock and support hand lag, then
-    // the trunk takes the load. Readable from the shooter's point of view
-    // without applying a lateral impulse to the movement capsule.
-    const jolt=force*(.23+.77*f.heavy)*(1-f.fold*.62);
-    const buckleArm=f.hand*(1-.79*Math.abs(f.side))*(1-.36*f.head);
-    const drag=elapsed<.25?f.power*(.171+.829*f.heavy)*(1-.67*S.down)*(1-(st.pair?.blend||0))*
-      sstep(.013,.074,elapsed)*(1-sstep(.084,.209,elapsed)):0;
-    const fl=force*(f.front*(1-.67*f.fold)-.69*f.fold);
     const recoil=st.slashAge<.498&&(st.hitSide||1)*sstep(0,.112,st.slashAge)*(1-sstep(.121,.498,st.slashAge));
-    const tilt=force*(-f.side*.282+.092*f.edge)+buckleArm*(jolt*.153+drag*.086)+recoil*.147;
-    const torque=force*(f.edge*.393-f.side*.144)+buckleArm*(jolt*.185+drag*.048)+recoil*.447;
-    const nod=force*(.44+.56*f.head)+.3*f.head*f.power*Number(elapsed<.04)*(1-sstep(0,.04,elapsed));
+    let force=0,fl=0,tilt=recoil*.147,torque=recoil*.447,drag=0,dragSide=0,collar=0;
+    let leftPull=0,rightPull=0,headDrop=0,headYaw=0,headRoll=0,foldHit=0,armKick=0;
+    let wrist=0,wristRoll=0,barrel=0;
+    let weightShift=0,loadSide=0,loadBack=0,loadLow=0,loadTwist=0;
+    for(let i=this.impulses.length;elapsed<.25&&i;){
+      const h=this.impulses[--i],age=elapsed+f.at-h.at;
+      if(age>=.25)break;
+      const u=h.power*(1-.54*S.down)*(1-(st.pair?.blend||0));
+      const j=(.23+.77*h.heavy)*(1-.62*h.fold);
+      const side=h.hand*(1-.79*Math.abs(h.side))*(1-.36*h.head);
+      const push=h.front*(1-.67*h.fold)-.69*h.fold;
+      // Collar first, then the trunk and gun stock. Their recovery passes
+      // neutral once. The braced feet stay on the independent stride solve.
+      const snap=(.425+.575*sstep(0,.022,age))*(1-sstep(.026,.106,age));
+      const fresh=h.rest??1;
+      const rise=lerp(.119+.881*sstep(-.004,.057,age),.283+.717*sstep(-.005,.044,age),fresh);
+      const whip=rise*(1-sstep(.057,.151,age))
+        -.126*sstep(.135,.182,age)*(1-sstep(.182,.246,age));
+      const hit=u*whip*(1-.138*h.heavy);
+      const give=u*j*sstep(.014,.076,age)*(1-sstep(.081,.19,age));
+      const shoulder=u*snap*(1-.72*h.fold)*(1-.53*h.head);
+      leftPull+=shoulder*h.front*(.052+.327*Math.max(0,-h.arm));
+      rightPull-=shoulder*h.front*(.052+.327*Math.max(0,h.arm));
+      armKick+=shoulder*side*.17;
+      collar+=u*(snap*(.08+.051*j)+whip*.057);
+      force+=hit;fl+=hit*push;foldHit+=hit*h.fold;
+      drag+=give;dragSide+=give*side;
+      // Brace after the first impact. Keep axial compression and shoulder
+      // height, but limit the constant left-right search in a close burst.
+      const turn=.722+.278*fresh;
+      const bend=(-h.side*.265+h.edge*.076+side*j*.124)*turn;
+      const twist=(h.edge*.344-h.side*.144+side*j*.139)*turn;
+      // The stock rides the shoulder. The fore-end swings a fraction later,
+      // carrying the supporting wrist through centre as the rifle settles.
+      const loose=u*(sstep(.027,.092,age)*(1-sstep(.095,.19,age))
+        -.157*sstep(.167,.199,age)*(1-sstep(.199,.249,age)));
+      const lagged=loose-hit;
+      wrist+=lagged*twist;
+      wristRoll+=lagged*bend;
+      barrel+=lagged*(.194*push-.098-.15*h.fold);
+      tilt+=hit*bend+give*side*.064;
+      torque+=hit*twist+give*side*.063;
+      // A visor impact snaps the head directly. A torso hit reaches
+      // the neck later, with a smaller and longer follow-through.
+      const nod=u*(h.head?(.135+.865*sstep(-.006,.054,age)):sstep(.022,.087,age))*
+        (1-sstep(.089,.213,age))-.113*u*sstep(.179,.216,age)*(1-sstep(.216,.25,age));
+      headDrop+=nod*(push*.118+(.44+.56*h.head)*(h.front*.282-.154*h.fold));
+      headYaw+=nod*twist*(.503+.137*fresh+.664*h.head);
+      headRoll+=nod*(bend+h.edge*(.055+.07*h.head));
+      const sink=h.power*sstep(.014,.074,age)*(1-sstep(.075,.186,age));
+      weightShift+=sink;loadSide+=sink*h.side;loadBack+=sink*h.front;
+      loadLow+=sink*h.fold;loadTwist+=sink*h.fold*h.hand;
+    }
     if (st.dead) { if (this.deadT < 0) this._startDeath(st.flinch>.64,st.landing); this.deadT=st.collapse??(this.deadT+dt); } else this.deadT = -1;
     const dT = this.deadT;
     const stun=dT>=0&&this.finalImpact?(sstep(0,.094,dT)*(1-sstep(.124,.41,dT)))*(.59+.41*f.heavy):0;
@@ -1040,18 +1191,22 @@ class Character {
     // Speed determines cadence. The limited contact span shortens stance as
     // speed rises, leaving time to fold the heel and drive the opposite knee.
     const sideStep=mx*mx;
+    // Retreat with the weapon shouldered. Shorter, quicker steps under
+    // the hips with a low recovery, rather than a reversed running kick.
+    S.backing=lerp(S.backing||0,sstep(.18,.913,mz)*sight,kf(13.4));
+    const retreat=S.backing*hold*wL*(1-air)*(1-slide)*(1-down);
     const stepLen=lerp(Math.max(.28,v/(2*(.767+.271*v/(1+.104*v))))*
-      (1-.119*crouch)*(1-(.143+.059*sight)*sideStep),pullStep,down);
+      (1-.119*crouch)*(1-(.143+.059*sight)*sideStep)*(1-.203*retreat),pullStep,down);
     const freq=(.39*v+.61*speed)/(2*stepLen);
     this.phase=(this.phase+Math.min(2.38,freq)*dt*(1-slide)*(1-.77*air)*(1-sky))%1;
     const ph=this.phase;
     const pivot=sstep(.608,.894,Math.abs(Math.sin(S.ma-S.legYaw)));
     const lateral=sstep(.43,.89,sideStep)*sight;
-    const maxSpan=lerp(lerp(.68,.787,runW)-.194*sideStep-.13*crouch-.13*pivot,.461-.068*crouch,lateral);
+    const maxSpan=lerp(lerp(.68,.787,runW)-.194*sideStep-.13*crouch-.13*pivot-.077*retreat,.461-.068*crouch,lateral);
     const duty=S.duty=Math.min(.635+.08*crouch,maxSpan/(2*stepLen));
     const D=2*stepLen*duty;
     const braking=sstep(.18,.78,-S.load);
-    const lift=(lerp(.099,.289,runW)*(1-.52*crouch)*(1-.418*sideStep)+.011*lateral)*(1-.325*braking);
+    const lift=(lerp(.099,.289,runW)*(1-.52*crouch)*(1-.418*sideStep)+.011*lateral)*(1-.325*braking)*(1-.512*retreat)*(1-.337*lateral);
     const cycle=TAU*(ph-.5*duty);
     const stride=Math.cos(cycle)*wL*hold*(1-air)*(1-slide);
     const thrust=Math.cos(TAU*(ph-.028))*wL*hold*(1-air)*(1-slide);
@@ -1105,36 +1260,66 @@ class Character {
     hy=lerp(hy,lerp(.64,.674,wL),crouch);
     hy+=wL*lerp(.017*c2-.014,-.032*c2,runW)*(1-.52*crouch)
       +quiet*.006*Math.sin(t*1.7)-.057*Math.max(0,-S.load)-.116*S.land;
-    hy-=freeBody*(.019*lateral+.028*Math.abs(shift)+.01*Math.abs(shoulder));
-    hy=lerp(hy,.277+.013*Math.sin(t*17),slide);
+    hy-=retreat*(.047-.024*crouch)+freeBody*(.019*lateral+.028*Math.abs(shift)+.01*Math.abs(shoulder));
+    hy=lerp(hy,.277+.013*Math.sin(t*17),slide)-.094*dip;
     hy=lerp(hy,.543+.014*Math.sin(t*6.38),help);
     hy=lerp(hy,.399+.01*heave-.028*shudder+.068*crawl+.054*S.aided,down);
     hy+=-.043*impact-.052*buckle+.056*push;
     hy=lerp(hy,1,sky);
     let hx=quiet*.031*Math.sin(t*.78)-stride*lerp(.034,.017,runW)*Math.cos(hyaw);
     let hz=stride*.026*Math.sin(hyaw)+.038*Math.sin(cycle*2)*runW*wL*hold-.032*S.load;
-    hx+=turn.load*.046-.064*shift+.032*lag;hz+=turn.load*.019+.036*brake;
+    hx+=turn.load*.046-.064*shift+.032*lag;hz+=turn.load*.019+.036*brake+retreat*(.021-.017*Math.sin(cycle*2));
+    hz-=.139*driveUp;hy-=.042*driveUp;
     hy-=.248*turn.lift+.034*Math.abs(trim);
     hx=lerp(hx,-sideHit*(.074*(1-S.crawl)-.021*shudder)+.021*limp+.016*haul,down)+sideHit*(.072*buckle+.034*impact);
     hz=lerp(hz,.088+.014*heave+.049*wait+.028*shudder+crawl*(-.031+.007*Math.cos(2*TAU*ph)),down)+.073*buckle-.056*impact;
     // A lagging weight transfer follows the shoulder impulse, most visible
     // on low shots. Keep the support foot locked and springs independent.
-    const brace=elapsed<.24?f.power*sstep(.008,.061,elapsed)*(1-sstep(.058,.171,elapsed))*hold:0;
-    hy-=brace*(.011+.105*f.fold)+drag*.033;hx+=brace*f.side*.032-drag*buckleArm*.014;hz+=brace*f.front*.028;
-    hx-=brace*f.fold*f.hand*.055;
+    const brace=loadLow*hold;
+    hy-=hold*weightShift*.011+brace*.097+drag*.026;
+    hx+=hold*(loadSide*.032-loadTwist*.05)-dragSide*.014;
+    hz+=hold*loadBack*.028;
     const fwdComp=-mz;
     let lean=.071+.094*sight*(1-wL)*(1-crouch)+wL*(.097+.104*runW)*fwdComp+.081*S.sprint+.255*crouch+
       .12*S.load+.071*air+.102*S.land;
     lean+=freeBody*(.036*(1-sight)+.032*wL*Math.sin(2*cycle+.79)+.037*Math.abs(shift))-.062*brake;
-    lean+=brace*f.fold*.078+.114*sideStep*wL*(1-slide)-.447*blast+tossW*(-.193*wind+.397*cast);
+    lean+=retreat*(.184+.066*runW-.061*crouch)+brace*.078+.114*sideStep*wL*(1-slide)-.447*blast+tossW*(-.193*wind+.397*cast);
     hipsYaw+=tossW*(-.27*wind+.57*cast);
-    lean=lerp(lean,-.172,slide);
+    lean=lerp(lean,-.172,slide)-(.432+.335*fold)*dip+.127*driveUp;
     lean=lerp(lean,.465+.042*Math.sin(t*6.38),help);
     lean=lerp(lean,1.068+.148*crawl+.026*heave+.043*shudder-.115*S.aided,down)+.142*impact-.28*buckle+.182*push;
     lean=lerp(lean,1.38+.05*Math.sin(t*1.9),sky);
     let roll=-mx*.121*runW*wL+.065*stride-.152*shift+.084*lag+.102*S.turn*wL+sky*.07*Math.sin(t*1.3+1);
     roll=lerp(roll,-.206*sideHit*(1-S.crawl)-.168*haul-.058*limp+.027*heave+.046*sideHit*shudder,down);
-    roll-=sideHit*(.131*buckle+.073*impact);
+    roll-=.413*dip+sideHit*(.131*buckle+.073*impact);
+    // The front foot takes the load before the pelvis and shoulders.
+    const rise=root.position.y-(S.height??root.position.y);S.height=root.position.y;
+    if(st.pivot&&st.floor&&freeBody>.61&&!st.down&&Math.abs(rise)<.667){
+      if(!st.air&&rise>.116&&speed>1.1)this.stepRise=rise;
+      const old=S.step||0;
+      let lower=0,up=0;
+      if(speed>1.1){
+        const f=root.rotation.y+S.ma,reach=.351+speed*.073,r=root.position;
+        const drop=r.y-st.floor(r.x-Math.sin(f)*reach,r.z-Math.cos(f)*reach,r.y,.076);
+        if(drop>.082&&drop<.75)lower=Math.min(.193,.49*drop);
+        if(drop<-.084&&drop>-.54)up=sstep(.081,.235,-drop);
+      }
+      S.ramp=lerp(S.ramp||0,Math.max(up,sstep(.108,.284,rise)),kf(up?18:7.4));
+      S.step=clamp(lerp(old+(Math.abs(rise)>.026?rise:0),lower,kf(lower?15:8.91)),-.189,.351);
+      const d=S.step*freeBody;
+      hy-=d*(1-.43*crouch);lean+=d*.278+.057*S.ramp;hz+=d*.112;
+    }else S.step=S.ramp=0;
+    if(this.jolt){
+      const {at,side,front,force}=this.jolt,age=t-at;
+      if(age>.57)this.jolt=null;
+      else{
+        const bend=force*freeBody*sstep(.009,.108,age)*(1-sstep(.119,.559,age));
+        const shrug=force*freeBody*sstep(0,.069,age)*(1-sstep(.084,.332,age));
+        hy-=.195*bend*(1-.72*crouch)*(1-.612*sstep(.086,.294,S.step));hx+=.067*side*bend;hz+=.079*front*bend;
+        lean+=.118*bend+(.087-.114*front)*shrug;roll-=side*(.122*shrug+.073*bend);
+        hipsYaw+=side*.108*bend;
+      }
+    }
     if(crawl>.001&&!pose){
       const load=clamp(pullHeight(ph,hx,hz,lean,hipsYaw,roll),.454,.54);
       S.support=lerp(S.support??load,load,kf(30));
@@ -1191,21 +1376,21 @@ class Character {
     const breath = Math.sin(t * 1.9) * .016 * (1 + runW) + .017*heave*down;
     const leanComp = (lean - 0.04) * 0.31 * hold * (1 - S.sprint) * (1 - crouch * 0.4);
     const deadSlump = dT >= 0 ? sstep(0, 0.5, dT) : 0;
-    qe(fl*.079+pitchUse * 0.25 + breath * .4 - down*.259-.065*crawl - .14*slide + sky * 0.1 + deadSlump*(-.049-.101*down)*this.deadDir,
+    qe(fl*.079+pitchUse * 0.25 + breath * .4 - down*.259-.065*crawl - .14*slide+.247*dip + sky * 0.1 + deadSlump*(-.049-.101*down)*this.deadDir,
       counter*.45+torque*.31, tilt*.52 - roll * .51 * hold+.38*compress+.077*limp+.073*help, b[SPINE].quaternion);
-    qe(.083*brake+.11*checkGun-.028*freeBody+.024*freeBody*c2*wL+pitchUse * 0.3 + breath + leanComp + rec * 0.03 + fl * .183 - force*f.fold*.099 - down*.197 - slide*.137 + sky * 0.15,
+    qe(.083*brake+.11*checkGun-.028*freeBody+.024*freeBody*c2*wL+pitchUse * 0.3 + breath + leanComp + rec * 0.03 + fl * .183 - foldHit*.099 - down*.197 - slide*.137 + .281*dip + sky * 0.15,
       counter*.55-.56*travel+torque*.69+(this._recYaw||0)*rec, tilt*.48-roll*.38*hold+.05*stride-.087*lag+.029*shoulder+.69*compress+.035*quiet*Math.cos(t*1.08)-sideHit*.09*impact, b[CHEST].quaternion);
-    qe(down*(.411+.072*crawl-.137*impact)+sky*.2,-.11*limp+.095*haul,.068*limp+.129*sideHit*wait, b[NECK].quaternion);
+    qe((headDrop-fl*.24)*.42+down*(.411+.072*crawl-.137*impact)+sky*.2,-.11*limp+.095*haul,.068*limp+.129*sideHit*wait+.65*(headRoll-tilt), b[NECK].quaternion);
     if(pose){
       b[SPINE].quaternion.slerp(qe(-.08,pose.shoulder*.37,-roll*.26,_q1),pose.blend);
       b[CHEST].quaternion.slerp(qe(pose.chest,pose.shoulder*.63,-roll*.41,_q1),pose.blend);
       b[NECK].quaternion.slerp(qe(.06,0,0,_q1),pose.blend);
     }
-    const shrug = .055*shoulder-.052*lag+force*.132+jolt*.063+Math.sin(t * 1.6) * .012+.058*thrust-.054*stride;
+    const shrug = .055*shoulder-.052*lag+collar+Math.sin(t * 1.6) * .012+.058*thrust-.054*stride;
     const scap=.145*bladeTurn-.078*followVest+.087*shoulder+.109*checkGun;
     const pull=.078*limp-.045*haul;
-    qe(0,-rec*.02-.345*sight+.114*lag+.09*shoulder+pull-.23*down-.18*help,-shrug+scap+pull-.173*force*f.edge-.113*jolt*buckleArm-.201*sight+down*.176,b[CLAV_L].quaternion);
-    qe(0,-.06*hold-rec*.04+.19*sight-.117*lag-.083*shoulder-pull+.23*down+.18*help,shrug+scap-pull-.173*force*f.edge-.113*jolt*buckleArm+.324*sight-down*.176,b[CLAV_R].quaternion);
+    qe(0,leftPull-rec*.02-.345*sight+.114*lag+.09*shoulder+pull-.23*down-.18*help,-shrug+scap+pull-armKick-.201*sight+down*.176,b[CLAV_L].quaternion);
+    qe(0,rightPull-.06*hold-rec*.04+.19*sight-.117*lag-.083*shoulder-pull+.23*down+.18*help,shrug+scap-pull-armKick+.324*sight-down*.176,b[CLAV_R].quaternion);
 
     root.updateMatrixWorld(true);
     if(st.landing)settlePose(this,st.landing);
@@ -1217,9 +1402,9 @@ class Character {
       qe(down*(.562+.119*heave+.211*S.crawl+.246*S.aided-.143*impact-.093*shudder) + sky * 0.95 + (dT >= 0 ? 0.15 : 0), dT >= 0 ? this.deadSide * 0.8 * wDead : down*(.28*Math.sin(t*1.45)+.181*sideHit-.141*limp+.102*haul),
         dT >= 0 ? this.deadSide * 0.2 * wDead : 0, _q2);
       if (wAim > 0.001) {
-        _q3.copy(_qRoot).multiply(qe(S.pitch*.85+fl*.12+nod*(f.front*.313-.152*f.fold)-.081*runW*hold-.057*freeBody*(1-sight)-.054*S.load+.076*brake+.021*c2*wL-.17*help,
-          S.glance*check+torque*(.6+f.head*.71)+quiet*(.133*Math.sin(t*.95)+.083*Math.sin(t*1.58))+.15*S.turn*(1-sight)+.024*thrust,
-          tilt+nod*.129*f.edge+.044*stride+.093*S.turn-.07*help, _q4));
+        _q3.copy(_qRoot).multiply(qe(S.pitch*.85+headDrop-.081*runW*hold-.057*freeBody*(1-sight)-.054*S.load+.076*brake+.021*c2*wL-.17*help,
+          S.glance*check+headYaw+recoil*.29+quiet*(.133*Math.sin(t*.95)+.083*Math.sin(t*1.58))+.15*S.turn*(1-sight)+.024*thrust,
+          headRoll+recoil*.068+.044*stride+.093*S.turn-.07*help, _q4));
         worldQuat(b[NECK], _q4).invert().multiply(_q3);
         _q2.slerp(_q4, wAim);
       }
@@ -1240,12 +1425,14 @@ class Character {
       b[HEAD].quaternion.copy(_q2);
       b[HEAD].updateMatrixWorld(true);
       if(this.legend===2 && !lod){
-        const passed=t-this.blink;
-        const blink=st.dead?1:sstep(0,.064,passed)*(1-sstep(.084,.193,passed));
+        const passed=t-this.blink,after=t-(this.wince??-1);
+        const flinch=after<.316?this.winceDepth*sstep(.017,.054,after)*
+          (1-.789*sstep(.076,.172,after)-.211*sstep(.119,.316,after)):0;
+        const blink=st.dead?1:Math.max(flinch,sstep(0,.064,passed)*(1-sstep(.084,.193,passed)));
         if(passed>.202)this.blink=t+2.67+Math.random()*3.1;
         b[25].scale.y=1-.991*blink;
         const gaze=st.portrait?.0011*Math.sin(t*.67)-.0031*(st.lookX||0):-.00054*Math.sin(t*1.51);
-        b[26].position.set(gaze,.00055*Math.sin(t*.88),0);
+        b[26].position.set(gaze-.004*headYaw,.00055*Math.sin(t*.88)+.002*headDrop,.001*flinch);
       }
     }
 
@@ -1267,7 +1454,7 @@ class Character {
       _v3.z+=.096*Math.abs(sweep);
       _q2.copy(_qRoot).multiply(qe(S.pitch * 0.65, .518*sweep, 0, _q4));
       gunPos.copy(_v3).applyQuaternion(_q2).add(_v2);
-      gunQ.copy(_qRoot).multiply(qe(S.pitch + rec * 0.07 + swayP + fl*.244-force*(.149+.128*f.fold),swayY+(this._recYaw||0)*rec+torque*(.696-.17*f.head)+drag*buckleArm*.083,tilt+.061*followVest-.192*force+drag*buckleArm*.221,_q4));
+      gunQ.copy(_qRoot).multiply(qe(S.pitch + rec * 0.07 + swayP + barrel*.61 + fl*.244-force*.149-.128*foldHit,swayY+(this._recYaw||0)*rec+torque*.677+wrist*.543+dragSide*.083,tilt+.61*wristRoll+.061*followVest-.192*force+dragSide*.221,_q4));
       if (sight>.001) {
         // Match the iron sight plane to the leading eye. Shorten the reach if
         // a backwards step would take the fore-end beyond the wrist.
@@ -1280,13 +1467,17 @@ class Character {
         if(length>.549)_v3.addScaledVector(_v4,.549/length-1);
         gunPos.lerp(_v3,sight);
       }
+      if(elapsed<.25){
+        gunPos.add(_v4.set(-.067*wrist,.042*wristRoll,.063*barrel).applyQuaternion(_qRoot));
+      }
+      if(dip>.002)gunQ.multiply(qe(.145*dip,.17*dip,-.31*dip,_q4));
       if(S.tuck>.001&&sight>.001){
         gunPos.addScaledVector(_v4.set(-.03,-.126,.204).applyQuaternion(gunQ),S.tuck*sight);
         gunQ.multiply(qe(0,0,-.24*S.tuck*sight,_q4));
       }
       if(drag>0){
-        gunQ.multiply(qe(-drag*.139,0,-drag*buckleArm*.075,_q4));
-        gunPos.addScaledVector(_v4.set(-.029*buckleArm,-.084,.052).applyQuaternion(_qRoot),drag);
+        gunQ.multiply(qe(-drag*.139,0,-dragSide*.075,_q4));
+        gunPos.addScaledVector(_v4.set(-.029*dragSide/drag,-.084,.052).applyQuaternion(_qRoot),drag);
       }
       if(!st.portrait)gunQ.multiply(qe(-.235*(1-sight),(.322+.076*quiet)*(1-sight),-.024+.087*(1-sight),_q4));
       if (S.sprint > 0.001) { _q2.copy(_qRoot).multiply(qe(-.428+.15*thrust+.059*c2,.803+.18*swing,.39-.182*thrust, _q4)); gunQ.slerp(_q2, S.sprint); }
@@ -1401,6 +1592,7 @@ class Character {
       const ikR = this._qIK, fk = this._qFK;
       for (let side = -1; side <= 1; side += 2) {
         const L = side < 0;
+        const trail=L?skim*(1-.118*driveUp):0;
         const ua = b[L ? UARM_L : UARM_R], la = b[L ? LARM_L : LARM_R], hd = b[L ? HAND_L : HAND_R];
         // FK pose (directions in chest frame)
         const detach=releasing&&S.fall<.551;
@@ -1452,10 +1644,22 @@ class Character {
             _v5.lerp(_v6,approach);
             hq.slerp(_q4.copy(gunQ).multiply(mag.quaternion).multiply(socket.quaternion),approach);
           }
+          // Release the fore-end, sweep the palm out past the left
+          // knee and brush the ground with the elbow still flexed.
+          if(trail>.001){
+            _v6.setFromMatrixPosition(ua.matrixWorld);
+            _v6.add(_v4.set(-.216,0,.169).applyQuaternion(_qRoot));
+            let y=root.position.y;
+            if(st.floor)y+=clamp(st.floor(_v6.x,_v6.z,y,.066)-y,-.085,.131);
+            _v6.y=y+.036;
+            _v5.lerp(_v6,trail);
+            _v5.addScaledVector(_v4.set(-.191,.042,.012).applyQuaternion(_qRoot),Math.sin(trail*PI));
+            hq.slerp(_q4.copy(_qRoot).multiply(qe(-.014,.162,.048,_q1)),trail);
+          }
           if (lod >= 2 && this._ikCached && !this._pendingFire && S.reload < 0.01) {
             // far LOD: reuse cached arm IK solution
           } else {
-            _v6.set(side * (L ? 0.35 : 0.45), -0.85, L ? 0.1 : 0.25).applyQuaternion(_qRoot);
+            _v6.set(side * (L ? .35 : .45)-.215*wrist-.546*trail, -.85+(L?.11:-.16)*wristRoll+.792*trail, (L?.1:.25)+.067*barrel+.42*trail).applyQuaternion(_qRoot);
             ik2(ua, la, _v5, _v6, UARM_LEN, LARM_LEN, 1, ikR[L ? 0 : 2], ikR[L ? 1 : 3]);
           }
           ua.quaternion.copy(ikR[L ? 0 : 2]);
@@ -1484,7 +1688,7 @@ class Character {
         if(releasing)support=sstep(L?.046:.154,L?.429:.531,S.fall);
         else if(!L&&st.down)support*=sstep(.438,.829,sling);
         if(!lod){
-          const open=support>.084||(!L&&toss>.507&&toss<.8);
+          const open=trail>.241||support>.084||(!L&&toss>.507&&toss<.8);
           this.gear.unfold(L?1:0,detach?sstep(.09,.764,support):1);
           this.gear.pieces[L?4:3].visible=!open;
           this.gear.pieces[L?6:5].visible=open;
@@ -1574,11 +1778,19 @@ class Character {
 
     // ---------------- legs
     {
-      const legFK = Math.max(clamp(air + sky, 0, 1), dT >= 0 ? sstep(.244,.608,dT) : 0);
+      // Extend toward the actual surface before impact. Hip compression
+      // must not pull a free-swinging boot below a rebounding roof.
+      let floating=air;
+      if(air>.001&&st.pivot&&st.floor&&!st.down&&!st.dead&&sky<.01){
+        const at=root.position;
+        if(!inAir)floating=0;
+        else if(st.vy<-.5)floating*=sstep(.052,.393,at.y-st.floor(at.x,at.z,at.y,.094));
+      }
+      const legFK = Math.max(clamp(floating + sky, 0, 1), dT >= 0 ? sstep(.244,.608,dT) : 0);
       const cy = Math.cos(hyaw), sy = Math.sin(hyaw);
       const lat = lerp(.125, .162, crouch);
       const cross=-Math.sin(S.ma-hyaw),skate=Math.abs(cross);
-      const stance=lerp(lat+.046*sideStep+.014*skate+.048*pivot,.227+.025*crouch,lateral);
+      const stance=lerp(lat+.021*retreat+.046*sideStep+.014*skate+.048*pivot,.227+.025*crouch,lateral);
       const rootM = root.matrixWorld;
       for (let i = 0; i < 2; i++) {
         const side = i === 0 ? -1 : 1, L = side < 0;
@@ -1592,26 +1804,26 @@ class Character {
         const p=(ph+i*.5)%1;
         if (wL > 0.001) {
           const fwd=Math.cos(S.ma-hyaw);
-          const heel=lerp(.141,.056,runW)*fwd;
-          const toe=-lerp(.385,.717,runW)*fwd*(1-.38*braking);
+          const heel=lerp(lerp(.141,.056,runW),.194,retreat)*fwd;
+          const toe=-(lerp(lerp(.385,.717,runW),.193,retreat)+.143*S.ramp)*fwd*(1-.38*braking);
           let gx,gy,gp,free=0;
           if(p<duty) {
             const s=p/duty;
             gx=D*(.5-s);
-            gp=heel*(1-sstep(0,.23,s))+toe*sstep(.701,1,s);
+            gp=heel*(1-sstep(0,.23,s))+toe*sstep(.701-.152*S.ramp,1,s);
             gy=0;
           } else {
             const s=(p-duty)/(1-duty),e=s*s*(3-2*s);
             const flow=2*stepLen*(1-duty)*s*(1-s)*(1-2*s)/
               (1+(1.9*runW+1.5*sideStep)*s*(1-s)*4);
-            gx=D*(e-.5)-flow*(1-.881*lateral);
-            const rise=Math.sin(PI*Math.pow(s,lerp(.94,.694,runW)));
-            gy=lift*rise**(1.22-.456*lateral);
+            gx=D*(e-.5)-flow*(1-.881*lateral)*(1-.493*retreat);
+            const rise=Math.sin(PI*Math.pow(s,lerp(.94,.694,runW*(1-retreat)*(1-.71*lateral))));
+            gy=(lift+.033*S.ramp)*rise**(1.22-.456*lateral);
             // The lateral recovery passes close to the ground between
             // contacts. The rear knee does not lift into a running skip.
             gy*=1-.61*lateral*(1-sstep(.025,.359,Math.min(s,1-s)));
             free=sstep(.114,.62,rise);
-            gp=lerp(toe,heel,sstep(.102,.807,s))-(.17+.41*runW)*fwd*Math.sin(PI*s*2)*rise;
+            gp=lerp(toe,heel,sstep(.102,.807,s))-(.17+.41*runW)*fwd*Math.sin(PI*s*2)*rise*(1-.831*retreat)*(1-.48*lateral);
           }
           // Keep the same point on the sole fixed as the heel lifts.
           const zPivot=gp<0?-.177:.068,sn=Math.sin(gp),cs=Math.cos(gp);
@@ -1620,7 +1832,10 @@ class Character {
           // Only steer a foot during its swing. Avoid clipping the supporting shin
           // on fast strafes and preserve the exact contact point in stance.
           const gap=.131-(stance+side*gx*cross);
-          const amount=stance+free*.5*(gap+Math.sqrt(gap*gap+.00051))*(1-.78*lateral);
+          // Keep a boot-width lane between the passing feet. Establish
+          // that space before landing, so a loaded sole need not move.
+          const pass=lateral*sstep(-.058,.136,gap)*(1-.728*crouch);
+          const amount=stance+.046*pass+free*.5*(gap+Math.sqrt(gap*gap+.00051))*(1-.605*lateral);
           const lx=side*amount*cy,lz=-side*amount*sy;
           const scissor=sight*sideStep*.074*side;
           const gX=lx+mx*gx+sy*(dz+scissor),gZ=lz+mz*gx+cy*(dz+scissor);
@@ -1635,10 +1850,10 @@ class Character {
             tx+=side*turn.lift*.492*sstep(.016,.102,turn.lift);
           }
         }
-        let poleOut = lerp(.12+.134*sideStep*wL, .363, crouch), poleY = 0, kneeLock=0;
-        if(side===-f.hand)poleOut+=brace*f.fold*.62;
+        let poleOut = lerp(.12+.134*sideStep*wL, .363, crouch)+lateral*wL*(.059-.128*crouch), poleY = 0, kneeLock=0;
+        if(side===-f.hand)poleOut+=brace*.62;
         if(slide>.001){
-          const sx=L?-.191:.255,sz=L?-.746:-.146;
+          const sx=L?-.191-.065*dip:.255,sz=L?-.746+.154*driveUp:-.146+.078*driveUp;
           tx=lerp(tx,sx*cy+sz*sy,slide);
           tz=lerp(tz,-sx*sy+sz*cy,slide);
           pitch=lerp(pitch,L?.98:.074,slide);
@@ -1692,9 +1907,20 @@ class Character {
             poleY=-1.34*kneel;
           }
         }
+        // Keep the push-off leg behind through first contact and put
+        // that heel down a beat after the supporting foot.
+        if(st.hurdle&&st.pivot&&!st.down&&!st.dead){
+          const w=inAir?sstep(2.89,5.31,-st.vy):S.land;
+          const front=L===S.lead,push=front?.076:-.192;
+          tx+=mx*push*w;tz+=mz*push*w;
+          if(!front){
+            ty+=.107*sstep(.318,.936,w);
+            pitch-=.37*w;
+          }
+        }
         _v2.set(tx,ty+ANKLE,tz).applyMatrix4(rootM);
         const footYaw=stepContact(this.feet[i],_v2,root,dt,p,duty,
-          hyaw+swivelYaw+(L?-.05:.28)*(1-wL)*(1-down)-side*.27*down,rollOff,wL,st);
+          hyaw+swivelYaw+(L?-.05:.28)*(1-wL)*(1-down)-side*.27*down,rollOff,wL,st,th.matrixWorld.elements);
         _v3.set(side * poleOut * cy - sy, poleY, -side * poleOut * sy - cy);
         if(swivelYaw)_v3.applyAxisAngle(DOWN,-swivelYaw*.68);
         if(kneeLock>0)_v3.lerp(_v6,kneeLock);
@@ -1707,9 +1933,20 @@ class Character {
           // FK leg pose (directions in hips frame)
           _v4.set(0, 0, 0); _v5.set(0, 0, 0);
           if (air > 0.001) {
-            const up = sstep(-3, 3, st.vy || 0);
-            if (L) { _v4.addScaledVector(_v6.set(0, lerp(-0.85, -0.55, up), lerp(-0.5, -0.83, up)), air); _v5.addScaledVector(_v6.set(0, lerp(-0.95, -0.75, up), lerp(0.3, 0.65, up)), air); }
-            else { _v4.addScaledVector(_v6.set(0.05, -0.95, lerp(-0.1, -0.35, up)), air); _v5.addScaledVector(_v6.set(0, -0.88, lerp(0.4, 0.5, up)), air); }
+            const vy=st.vy||0,lead=L===S.lead,run=sstep(.62,3.14,v);
+            const up=sstep(-5.4,3.7,vy),fold=up*(1-.37*sstep(3.5,7.5,vy))*run;
+            const fwd=lead?-.59-.373*fold:-(.16+.04*up)+.391*fold;
+            _v4.set(side*(.055+.084*fold),lead?-.84+.68*fold:-.95+.21*fold,fwd).multiplyScalar(air);
+            _v5.set(0,lead?-.979+.214*fold:-.839+.496*fold,
+              lead?.146+.54*up:.417+.446*fold).multiplyScalar(air);
+            // During a short evasive bound, open the leading hip into
+            // the step, without the knee tuck of a full jump.
+            if(st.bound){
+              const w=st.bound*run,step=(lead?.343:-.219)*w;
+              _v4.x+=mx*step;_v4.y-=w*(lead?.342:.073);
+              _v4.z+=mz*step+w*(lead?.32:-.149);
+              _v5.x+=mx*step*.658;_v5.z-=w*.21;
+            }
           }
           if (sky > 0.001) {
             const wob = 0.06 * Math.sin(t * 1.7 + side);

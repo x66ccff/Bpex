@@ -9,7 +9,6 @@ import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeom
 import {palmSeat} from '../world/collision.js';
 import { dressHands } from './gloves.js';
 import { GeoBuilder } from '../world/geo.js';
-import { TextureFactory } from '../render/textures.js';
 import { triplanar } from '../render/materials.js';
 
 // ---------------------------------------------------------------- math
@@ -197,7 +196,7 @@ export class ViewModel {
       copper: std({ color: 0xb8653a, metalness: 1, roughness: 0.32 }),
       hull:std({vertexColors:true,metalness:.07,roughness:.524}),
       rim:std({vertexColors:true,metalness:.76,roughness:.34}),
-      lens: new THREE.MeshPhysicalMaterial({ color: 0x9fdcec, metalness: 0, roughness: 0.03, transparent: true, opacity: 0.14, depthWrite: false, envMapIntensity: 2.2, clearcoat: 1 }),
+      lens: new THREE.MeshPhysicalMaterial({ color: 0x9fdcec, metalness: 0, roughness: 0.03, transparent: true, opacity: .092, depthWrite: false, envMapIntensity: 1.74, clearcoat: .65 }),
       warmGlow: M.glow(0xffb25c, 4),
       warmHot: M.glow(0xffc070, 9),
       redGlow: M.glow(0xff3a22, 6),
@@ -206,26 +205,13 @@ export class ViewModel {
     E.vmScene.add(this.root);
     this.rig = new THREE.Group(); this.rig.rotation.order = 'YXZ'; this.root.add(this.rig);
 
-    this.reticleTex = TextureFactory.canvas(256, 256, (g, w) => {
-      const c = w / 2;
-      // A low-luminance backing keeps the glass readable against bright terrain.
-      for(const border of [true,false]){
-        g.strokeStyle=g.fillStyle=border?'rgba(10,7,10,.926)':'#ff631d';
-        const w=g.lineWidth=border?10.96:5.47;
-        for(let j=0;j<4;j++){
-          g.beginPath();g.arc(c,c,84,j*HP-.348,j*HP+.348);g.stroke();
-          g.save();g.translate(c,c);g.rotate(j*HP);g.fillRect(-w/2,-110,w,26);g.restore();
-        }
-      }
-    });
-    this.reticleMat = new THREE.MeshBasicMaterial({ map: this.reticleTex, color: new THREE.Color(2.52, 2.57, 2.44), transparent: true, blending: THREE.NormalBlending, depthWrite: false, toneMapped: false, fog: false });
-
     this.guns = [this.buildAR(), this.buildSG()];
     for (const g of this.guns) { g.root.visible = false; this.rig.add(g.root); }
     this.gren = this.buildGrenade(); this.root.add(this.gren.root);
     this.hands = [this.buildHand(1), this.buildHand(-1)];
     for (const h of this.hands) this.root.add(h.grp);
     // free sockets in camera space
+    this.guardHand=new THREE.Object3D();
     this.fist = sock(this.root, [-0.05, -0.1, -0.42], [0, 0, 0], [0, 0, 0], POSE.fist);
     this.projector=new Emitter(this.root);
     this.closedFist=POSE.fist;this.carryGrip=POSE.hold;
@@ -347,9 +333,13 @@ export class ViewModel {
     // charging slot (left)
     bx(B, 0.0016, 0.0055, 0.2, -0.0252, 0.052, 0.01, C.black, m.poly);
     // --- top rail
-    bx(B, 0.0215, 0.0075, 0.478, 0, 0.0745, 0.1265, C.steel, m.gun, 0.0015);
-    for (let f = -0.106; f < 0.362; f += 0.0095) bx(B, 0.0245, 0.0045, 0.0052, 0, 0.0805, f, C.steel, m.gun, 0.0012);
-    bx(B, 0.016, 0.008, 0.022, 0, 0.0855, 0.344, C.steelD, m.gun, 0.002); // folded BUIS
+    bx(B, 0.0215, 0.0075, 0.392, 0, 0.0745, 0.0835, C.steel, m.gun, 0.0015);
+    for (let f = -0.106; f < 0.277; f += 0.0095) bx(B, 0.0245, 0.0045, 0.0052, 0, 0.0805, f, C.steel, m.gun, 0.0012);
+    // Recess the backup sight into the handguard, with its latch outboard.
+    bx(B,.023,.005,.066,0,.073,.316,C.steelD,m.gun,.0016);
+    bx(B,.012,.0036,.052,0,.077,.318,C.steel,m.gun,.001);
+    cx(B,.0036,.027,0,.075,.29,C.steelL,m.gun,12);
+    for(const s of [-1,1])bx(B,.004,.006,.024,s*.009,.076,.334,C.steel,m.gun,.0013);
     // --- handguard (slotted, octagonal)
     bx(B, 0.047, 0.05, 0.238, 0, 0.043, 0.249, C.black, m.poly);
     const slots = [0.17, 0.225, 0.28];
@@ -387,32 +377,37 @@ export class ViewModel {
     bx(B, 0.016, 0.017, 0.068, 0.032, 0.046, 0.275, C.tan, m.paint, 0.0025);
     cz(B, 0.0045, 0.0045, 0.01, 0.035, 0.046, 0.312, C.black, m.poly, 10);
     B.sphere(0.0022, 0.035, 0.046, -0.316, 0xff3020, 'glow:ff3020:4', { seg: 8 });
-    // --- HCOG-Classic sleek open-window holographic sight
-    bx(B, 0.034, 0.011, 0.102, 0, 0.085, 0.02, C.steelD, m.gun, 0.002);
-    cx(B, 0.0062, 0.008, 0.021, 0.085, -0.002, C.steelL, m.gun, 16);
-    bx(B, 0.004, 0.006, 0.018, 0.026, 0.085, 0.014, C.steelD, m.gun, 0.0015);
-    bx(B, 0.035, 0.017, 0.044, 0, 0.087, -0.0125, C.poly, m.poly, 0.003);
-    bx(B, 0.039, 0.0045, 0.042, 0, 0.093, 0.041, C.steelD, m.gun, 0.0015);
-    xsec(B, rrect(0, 0.112, 0.043, 0.036, 0.006), 0.038, 0.041, C.steelD, m.gun, { holes: [rrect(0, 0.112, 0.0365, 0.0295, 0.0035)], bevel: 0.0016 });
-    bx(B, 0.028, 0.003, 0.034, 0, 0.131, 0.041, C.steelL, m.gun, 0.0012);
-    for (const f of [0.028, 0.042]) cx(B, 0.0032, 0.004, -0.0228, 0.106, f, C.black, m.rubber, 10);
-    bx(B, 0.03, 0.0035, 0.004, 0, 0.0955, -0.0352, C.black, m.poly); // counter visor
-    // Protective sight cage, knurled windage wheel and heat spreader.
+    // Falcon 1x. The short shade and edge clamps keep both sides of the
+    // aperture open while the rail and receiver sit below the eye line.
+    bx(B,.034,.011,.102,0,.085,.02,C.steelD,m.gun,.002);
+    cx(B,.0062,.008,.021,.085,-.002,C.steelL,m.gun,16);
+    bx(B,.004,.006,.018,.026,.085,.014,C.steelD,m.gun,.0015);
+    bx(B,.035,.017,.044,0,.087,-.0125,C.poly,m.poly,.003);
+    bx(B,.043,.0045,.035,0,.093,.041,C.steelD,m.gun,.0015);
+    xsec(B,rrect(0,.113,.056,.0384,.0084,5),.017,.042,C.steelD,m.gun,
+      {holes:[rrect(0,.113,.0518,.0344,.0065,5)],bevel:.00063});
+    bx(B,.033,.0013,.016,0,.1315,.042,C.steelL,m.gun,.00038);
+    // Clamp screws, detents and the sunken index line on the front sight.
     for(const d of [-1,1]){
-      bx(B,.0048,.028,.04,d*.022,.111,.042,0xb7bdbd,m.paint,.0014);
-      bx(B,.006,.016,.039,d*.021,.121,.042,0xffffff,m.accent,.0015,{rz:d*.27});
-      bx(B,.005,.008,.032,d*.023,.1,.044,C.steel,m.gun,.001);
-      for(const y of [.103,.121]){
-        cz(B,.0017,.0017,.004,d*.021,y,.021,C.black,m.gun,8);
-        cz(B,.001,.001,.004,d*.021,y,.0206,C.steelL,m.gun,6);
-      }
+      cz(B,.00181,.00181,.002,d*.0202,.096,.024,C.black,m.poly,12);
+      cz(B,.00122,.00122,.002,d*.0202,.096,.0237,C.steelL,m.gun,6);
+      bx(B,.002,.00048,.003,d*.0042,.0789,.314,C.steelL,m.gun);
+    }
+    bx(B,.00146,.00046,.027,0,.0789,.312,C.black,m.poly);
+    bx(B,.03,.0035,.004,0,.0955,-.0352,C.black,m.poly);
+    for(const d of [-1,1]){
+      bx(B,.0033,.016,.021,d*.0272,.103,.042,0x8c9493,m.paint,.00096);
+      bx(B,.0022,.009,.018,d*.0274,.1215,.042,0xffffff,m.accent,.00061,{rz:d*.232});
+      bx(B,.0076,.0077,.031,d*.022,.0954,.04,C.steel,m.gun,.0018,{rz:-d*.236});
+      cz(B,.00146,.00146,.003,d*.0269,.1021,.0317,C.black,m.gun,10);
+      cz(B,.00076,.00076,.003,d*.0269,.1021,.0314,C.steelL,m.gun,6);
       bx(B,.006,.015,.044,d*.018,.086,-.013,C.steelL,m.gun,.0015);
       bx(B,.004,.003,.004,d*.018,.087,-.036,0xffffff,m.accentGlow);
+      bx(B,.006,.0014,.008,d*.013,.1318,.044,0xffffff,m.accent,.00044);
     }
-    cx(B,.0076,.007,-.025,.113,.045,C.black,m.gun,16);
-    cx(B,.006,.008,-.025,.113,.045,0xceb084,m.paint,12);
-    cx(B,.004,.009,-.025,.113,.045,C.steelD,m.gun,12);
-    bx(B,.031,.002,.015,0,.132,.041,0xffffff,m.accent,.0008);
+    cx(B,.0046,.005,-.0276,.0976,.045,C.black,m.gun,16);
+    cx(B,.0036,.0055,-.0276,.0976,.045,0xceb084,m.paint,12);
+    cx(B,.0024,.0058,-.0276,.0976,.045,C.steelD,m.gun,12);
     bx(B,.003,.014,.112,-.026,.044,-.035,0xe4ded3,m.paint,.001);
     for(let j=0;j<6;j++) bx(B,.004,.013,.005,-.027,.044,-.079+j*.009,C.steelD,m.gun,.0008,{rx:.28});
     bx(B,.002,.019,.049,-.028,.047,.057,0xffffff,m.accent,.0008);
@@ -424,8 +419,9 @@ export class ViewModel {
     G.root.add(B.build({ name: 'ar' }));
 
     // glass / reticle / ammo counter
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.0325, 0.0265), m.lens); glass.position.set(0, 0.112, -0.066); glass.renderOrder = 3;
-    const ret = new THREE.Mesh(new THREE.PlaneGeometry(0.0175, 0.0175), this.reticleMat); ret.position.set(0, 0.112, -0.0645); ret.renderOrder = 4;
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(.0525,.0348), m.lens); glass.position.set(0,.113,-.044); glass.renderOrder = 3;
+    // Collimator pivot. The HUD projects both axes after bloom.
+    const ret=new THREE.Object3D();ret.position.set(0,.112,-.043);
     G.root.add(glass, ret);
     G.reticle=ret;
     G.sightInverse=new THREE.Matrix4();
@@ -442,7 +438,7 @@ export class ViewModel {
     D.add(512, 40, label([['BPEX ARMS  ◆  SN BP30-047113  ◆  AUTO / SEMI', 'bold 26px Arial, sans-serif', 0.01, 0.55]]), 0.092, 0.0072, V3(-0.0254, 0.0625, -0.005), LEFT,
       label([['VX  ◆  5-ROTOR  /  HIGH TEMP  ◆  1142','bold 26px Arial',.024,.54]]));
     D.add(300, 70, label([['BPEX-ARMORY', 'bold 40px Arial, sans-serif', 0.04, 0.35], ['⚠ CHECK CHAMBER', '22px Arial, sans-serif', 0.04, 0.8]]), 0.052, 0.012, V3(-0.0173, 0.058, 0.232), LEFT);
-    D.add(200, 30, label([['FALCON OPTICS 1×', 'bold 22px Arial, sans-serif', 0.03, 0.55]]), 0.036, 0.0055, V3(-0.0212, 0.104, -0.048), LEFT);
+    D.add(200, 30, label([['FALCON OPTICS 1×', 'bold 22px Arial, sans-serif', 0.03, 0.55]]), 0.018, 0.0025, V3(-.02899,.106,-.042), LEFT);
     D.add(160, 32, hazard('#ff7a2e'), 0.03, 0.006, V3(-0.0172, -0.04, 0.29), LEFT);
     G.root.add(G.mark=D.build());
 
@@ -1201,11 +1197,18 @@ export class ViewModel {
       R.x-=.68*m;R.y-=.093*m;R.z-=.445*m;
     }
     if(s.shove){
-      const {w,sign,hand,age}=s.shove;
-      P.y-=w*(hand?.059:.265);
-      P.z+=.057*w;P.x+=w*.047*sign;
-      R.x-=w*((hand?.301:.557)+(hand?.123:.242)*Math.cos(age*12));
-      R.z+=sign*w*(hand?.416:.781);R.y-=(hand?.218:.41)*sign*w;
+      const {w,sign,hand,age,rest}=s.shove;
+      if(hand){
+        P.y-=w*.059; P.z+=.057*w; P.x+=w*.047*sign;
+        R.x-=w*(.301+.123*Math.cos(age*12));
+        R.z+=sign*w*.416;R.y-=.218*sign*w;
+      }else{
+        // The firing hand keeps the stock tucked under the right arm.
+        const dip=Math.sin(21*rest)*Math.exp(-6*rest),float=Math.sin(6*age);
+        P.y-=w*(.088+.051*dip-.017*float); P.x+=w*(.057+.034*sign);P.z+=.044*w;
+        R.x-=w*(.163+.136*Math.cos(8*age)+.154*dip);
+        R.z-=w*(.513-.184*sign+.17*float);R.y-=w*(.152+.117*sign);
+      }
     }
     const vault=s.mantle||0;
     R.x-=vault*.55; R.z+=vault*.28; P.y-=vault*.391;
@@ -1449,14 +1452,19 @@ export class ViewModel {
     if (isAR) {
       const r=G.reticle, inv=G.sightInverse.copy(G.root.matrixWorld).invert();
       const eye=this._v.setFromMatrixPosition(inv), dir=this._v2.set(0,0,-1).transformDirection(inv);
-      const t=(-.0645-eye.z)/Math.min(-.001,dir.z);
+      const t=(-.043-eye.z)/Math.min(-.001,dir.z);
       const x=eye.x+t*dir.x, y=eye.y+t*dir.y;
-      const edge=Math.max(Math.abs(x)/.016,Math.abs(y-.112)/.013);
+      const edge=Math.max(Math.abs(x)/.025,Math.abs(y-.113)/.0167);
       r.visible=t>0 && edge<.94 && ads>.32;
       if(r.visible){
-        r.position.set(x,y,-.0645);
+        r.position.set(x,y,-.043);
         r.scale.setScalar(clamp((1-edge)*1.66,.35,1));
-        r.material.opacity=ss(.32,.72,ads)*(1-ss(.72,.94,edge));
+        // Keep the white point steady. Only the etched guides recede
+        // while the hit marker is drawn, including through a burst.
+        r.point=ss(.32,.72,ads)*(1-ss(.72,.94,edge));
+        // A miss between two hits must not flash the marks back on.
+        if(s.contact<.04||s.fired&&T<r.dimUntil+.064)r.dimUntil=T+.139;
+        r.ink=r.point*(.562+.438*ss(0,.132,T-(r.dimUntil??-1)));
       }
     }
     // ================= hands
@@ -1608,6 +1616,26 @@ export class ViewModel {
         list.push([o,a*(1-curl),POSE.open],[o,a*curl,POSE.catch]);
       }
     }
+    if(s.shove&&!s.shove.hand){
+      // Shield the eyes, open the palm for the landing, then find the grip.
+      const {age,rest,up=0,side,back}=s.shove,o=this.guardHand;
+      const release=ss(.003,.156,age)*(1-ss(.14,.746,up));
+      // Face the pressure from ahead. When thrown forward, reach out
+      // instead, extending the wrist in anticipation of the ground.
+      const wind=1-ss(.194,.684,age),reach=wind*(1-back)*.5;
+      const guard=wind-reach,brace=rest?1:ss(-2.45,-8.35,s.vertical);
+      const press=Math.sin(rest*17)*Math.exp(-6*rest);
+      o.position.set(-.224+.028*guard-.075*side*wind-.012*brace+.037*up,
+        -.076+.063*guard-.032*reach-.062*brace-.034*press-.097*up,
+        -.366+.038*guard-.117*reach-.078*brace+.018*press+.079*up);
+      basisQ([.182+.265*guard-.252*reach,.348+.732*guard-.426*brace-.306*reach,-.81+.418*guard],
+        [.503-.279*guard+.306*side*wind,-.61+.89*guard-.34*brace,-.278-.698*guard],o.quaternion);
+      o.updateMatrixWorld(true);
+      const curl=sat(.11+.56*guard+.727*up+.28*press+.093*Math.sin(8*age)*wind);
+      this.handSwap=0;
+      for(const q of lList)q[1]*=1-release;
+      lList.push([o,release*(1-curl),POSE.open],[o,release*curl,POSE.catch]);
+    }
     const elbowR = this._v.set(lerp(0.3, 0.18, ads), lerp(-0.45, -0.4, ads), lerp(0.05, 0.12, ads));
     this.solveHand(this.hands[0], rList, elbowR, 0);
     const elbowL = this._v.set(lerp(-0.24, -0.15, ads), lerp(-0.52, -0.46, ads), lerp(-0.14, -0.04, ads));
@@ -1753,7 +1781,7 @@ export class ViewModel {
       d.obj.position.copy(d.p); d.obj.rotateX(d.w.x * dt); d.obj.rotateY(d.w.y * dt); d.obj.rotateZ(d.w.z * dt);
     }
     // muzzle flash + light
-    const ft=this.flashT,fd=isAR?.043:.061;
+    const ft=this.flashT,fd=isAR?.043-.009*ads:.061;
     const flash=this.flash;
     flash.visible=ft<fd&&this.rig.visible;
     if(flash.visible){

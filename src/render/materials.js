@@ -108,10 +108,24 @@ export class Materials {
     const T = (n, ns = 4, size = S) => tex.set(n, size, ns);
     const std = (o) => new THREE.MeshStandardMaterial(o);
     this.sets = {
-      shell: T('shell',3,512), sand: T('sand', 4), rock: T('rock', 6), concrete: T('concrete', 3), paint: T('paint', 2),
+      bark:T('bark',.156,512), shell: T('shell',3,512), sand: T('sand', 4), rock: T('rock', 6), concrete: T('concrete', 3), paint: T('paint', 2),
       corrugated: T('corrugated', 7), gunmetal: T('gunmetal', 2, 512), fabric: T('fabric', 3, 512), plate: T('plate', 5, 512), asphalt: T('asphalt', 3, 512),
     };
     const s = this.sets;
+    this.bark=std({map:s.bark.map,normalMap:s.bark.normalMap,roughnessMap:s.bark.orm,
+      normalScale:new THREE.Vector2(.78,.698),roughness:1,metalness:0,vertexColors:true});
+    this.bark.onBeforeCompile=shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`
+        #include <map_fragment>
+        // Fine fibres sit in the material UVs so they stay attached to
+        // the wood when a limb peels away or rotates on a hillside.
+        vec2 strand=vMapUv*vec2(4.,7.23);
+        float pore=texture2D(map,strand).r;
+        float scale=texture2D(map,strand*vec2(3.,2.41)).g;
+        float fibre=clamp(.61+2.06*pore+1.23*scale,.483,1.38);
+        diffuseColor.rgb*=mix(1.,fibre,1.-smoothstep(1.8,15.,vViewPosition.z));
+      `);
+    };
     this.concrete = triplanar(std({ color: 0xd9d4cc, roughness: 1, metalness: 0, vertexColors: true }), s.concrete, { scale: 0.25, normalScale: 0.8 });
     this.paint = triplanar(std({ color: 0xffffff, roughness: 0.78, metalness: 0.24, vertexColors: true }), s.paint, { scale: 0.35, normalScale: 0.55 });
     this.metal = triplanar(std({ color: 0xffffff, roughness: 0.58, metalness: 0.88, vertexColors: true }), s.gunmetal, { scale: 0.6, normalScale: 0.45 });

@@ -58,6 +58,15 @@ async function decodeTape(context, bank, encoded, clips){
       const clip=context.createBuffer(1,n,sr);
       const wave=clip.getChannelData(0);
       wave.set(spoken);
+      // The last road take has a hollow pop as the heel unloads. Use
+      // the dry toe of the first take under the original rolling heel.
+      if(key==='road'&&buffers.road?.length===5){
+        const toe=buffers.road[0].getChannelData(0),ahead=Math.round(.016*sr);
+        for(let j=Math.floor(.074*sr);j<.162*sr;j++){
+          const t=j/sr,w=Math.min(1,(t-.074)*71,(.162-t)*49);
+          wave[j]+=(.837*toe[j+ahead]-wave[j])*w;
+        }
+      }
       // Pair two readings of the same speaker's opening word. The
       // unvoiced lead-in and the gap before the next consonant hide the
       // crossfade. The full and clipped commands keep identical timing.
@@ -71,6 +80,11 @@ async function decodeTape(context, bank, encoded, clips){
       // Retain the soft fricative before the much louder vowel in 手雷.
       if(key==='com2_34')for(let j=0;j<.098*sr;j++)
         wave[j]*=1+2.25*Math.min(1,j/sr*92,(.098-j/sr)*118);
+      if(key==='com1_8')for(let j=Math.floor(.356*sr);j<.421*sr;j++){
+        // Restore the unvoiced onset of 手 between two similar vowels.
+        const t=j/sr;
+        wave[j]*=1+2.41*Math.max(0,Math.min(1,(t-.356)*91,(.421-t)*104));
+      }
       if(joins)closeVowel(wave,sr,length,joins);
       for(let i=0;i<30;i++){
         wave[i]*=i/30;wave[n-1-i]*=i/30;

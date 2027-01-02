@@ -9,7 +9,7 @@ import { tierOf } from './defs.js';
 import {prepareCase,recoveryCase,animateCase,seatCase,clearCase} from './recovery.js';
 import { topAt, floorAt, ground, query, freeAt } from '../world/collision.js';
 import { landingFloor } from './tumble.js';
-import { addBox,moveUnit,footSurface } from '../world/collision.js';
+import { addBox,moveUnit,footSurface,instanceCover,syncCover } from '../world/collision.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(1, 1, 1), _p = new THREE.Vector3(), _e = new THREE.Euler();
 
@@ -97,7 +97,8 @@ export function buildLoot(spots) {
   // one lid half, hinge at x=0, extends to +x
   lid.box(W / 2 - 0.02, 0.1, D + 0.02, W / 4, 0.05, 0, dark, 'paint', { bevel: 0.03 });
   lid.box(W / 2 - 0.12, 0.03, D - 0.2, W / 4, 0.11, 0, panel, 'metal');
-  lid.box(0.04, 0.03, D - 0.25, W / 2 - 0.12, 0.11, 0, 0, 'glow:43c8ff:4');
+  // The lamp must sit above the plate or it shimmers when aiming.
+  lid.box(.037,.012,D-.247,W/2-.12,.129,0,0,'glow:43c8ff:4');
   const fitted=spots.map(fitCache).filter(Boolean);
   const n = fitted.length;
   const cap=lid.build();
@@ -114,11 +115,13 @@ export function buildLoot(spots) {
     }
   }
   const kit=loose.build({name:'salvage'});
+  const hull=instanceCover(bodies),lidHit=instanceCover(lidsL);
   G.lootBins = fitted.map((s, i) => {
     const b={...s,open:false,openT:0,i},y=b.y;
     const f=s.block.frame;
     f.bounds=s.block.bb;f.center=f.bounds.getCenter(new THREE.Vector3());f.size=f.bounds.getSize(new THREE.Vector3());
-    f.cache=b;
+    f.cache=b;b.block.noShot=true;
+    b.bodyHit=hull(f);b.capL=lidHit(f);b.capR=lidHit(f);
     f.burst=()=>{
       b.beforeHit=b.openT;
       b.destroyed=true;b.openT=1;
@@ -130,29 +133,36 @@ export function buildLoot(spots) {
     };
     _q.setFromEuler(_e.set(0, b.ry, 0)); _m.compose(_p.set(b.x, y, b.z), _q, _s);
     for (const im of bodies) im.setMatrixAt(i, _m);
+    syncCover(b.bodyHit,bodies[0],i);
     return b;
   });
   const group = new THREE.Group();
   group.add(...bodies, ...lidsL, ...lidsR);
   G.E.scene.add(group);
+  for(const batch of [bodies,lidsL,lidsR])G.E.visibility.register(batch);
   G.lootGroup = { group, bodies, lidsL, lidsR, H, W, D, cap, liners };
   for (const b of G.lootBins) placeLids(b);
 }
 function placeLids(b) {
-  const L = G.lootGroup, k = Math.min(1, b.openT), ang = k * 1.9 + (!b.open&&b.rattle>0?.08*b.rattle/.159*Math.abs(Math.sin(b.rattle*77)):0);
+  const L=G.lootGroup,k=Math.min(1,b.openT);
+  const kick=b.rattle>0?.093*b.rattle/.159*Math.abs(Math.sin(b.rattle*77)):0;
+  const angle=h=>k*1.9+(h===b.jolt||!b.open?(k>.5?-1:1)*kick:0);
   const base = new THREE.Matrix4().compose(_p.set(b.x,b.destroyed?-1e3:b.y+L.H,b.z), _q.setFromEuler(_e.set(0, b.ry, 0)), _s);
-  const mL = new THREE.Matrix4().makeTranslation(-L.W / 2, 0, 0).multiply(new THREE.Matrix4().makeRotationZ(ang));
-  const mR = new THREE.Matrix4().makeTranslation(L.W / 2, 0, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI)).multiply(new THREE.Matrix4().makeRotationZ(ang));
+  const mL = new THREE.Matrix4().makeTranslation(-L.W / 2, 0, 0).multiply(new THREE.Matrix4().makeRotationZ(angle(b.capL)));
+  const mR = new THREE.Matrix4().makeTranslation(L.W / 2, 0, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI)).multiply(new THREE.Matrix4().makeRotationZ(angle(b.capR)));
   const a = base.clone().multiply(mL), c = base.clone().multiply(mR);
   for (const im of L.lidsL) im.setMatrixAt(b.i, a);
   for (const im of L.lidsR) im.setMatrixAt(b.i, c);
+  if(!b.destroyed){
+    syncCover(b.capL,L.lidsL[0],b.i);
+    syncCover(b.capR,L.lidsR[0],b.i);
+  }
   for (const im of [...L.lidsL, ...L.lidsR]) im.instanceMatrix.needsUpdate = true;
 }
 
 // Move the actual two lid instances and their body together with the
 // collision volume when a floor collapses or a blast takes out its base.
 function seat(b,y){
-  if(b.unmark&&Math.abs(b.y-y)>.0001){b.unmark();b.unmark=null}
   b.y=y;
   const c=b.block;
   c.y0=c.bb.min.y=y;c.y1=c.bb.max.y=y+.72;
@@ -160,6 +170,7 @@ function seat(b,y){
   if(b.pack)b.pack.position.set(b.x,y+.131,b.z);
   _m.compose(_p.set(b.x,b.destroyed?-1e3:y,b.z),_q.setFromEuler(_e.set(0,b.ry,0)),_s);
   for(const im of G.lootGroup.bodies){im.setMatrixAt(b.i,_m);im.instanceMatrix.needsUpdate=true}
+  if(!b.destroyed)syncCover(b.bodyHit,G.lootGroup.bodies[0],b.i);
   placeLids(b);
 }
 function resettle(dt){
@@ -213,7 +224,7 @@ function dropCase(b,dt){
   }
 }
 export function resetLoot() {
-  for (const b of G.lootBins) { b.pack?.removeFromParent();b.pack=null;b.destroyed=false;b.rattle=0;b.unmark=null;b.open = false; b.openT = 0; b.dropSpeed=0;b.support=null;seat(b,b.startY); }
+  for (const b of G.lootBins) { b.pack?.removeFromParent();b.pack=null;b.destroyed=false;b.rattle=0;b.jolt=b.bodyHit.wear=b.capL.wear=b.capR.wear=null;b.open = false; b.openT = 0; b.dropSpeed=0;b.support=null;seat(b,b.startY); }
   for (const d of G.deathBoxes){d.fall?.restore?.();d.remains?.restore?.();clearCase(d);d.mesh.removeFromParent()}
   G.deathBoxes = [];G.receipt=null;
 }

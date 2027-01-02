@@ -1,4 +1,4 @@
-import {bracket,scuff,sheetSound,crush,visor,rip,report,mechanism,wash,returnField,contact,fracture,pass,blast,surface,caseDrop,spent,feed} from './pressure.js';
+import {girder,slabHit,lidHit,splitStone,bracket,scuff,sheetSound,crush,visor,rip,report,mechanism,wash,returnField,contact,fracture,pass,blast,surface,caseDrop,spent,feed} from './pressure.js';
 import { decodeFoley, decodeLines, decodeScore, stepTake } from './foley.js';
 // =============================================================================
 //  BPEX — local Web Audio engine. Gunfire, distant reports and mechanical
@@ -42,13 +42,20 @@ function rng(seed) { // mulberry32
 function hash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619); return h >>> 0; }
 
 // ---------------------------------------------------------------- tuning ----
-const BUS_GAIN = { weapons: 0.9, sfx: 0.8, ui: 0.7, amb: 0.5, music: 0.32 };
+const BUS_GAIN = { weapons: 0.9, sfx: 0.8, ui: 0.7, voice: 0.7, amb: 0.5, music: 0.32 };
 const REVERB_RETURN = 0.5;
 const MASTER_GLUE = { threshold: -10, knee: 8, ratio: 2.5, attack: 0.004, release: 0.22, makeup: 1.2 };
 const MASTER_LIMIT = { threshold: -2, knee: 0, ratio: 20, attack: 0.001, release: 0.09 };
 const CAPS = { gunP: 6, gunR: 12, foley: 6, hit: 4, imp: 6, step: 8, stepP: 3, expl: 4, whiz: 3, mv: 4, sfx: 20, ui: 8, amb: 3, music: 10 };
 const RANGE = { gun: 260, sg: 230, expl: 450, step: 35, imp: 50, bounce: 40, loot: 30, whiz: 40 };
 const SOUND_SPEED = 340;
+const bearings=['gunR','step','boots','laces','bootGrip'];
+const solePan=h=>.89*clamp((h-.17)/1.82,0,1);
+const soleTone=fwd=>15100-12380*smooth(.017,.892,-fwd);
+function shotTone(d,fwd,far){
+  const rear=smooth(0,.934,-fwd);
+  return (far?10090-4690*rear:13420-7670*rear)/(1+.024*d);
+}
 
 // ------------------------------------------------- shared DSP resources -----
 // AudioBuffers are not bound to a context, so the noise tables are created once
@@ -174,37 +181,90 @@ function roomIR(sr) {
   return buf;
 }
 
+// Record the changes to an individual report as well as its trigger.
+// A following shot can damp an echo or casing before it reaches the ear.
+function damp(v,amount,at,tau){
+  v.g.gain.setTargetAtTime(v.prio*amount,at,tau);
+  if(v.event)(v.event.shape??=[]).push(at-v.start,amount,tau);
+}
+
 // Read each line slightly ahead of playback like a short look-ahead
 // compressor. Recover quiet consonants after a breath without lifting
 // the noise floor or making stressed vowels hit the clipper any harder.
-function rideMic(v,now,urgent){
+function rideMic(v,start,urgent,pa,weapon,impact,room){
   const b=v.src?.buffer;
   if(!b)return;
   const samples=b.getChannelData(0),sr=b.sampleRate;
   const win=Math.round(sr*.027),gain=v.g.gain;
-  const curve=[];
-  let low=0,pause=1;
+  const curve=[],articulation=[],reply=[],soft=[],energy=[];
+  let low=0,pause=1,last=0,gap=0,hold=0,end=0;
   for(let i=0;i<samples.length;i+=win){
-    let power=0;
+    let power=0,edge=0;
     for(let j=i,n=Math.min(i+win,samples.length);j<n;j++){
       const value=samples[j];
       low+=(value-low)*(2655/sr);
       const x=value-low*.864;
       power+=x*x;
+      edge+=(value-last)**2;last=value;
     }
     const level=Math.sqrt(power/win);
     // Keep the attack of the next word when a burst lands on the break.
     const gate=clamp((level-.0037)*102,0,1);
+    energy.push(gate);
     const lead=clamp((.088-level)*26,0,1)*(.234+.647*pause);
+    // The codec leaves a little air between close syllables. A weak,
+    // voiced transition gets space in the returns, silence gets none.
+    soft.push(gate*clamp((.114-level)*12.7,0,1));
     curve.push(gate*(clamp((.146-level)*6.73,0,.619)+lead));
+    // Fricatives and stop releases have little total energy, but
+    // much more high-frequency energy than the middle of a vowel.
+    const air=sr*Math.sqrt(edge/(power+.000001));
+    articulation.push(gate*clamp((air-5200)/8700+.73*pause+.35*lead,0,1));
+    // The second half of a call often carries the instruction. Recognise
+    // the breath from the take instead of attaching cue times to the text.
+    if(level<.016)gap++;
+    else{
+      end=curve.length;
+      if(gap>=2&&end>8&&!pa)hold=13;
+      gap=0;
+    }
+    // A rounded vowel can get lost behind a muzzle report even if
+    // the level is high. Follow the second phrase through its pitch
+    // drop, then ease back before the next consonant.
+    const voiced=gate*clamp((8730-air)/2650,0,1);
+    reply.push(Math.min(1,hold/5)*(1+.83*voiced));
+    if(hold)hold--;
     pause=level<.01?1:Math.max(0,pause-.124);
   }
-  gain.setValueAtTime(v.prio*1.245,now);
+  gain.setValueAtTime(v.prio*(pa?1.03:1.245),start);
   for(let i=0;i<curve.length;i++){
     const w=curve[i],t=(i+.463)*win/sr;
     const lift=w*.56+(curve[i-1]??w)*.193+(curve[i+1]??w)*.247;
-    const onset=1+.232*clamp((.388-t)*6.75,0,1);
-    gain.linearRampToValueAtTime(v.prio*onset*(1+lift*(urgent?.936:.846)),now+.038+t);
+    const sub=Math.max(reply[i],reply[i+1]||0);
+    // In a short continuous call the last word often arrives as the
+    // first dip in the gun bus expires. Follow the actual last syllable,
+    // including a quiet release, without adding a second accent to a reply.
+    const endWord=pa?0:clamp((i-end+15)/7,0,1)*clamp((end+2-i)*.5,0,1);
+    const carry=endWord*clamp((t-.12)*6,0,1);
+    const onset=1+.264*clamp((.388-t)*6.75,0,1)+.286*Math.max(sub,carry*.849);
+    const air=articulation[i]*.52+(articulation[i-1]||0)*.19+(articulation[i+1]||0)*.29;
+    const edge=pa?0:.52*soft[i]+.328*(soft[i+1]||0)+.152*(soft[i-1]||0);
+    gain.linearRampToValueAtTime(v.prio*(pa?1.035:onset+edge*.256)*(1+lift*(pa?.392:urgent?.96:.894)+air*.113),start+t);
+    // Preserve the low report of a shot and bright metal fragments.
+    // Make room only in the middle of the mix on the syllable's attack.
+    const at=start+Math.max(0,t-.024);
+    if(!(i%2)&&at<v.end-.049){
+      const k=Math.max(air,.47*(articulation[i+1]||0));
+      const body=Math.max(sub,.77*(reply[i+2]||0),.814*carry)+.851*edge;
+      // Listen through the middle of the instruction as well. Leave the
+      // leading thud and the very top of a shield fracture outside the cut.
+      const active=Math.max(energy[i],.87*(energy[i+1]||0),.68*(energy[i-1]||0));
+      const middle=pa?0:active*smooth(.115,.323,t)*(1-.44*carry);
+      const gap=pa?0:1.412*active+1.65*middle+.817*edge;
+      if(!pa)room.setTargetAtTime((t<.266?-5.23:urgent?-4.09:-3.52)-body*2.801-gap*.61,at,.014);
+      weapon.setTargetAtTime(-(t<.244?pa?7.4:10.85:pa?5.7:urgent?6.9:5.96)-k*4.36-body*2.929-gap*.67,at,.015);
+      impact.setTargetAtTime(-(pa?3.16:urgent?4.38:3.62)-k*4.18-body*2.124-gap*1.24,at,.014);
+    }
   }
 }
 
@@ -221,11 +281,16 @@ function buildMaster(c, dest) {
   const clip = c.createWaveShaper(); clip.curve = clipCurve(); clip.oversample = '2x';
   const buses = {};
   const space=c.createBiquadFilter();
-  space.type='peaking';space.frequency.value=2280;space.Q.value=.714;
+  space.type='peaking';space.frequency.value=2080;space.Q.value=.701;
   space.gain.value=0;space.connect(world);
+  // The dialogue path bypasses this small dip in the attack of a hit
+  // marker. Leave the low thump and the top of the shield break intact.
+  const focus=c.createBiquadFilter();
+  focus.type='peaking';focus.frequency.value=1710;focus.Q.value=.637;
+  focus.connect(master);
   for(const k in BUS_GAIN){
     buses[k]=G(BUS_GAIN[k]);
-    buses[k].connect(k==='ui'?master:k==='weapons'?space:world);
+    buses[k].connect(k==='voice'?master:k==='ui'?focus:k==='weapons'?space:world);
   }
   const revIn = G(1), conv = c.createConvolver();
   conv.buffer = canyonIR(c.sampleRate);
@@ -242,7 +307,7 @@ function buildMaster(c, dest) {
   room.type='peaking';room.frequency.value=1430;room.Q.value=.82;
   world.connect(lowLP).connect(glue).connect(G(MASTER_GLUE.makeup)).connect(room).connect(master);
   master.connect(lim).connect(G(0.5)).connect(clip).connect(dest);
-  return { buses, space, room, revIn, openSend, roomSend, master, world, lowLP, glue, lim, clip };
+  return { buses, space, room, focus, revIn, openSend, roomSend, master, world, lowLP, glue, lim, clip };
 }
 
 // --------------------------------------------------------- synth helper -----
@@ -330,13 +395,6 @@ function brass(s, t, f, dur, peak, to = s.out) { // filtered detuned saws with a
   lp.connect(to);
   for (const d of [-8, 7]) s.tone({ t, type: 'sawtooth', f, a: 0.03, peak: peak * 0.5, tau: dur * 0.35, hold: dur * 0.4, to: lp, detune: d });
 }
-function shieldCrunch(s, peak = 0.6) {
-  const crunch = s.path(s.W(6), s.F('highpass', 1800), s.out);
-  s.nz({ a: 0.0003, peak, tau: 0.007, fx: [['bandpass', 5200, 1.8]], to: crunch });
-  const base = s.rr(2850, 3000);
-  for (const [m, p, tau] of [[1, 0.55, 0.045], [1.52, 0.38, 0.035], [2.31, 0.25, 0.028], [2.83, 0.16, 0.02]]) s.tone({ f: base * m, a: 0.0004, peak: p, tau });
-  s.tone({ type: 'square', f: 1900, f2: 1500, glide: 0.02, a: 0.0004, peak: 0.12, tau: 0.012, fx: [['highpass', 1200]] });
-}
 function ding(s, f, peak = 0.75) {
   s.nz({ a: 0.0003, peak: 0.6, tau: 0.002, fx: [['highpass', 3000]] });
   s.tone({ f: f * 1.04, f2: f, glide: 0.012, a: 0.0005, peak, tau: 0.11, hold: 0.004 });
@@ -395,19 +453,6 @@ function sSG(s) { // short pressure wave and textured side wash
   s.nz({ kind: 'pink', t: 0.004, a: 0.01, peak: 0.35, tau:s.rr(.11,.19),hold:.02, fx: [['lowpass', 850 * v, 0.6]], to: tr });
   s.nz({ kind: 'brown', t: 0.01, a: 0.03, peak:.48,tau:s.rr(.158,.254), fx: [['lowpass', 180, 0.7]], to: bus });
 }
-function sHitBody(s) {
-  s.nz({ a: 0.0003, peak: 0.7, tau: 0.0025, fx: [['highpass', 2500], ['bandpass', 4200, 1.2]] });
-  s.nz({ a:.0006,peak:.728,tau:.014,fx:[['bandpass',1270,1.4],['lowpass',2770]] });
-  s.nz({t:.003,a:.00018,peak:.59,tau:.008,fx:[['bandpass',2910,1.16],['highpass',1290]]});
-  s.tone({ f: 240, f2: 130, glide: .023, a: .0006, peak: .47, tau: .021 });
-}
-function sHitShield(s) { shieldCrunch(s); s.tone({ f: 260, f2: 160, glide: 0.02, a: 0.001, peak: 0.25, tau: 0.02 }); }
-function sHitHead(s) {
-  sHitBody(s);
-  mech(s,.012,.62,s.out,1.38);
-  grains(s,5,.015,.047,1200,4500,.22,s.out);
-}
-function sHitHeadShield(s) { shieldCrunch(s, .64); sHitHead(s); }
 function sKill(s) {
   s.nz({ a: 0.0004, peak: 0.7, tau: 0.004, fx: [['highpass', 2000]] });
   const p = s.path(s.W(2.5), s.F('lowpass', 600), s.out);
@@ -422,21 +467,6 @@ function sKnock(s) {
   s.nz({ kind: 'brown', a: 0.002, peak: 0.6, tau: 0.06, fx: [['lowpass', 700]] });
   s.nz({ a: 0.0004, peak: 0.5, tau: 0.004, fx: [['bandpass', 2500, 1]] });
   mech(s,.015,.35,s.out,.77); whoosh(s,.026,1450,260,.163,.26);
-}
-function sShieldBreak(s) {
-  for(const side of [-1,1]){
-    const near=s.pan(.6*side);
-    mech(s,.03+side*.012,.33,near,1.1);
-    grains(s,9,.04,.11,1100,5900,.19,near);
-  }
-  s.tone({ f: 320, f2: 70, glide: 0.08, a: 0.001, peak: 0.7, tau: 0.05, to: s.path(s.W(2), s.out) });
-  s.nz({ a: 0.0005, peak: 0.8, tau: 0.05, hold: 0.01, fx: [['highpass', 2600], ['peaking', 6000, 1, 6]] });
-  for (let i = 0; i < 26; i++) {
-    const t = Math.pow(s.r(), 1.8) * 0.2;
-    s.tone({ t, f: s.rr(2400, 9500), a: 0.0003, peak: s.rr(0.08, 0.28) * (1 - t * 2.5), tau: s.rr(0.015, 0.07), to: s.pan(s.rr(-0.8, 0.8)) });
-  }
-  s.tone({ type: 'triangle', t: 0.02, f: 1420, f2: 850, glide: .049, a: .001, peak: .107, tau: .025, hold: .006, fx: [['lowpass', 3000]] });
-  s.nz({ t: 0.01, a: 0.004, peak: 0.25, tau: 0.18, fx: [['bandpass', 4000, 0.7]] });
 }
 function sGear(s) {
   s.nz({kind:'pink',a:.008,peak:.74,tau:.034,fx:[['bandpass',1730,.8]]});
@@ -490,8 +520,8 @@ function sMeleeHit(s) {
 }
 // --- movement ---
 function sFsSand(s) {
-  s.tone({ f: s.rr(100, 125), f2: 55, glide: 0.04, a: 0.002, peak: 0.45, tau: 0.025 });
-  s.nz({ kind: 'brown', a: 0.003, peak: 0.55, tau: 0.03, fx: [['lowpass', 380]] });
+  s.tone({ f: s.rr(91, 127), f2: 57, glide: .029, a: .004, peak: .194, tau: .021 });
+  s.nz({ kind: 'brown', a: .006, peak: 1.08, tau: .027, fx: [['lowpass', 294]] });
   const slip = s.rr(.047,.108), grit=s.rr(.55,1.5);
   grains(s, 10, 0, slip, 860, 4100, .28*grit, s.out,.002,.008);
   // Heel compresses first. The toe drags a second spray of grains on release.
@@ -502,26 +532,26 @@ function sFsSand(s) {
 }
 // The heel, sole compression and toe-off use different contact patches.
 function sole(s,stiffness) {
-  const f=s.rr(103,134)*stiffness,t=s.rr(.038,.092);
-  s.nz({kind:'brown',a:.002,peak:s.rr(.31,.52),tau:.031,fx:[['lowpass',490]]});
-  s.tone({f,f2:f*.56,glide:.028,a:.0015,peak:.4,tau:s.rr(.015,.028)});
-  s.nz({t:.003,a:.0013,peak:.38,tau:.013,fx:[['bandpass',s.rr(225,425),.77]]});
+  const f=s.rr(92,141)*stiffness,t=s.rr(.036,.083);
+  s.nz({kind:'brown',a:s.rr(.003,.009),peak:s.rr(.68,1.17),tau:.029,fx:[['lowpass',326]]});
+  s.tone({f,f2:f*.59,glide:.026,a:.0036,peak:s.rr(.123,.221),tau:s.rr(.014,.022)});
+  s.nz({t:.003,a:.0035,peak:.563,tau:.016,fx:[['bandpass',s.rr(224,584),.62]]});
   s.nz({t,a:.002,peak:s.rr(.18,.38),tau:s.rr(.008,.016),fx:[['bandpass',s.rr(330,570),.85]]});
   return t;
 }
 function sFsAsphalt(s) {
   const t=sole(s,1),bite=s.rr(.65,1.29);
-  s.nz({a:.0006,peak:.49,tau:.0085,fx:[['bandpass',s.rr(820,1560),.86]]});
+  s.nz({a:.0017,peak:.398,tau:.0098,fx:[['bandpass',s.rr(810,1311),.86]]});
   // Small loose aggregate scraping under a rubber tread.
-  grains(s,7,0,.026,1230,4620,.17*bite);
+  grains(s,9,.008,.038,1140,3740,.195*bite);
   s.nz({kind:'pink',t:t-.012,a:.014,peak:.27*bite,tau:.021,fx:[['bandpass',s.rr(1420,3200),.82]]});
-  grains(s,6,t,s.rr(.019,.071),1670,5290,.108*bite);
-  if (bite>1) s.nz({t:t+.021,a:.0024,peak:.105,tau:.017,fx:[['bandpass',1060,3,0,470,.022]]});
+  grains(s,11,t+.021,s.rr(.051,.092),1480,6750,.184*bite);
+  s.nz({kind:'pink',t:t+.03,a:.013,peak:.221*bite,tau:.018,fx:[['bandpass',s.rr(820,1398),.92]]});
 }
 function sFsMetal(s) {
   const t=sole(s,1.15), b=s.rr(228,325),strength=s.rr(.51,.96);
   s.nz({a:.0005,peak:.53,tau:.008,fx:[['bandpass',s.rr(1870,3120),2.3]]});
-  for(const [m,p,tau] of [[1,.159,.071],[2.17,.126,.059],[3.63,.091,.04],[7.75,.046,.027],[12.64,.032,.014]])
+  for(const [m,p,tau] of [[1,.116,.043],[2.17,.092,.039],[3.63,.102,.03],[7.75,.046,.027],[12.64,.032,.014]])
     s.tone({t:.001,f:b*m*s.rr(.988,1.017),a:.00055,peak:p*strength,tau});
   s.nz({t,a:.001,peak:.33,tau:.009,fx:[['bandpass',1300,1.2]]});
   s.nz({kind:'pink',t:t+.022,a:.003,peak:.16,tau:.036,fx:[['highpass',1900]]});
@@ -529,7 +559,7 @@ function sFsMetal(s) {
 }
 function sFsConcrete(s) {
   const t=sole(s,1.06);
-  s.nz({a:.0005,peak:.6,tau:.006,fx:[['bandpass',s.rr(1740,2700),1.2]]});
+  s.nz({a:.0008,peak:.58,tau:.0057,fx:[['bandpass',s.rr(1870,2830),1.27]]});
   s.nz({t:.012,a:.002,peak:.16,tau:.015,fx:[['highpass',4000]]});
   s.nz({t,a:.002,peak:.21,tau:.009,fx:[['bandpass',s.rr(680,1100),1.4]]});
   s.nz({kind:'pink',t:t+.016,a:.009,peak:s.rr(.08,.26),tau:.019,fx:[['bandpass',810,2.5,0,1560,.034]]});
@@ -846,9 +876,9 @@ const DEFS = { // ordered by render priority
   bay:D(.66,4,s=>wash(s,-1),{vr:.038}),report_echo:D(.41,7,s=>wash(s,0),{vr:.058}),breech:D(.19,9,mechanism,{vr:.064}),
   visor:D(.182,4,visor,{vr:.059,rms:-8.7}),
   hit_body:D(.128,7,rip,{vr:.084,rms:-8.2}),
-  hit_shield: D(0.2, 2, sHitShield, { vr: 0.04, rms: -6.5 }),
-  hit_head: D(0.5, 2, sHitHead, { vr: 0.02, rms: -7 }),
-  hit_headShield: D(0.5, 2, sHitHeadShield, { vr: 0.02, rms: -7 }),
+  hit_shield:D(.211,5,s=>contact(s,true,false),{vr:.059,rms:-8.36}),
+  hit_head:D(.211,4,s=>contact(s,false,true),{vr:.049,rms:-7.6}),
+  hit_headShield:D(.211,4,s=>contact(s,true,true),{vr:.046,rms:-7.6}),
   kill: D(1.0, 2, sKill, { vr: 0.01, rms: -5.5 }),
   chainPlate:D(.412,3,s=>{
     // Twin latch and a resonant steel plate over a short chest impulse.
@@ -861,7 +891,7 @@ const DEFS = { // ordered by render priority
     mech(s,.084,.29,bus,.92);grains(s,6,.036,.083,1800,6300,.149,bus);
   },{vr:.017,rms:-9.1}),
   knock: D(1.0, 1, sKnock, { vr: 0.01, rms: -5.5 }),
-  shield_break: D(1.0, 2, sShieldBreak, { ch: 2, rms: -8 }),
+  shield_break: D(.694, 4, s=>fracture(s), { ch: 2, rms:-7.8, vr:.043 }),
   plateEdge:D(.228,5,bracket,{rms:-11.6,vr:.081}),
   rub_sand:D(.576,6,s=>scuff(s,0),{vr:.108,rms:-11.9}),
   rub_asphalt:D(.576,6,s=>scuff(s,1),{vr:.083,rms:-12.1}),
@@ -892,6 +922,7 @@ const DEFS = { // ordered by render priority
   rl_shell:D(.23,7,s=>feed(s,3),{vr:.082,rms:-11}), rl_pump:D(.5,6,s=>feed(s,6),{rms:-11.2}),
   imp_sand:D(.46,5,s=>surface(s,0),{rms:-11,vr:.116}),
   imp_metal:D(.46,6,s=>surface(s,1),{rms:-10.8,vr:.11}),
+  imp_wood:D(.27,5,s=>surface(s,4),{rms:-10.7,vr:.102}),
   imp_concrete:D(.46,5,s=>surface(s,2),{rms:-11.2,vr:.09}),
   imp_rock:D(.46,5,s=>surface(s,3),{rms:-11,vr:.11}),
   hurt_shield:D(.22,4,s=>contact(s,true,false,true),{rms:-9}),
@@ -928,10 +959,15 @@ const DEFS = { // ordered by render priority
   winch:D(.79,1,sWinch,{vr:.035}), slide_start: D(0.4, 2, sSlideStart), jumppad: D(1.0, 1, sJumpPad), dash: D(0.8, 2, sDash),
   gthrow: D(0.45, 1, sGThrow), gbounce: D(0.35, 3, sGBounce, { vr: 0.08, rms: -10 }),
   link_done: D(0.8, 1, sLinkDone, { vr: 0 }),
+  canopy:D(.85,3,s=>crush(s,4),{rms:-11.3,vr:.087}),
   woodSnap:D(.85,4,s=>crush(s,0),{rms:-11.6,vr:.113}),
   shear:D(.48,4,s=>sheetSound(s,false),{rms:-10.7,vr:.056}),
   clang:D(.71,6,s=>sheetSound(s,true),{rms:-11.4,vr:.084}),
   warp:D(.85,4,s=>crush(s,1),{rms:-11.4,vr:.133}),
+  girder:D(.74,4,girder,{rms:-10.3,vr:.078}),
+  slabHit:D(.95,4,slabHit,{rms:-10.65,vr:.074}),
+  lidHit:D(.28,4,lidHit,{rms:-10.4,vr:.037}),
+  splitStone:D(.543,3,splitStone,{rms:-10.1,vr:.068}),
   crack:D(.85,4,s=>crush(s,2),{rms:-10.9,vr:.117}),
   rubble:D(2.26,3,s=>crush(s,3),{rms:-9.8,vr:.083}),
   ab0: D(0.8, 1, sAb0), ab0u: D(2.2, 1, sAb0U, { vr: 0 }), ab1: D(1.9, 1, sAb1, { vr: 0 }), ab1u: D(2.8, 1, sAb1U, { vr: 0 }),
@@ -1028,7 +1064,7 @@ export class Audio {
     const c = this.ctx;
     ensureNoise(c.sampleRate);
     const m = buildMaster(c, c.destination);
-    this.mixOut=m.clip;this.speechEQ=m.space.gain;this.roomEQ=m.room.gain;
+    this.mixOut=m.clip;this.speechEQ=m.space.gain;this.roomEQ=m.room.gain;this.impactEQ=m.focus.gain;
     this.buses = m.buses; this.revIn = m.revIn; this.openSend=m.openSend; this.roomSend=m.roomSend; this.master = m.master; this.lowLP = m.lowLP;
     this.master.gain.value = this.enabled ? this.volume : 0;
     this._nyq = Math.min(20000, c.sampleRate / 2 - 100);
@@ -1079,14 +1115,36 @@ export class Audio {
     if (!this.enabled) { this._stopSlide(0.02); }
     this._st(this.master.gain, this.enabled ? this.volume : 0, 0.03);
   }
-  setListener(x, y, z, yaw) { const L = this.L; L.x = +x || 0; L.y = +y || 0; L.z = +z || 0; L.yaw = +yaw || 0; }
+  setListener(x, y, z, yaw) {
+    const L=this.L;
+    L.x=+x||0;L.y=+y||0;L.z=+z||0;L.yaw=+yaw||0;
+    if(!this.ctx)return;
+    const now=this._now(),sy=Math.sin(L.yaw),cy=Math.cos(L.yaw);
+    // Anchor muzzle reports and boot contacts at their source. Follow
+    // head turns through the tails of the heel, toe and cloth layers.
+    for(const cat of bearings)if(this.voices[cat])for(const v of this.voices[cat]){
+      if(!v.origin||v.end<now||v.start>now+.074)continue;
+      const src=v.origin,dx=src.x-L.x,dz=src.z-L.z,h=Math.hypot(dx,dz)||1e-6;
+      const pan=(dx*cy-dz*sy)/h*(src.sole?solePan(h):clamp((h-.5)/3,0,1)*.9);
+      const fwd=(-dx*sy-dz*cy)/h;
+      const hz=src.sole?Math.min(v.ceiling,soleTone(fwd)):Math.min(src.lp,shotTone(src.d,fwd,v.far));
+      if(Math.abs(v.balance-pan)>.008){
+        v.steer.setTargetAtTime(pan,now,.008);
+        v.balance=pan;
+      }
+      if(v.filter&&Math.abs(v.tone-hz)>64){
+        v.filter.frequency.setTargetAtTime(hz,now,.015);
+        v.tone=hz;
+      }
+    }
+  }
 
   /** Stop transient loops and zero continuous layers (e.g. between matches). */
   reset() {
     for (const k in this.lv) this.lv[k] = 0;
     this.reflectors=null; this.indoors=false; this.roomMix=0; this.headroom=12; this.front=12;
     this.wake=this.caseVoices=this.barrel=this.reportTail=null;
-    this.killAt=this.lastReport=this._lastHit.t=-1;
+    this.burstAt=this.killAt=this.lastReport=this._lastHit.t=-1;
     this._stopSlide(0.05); this._shock=this._blastPulse=this._hb=0;
     for(const v of this.voices.pulse||[])v.g.gain.setTargetAtTime(0,this._now(),.021);
     this.endSpeech();this.channelUntil=0;
@@ -1130,8 +1188,16 @@ export class Audio {
     // Local report layers play oldest first. Even the quietest round
     // must have an intact tail when the player releases the trigger.
     if(!rolling){
-      for(let i=1;i<list.length;i++)if(list[i].prio<list[mi].prio)mi=i;
-      if(prio<=list[mi].prio*1.05)return null;
+      // Compare the part still playing, not the peak of a previous
+      // report. Protect the incoming transient, including travel time.
+      let least=Infinity;
+      for(let i=0;i<list.length;i++){
+        const v=list[i];
+        const age=cat==='gunR'?Math.max(0,now-v.start-.064):0;
+        const level=v.prio/(1+age*34);
+        if(level<least){least=level;mi=i}
+      }
+      if(prio<=least*1.05)return null;
     }
     const v = list.splice(mi, 1)[0];
     v.g.gain.cancelScheduledValues(now); v.g.gain.setTargetAtTime(0, now, 0.008);
@@ -1161,18 +1227,48 @@ export class Audio {
     } else send *= gain;
     if (gain < 0.002) return null;
     const cat = o.cat || o.bus || 'sfx';
-    const list = this._claim(cat, o.cap ?? CAPS[cat] ?? 16, gain, o.rolling);
+    if(cat==='gunP'||cat==='gunR'&&sp?.d<45||cat==='expl'&&(!sp||sp.d<60)||
+       cat==='collapse'&&sp?.d<51||cat==='stone'&&sp?.d<24||cat==='breach'&&sp?.d<21)
+      this._lastExchange=c.currentTime+3;
+    if(cat==='gunP'||cat==='gunR'&&!o.secondary&&sp?.d<34){
+      this.burstAt=c.currentTime;
+      this._openRadio();
+    }
+    if(cat==='call')this.endSpeech(true,true);
+    const prio=o.secondary?.29*gain:gain;
+    const list = this._claim(cat, o.cap ?? CAPS[cat] ?? 16, prio, o.rolling);
     if (!list) return null;
 
     const t = c.currentTime + Math.max(0, when);
     const g = c.createGain(); g.gain.value = gain;
+    if(cat==='gunR'){
+      // Let the front of each shot through. Shorten the overlapping
+      // floor only if other reports reach the listener at the same time.
+      let energy=0;
+      for(const v of list)if(Math.abs(t-v.start)<.132)energy+=v.prio;
+      const busy=smooth(.676,1.973,energy);
+      if(busy){
+        g.gain.value=gain*(1-busy*(.036+.141*smooth(9,28,sp.d)));
+        g.gain.setTargetAtTime(gain*(1-.597*busy),t+.024,.018);
+        send*=1-busy*.515;
+      }
+    }
     const nodes = [g];
     let head = g,filter;
+    const ceiling=lp;
+    if(sp?.sole)lp=Math.min(lp,soleTone(sp.fwd));
     if (lp && lp < 19000) { const f = filter = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = lp; f.Q.value = 0.6; f.connect(head); head = f; nodes.push(f); }
+    // The first shot keeps the pressure front. In a long string, the
+    // listener adapts to the close muzzle, not to a new flanking shot.
+    if(o.shelf){
+      const f=c.createBiquadFilter();
+      f.type='highshelf';f.frequency.value=2080;f.gain.value=o.shelf;
+      f.connect(head);head=f;nodes.push(f);
+    }
     if(o.venue){
       const hp=c.createBiquadFilter(),mid=c.createBiquadFilter();
       hp.type='highpass';hp.frequency.value=168;
-      mid.type='peaking';mid.frequency.value=1510;mid.Q.value=1.06;mid.gain.value=1.65;
+      mid.type='peaking';mid.frequency.value=1970;mid.Q.value=1.017;mid.gain.value=2.87;
       hp.connect(mid).connect(head);head=hp;nodes.push(hp,mid);
     }
     if(o.radio){
@@ -1195,16 +1291,25 @@ export class Audio {
       filter('highpass',[187,219,239][role],.715);
     }
     let tail = g;
-    if (pan || o.panTo !== undefined) {
+    if (pan || o.panTo !== undefined || cat==='gunR'||sp?.sole) {
       const p = c.createStereoPanner(); p.pan.value = clamp(pan, -1, 1);
       if (o.panTo !== undefined) { p.pan.setValueAtTime(clamp(pan, -1, 1), t); p.pan.linearRampToValueAtTime(clamp(o.panTo, -1, 1), t + (o.panDur || 0.2)); }
       g.connect(p); tail = p; nodes.push(p);
     }
     tail.connect(this.buses[o.bus || 'sfx']);
+    if(cat==='gunR'&&sp.threat&&!o.secondary&&sp.d<36&&this.speechUntil>t){
+      // A new burst aimed at the listener can start mid-call. Let just
+      // the leading edge reach the world bus outside the speech notch.
+      const tip=c.createGain();
+      tip.gain.value=.376;
+      tip.gain.setTargetAtTime(0,t+.015,.012);
+      tail.connect(tip).connect(this.buses.sfx);
+      nodes.push(tip);
+    }
     if (send > 0.001) { const sg = c.createGain(); sg.gain.value = send / Math.max(gain, 1e-4); tail.connect(sg).connect(this.revIn); nodes.push(sg); }
 
     const bufs = this.bank[name];
-    let src = null, dur;
+    let src = null, dur, capture;
     if (bufs && bufs.length) {
       let i = o.take??((Math.random()*bufs.length)|0);
       if (o.take==null&&bufs.length > 1 && i === this._lastVar[name]) i = (i + 1) % bufs.length;
@@ -1212,7 +1317,7 @@ export class Audio {
       src = c.createBufferSource(); src.buffer = bufs[i];
       const vr = o.vr ?? def?.vr ?? .056, rate = (o.rate ?? 1) * (1 + (Math.random() * 2 - 1) * vr);
       src.playbackRate.value = rate;
-      this.onSound?.(name,o,i,rate,when);
+      capture=this.onSound?.(name,o,i,rate,when);
       src.connect(head); src.start(t);
       dur = bufs[i].duration / rate;
       src.onended = () => { for (const n of nodes) n.disconnect(); src.disconnect(); };
@@ -1230,7 +1335,26 @@ export class Audio {
       dur = def.dur; nodes.push(out);
       setTimeout(() => { for (const n of nodes) n.disconnect(); }, (t - c.currentTime + dur) * 1000 + 300);
     }
-    const v = { end: t + dur, prio: gain, g, src };
+    const v = { start:t, end: t + dur, prio, g, src };
+    if(capture?.opts)v.event=capture;
+    if(o.shape){
+      // A delayed casing can have been muted before playback begins.
+      // Carry that already elapsed portion of its decay to sample zero.
+      const a=o.shape,k=o.stretch||1;
+      for(let j=0;j<a.length;j+=3){
+        const at=a[j],amount=a[j+1],tau=a[j+2];
+        if(at<0)g.gain.value=prio*amount+(g.gain.value-prio*amount)*Math.exp(at/tau);
+        damp(v,amount,t+Math.max(0,at)*k,tau*k);
+      }
+    }
+    if(sp&&(cat==='gunR'||sp.sole))Object.assign(v,{origin:sp,far:name.endsWith('_far'),steer:tail.pan,balance:pan,filter,tone:lp,ceiling});
+    if(cat==='call'){
+      v.input=head;
+      this._mixSpeech(v,o,t);
+      if(o.release)this.releaseCall(name,o.release,o.join,true);
+    }
+    if(cat==='callRoom')this.echo=v;
+    if(cat==='squelch'&&capture)v.click=capture;
     if(name==='ringing'){
       this.ear=v;this.earAt=t;this.earPower=o.power;
       // A grazing blast gets the same onset and a quicker release.
@@ -1260,7 +1384,7 @@ export class Audio {
       // unconditionally on the last cartridge, so a tap and a burst both work.
       if(!first&&this.reportTail?.end>now){
         const tail=this.reportTail;
-        tail.g.gain.setTargetAtTime(tail.prio*.39,now,.017);
+        damp(tail,.39,now,.017);
       }
       // Keep the leading pressure wave. Shorten the body of repeated
       // reports so brass, a ricochet or a footfall can live between them.
@@ -1269,23 +1393,23 @@ export class Audio {
       const gain=(sg?(heavy?1.116:.945):first?1.12:.578+Math.random()*.298)*(heavy?1.04:1);
       this.barrel=this._play(sg?'wide':'bore',{bus:'weapons',cat:'barrel',rolling:true,cap:7,
         gain:sg?(heavy?.574:.821):first?.568:.516+Math.random()*.272,
-        rate:sg?.91:1.031-(heavy?.13:.055)*run,lp:sg?3720:first?4900:3850-841*run,wet:.164});
+        rate:sg?.91:1.031-(heavy?.13:.055)*run,lp:sg?3720:first?4900:3800-1510*run,wet:.164});
       this.reportTail=this._play(key,{bus:'weapons',cat:'gunP',rolling:true,cap:10,gain,
         rate:sg?.982:first?.967:heavy?.898+run*.092:1.018-.06*run,vr:first?.033:.05,
-        lp:first||sg?0:7120+Math.random()*6780-2180*run,wet:room?.624:sg?.51:first?.387:.286});
+        shelf:-4.97*run,lp:first||sg?0:7020+Math.random()*5250-3480*run,wet:room?.624:sg?.51:first?.387:.286});
       if(run){
         const length=heavy?.02:.026;
         for(const v of [this.barrel,this.reportTail])if(v){
-          v.g.gain.setTargetAtTime(v.prio*(1-(v===this.barrel?.554:.564)*run),now+length,.014);
+          damp(v,1-(v===this.barrel?.554:.564)*run,now+length,.014);
         }
       }
       this._play('breech',{bus:'weapons',cat:'action',cap:6,
         gain:sg?.135:heavy?.193:(.161+Math.random()*.136)*(1-.259*run),rate:sg?.761:heavy?1.17:.962,
-        pan:.16+Math.random()*.17,when:sg?.034:.006+Math.random()*.013,lp:14250-run*4940});
+        pan:.16+Math.random()*.17,when:sg?.034:.006+Math.random()*.013,lp:14250-run*9930});
       // One broad, delayed return. On the next trigger pull attenuate
       // the previous one, including returns still in flight.
       if(!first&&this.wake?.end>now){
-        this.wake.g.gain.setTargetAtTime(this.wake.prio*.074,now,.018);
+        damp(this.wake,.074,now,.018);
       }
       let wall=null;
       if(this.reflectors)for(const l of this.reflectors){
@@ -1297,17 +1421,17 @@ export class Audio {
         this.wake=this._play(room?'vault':'range',{bus:'weapons',cat:'wake',rolling:true,cap:5,
           gain:(room?.431:street?.283:.178)*(large?1.18:1),
           when:(room?.018:street?.023:.031)+reach*2/SOUND_SPEED,
-          lp:room?8950:street&&wall?.hard?5870:1250,pan:(wall?.pan||0)*(room?.156:.54),
+          lp:room?8950-run*4470:street&&wall?.hard?5870-2470*run:1250,pan:(wall?.pan||0)*(room?.156:.54),
           wet:.081,rate:(room?1.04:street?1.11:.787)*(sg?.88:1)});
       }
       if(this.front<4.7){
         this._play('report_echo',{bus:'weapons',cat:'front',rolling:true,cap:5,
-          when:.001+2*this.front/SOUND_SPEED,lp:11200/(1+.157*this.front),rate:sg?.872:1.077,
+          when:.001+2*this.front/SOUND_SPEED,lp:(11200-6670*run)/(1+.157*this.front),rate:sg?.872:1.077,
           gain:(sg?.56:.46)/(1+this.front*.54),wet:.14});
       }
       if(room){
         this._play('bay',{bus:'weapons',cat:'ceiling',rolling:true,cap:7,pan:-.15,
-          gain:(sg?.52:.47)/(1+.143*this.headroom),lp:7310,rate:sg?.81:1,when:.002+2*this.headroom/SOUND_SPEED,wet:.31});
+          gain:(sg?.52:.47)/(1+.143*this.headroom),lp:7310-3260*run,rate:sg?.81:1,when:.002+2*this.headroom/SOUND_SPEED,wet:.31});
       }else if(first||remaining%5===0){
         const p=this.L;
         const exposed=this.reflectors?.every(l=>!l.hit||l.dist>26);
@@ -1320,7 +1444,7 @@ export class Audio {
         if(!lane.hit)continue;
         const d=lane.dist,level=(large?.578:first?.527:.42)*(lane.hard?1:.7)/(1+d*.089);
         this._play('report_echo',{bus:'weapons',cat:'echo',rolling:true,cap:16,pan:lane.pan,
-          when:.001+2*d/SOUND_SPEED,rate:sg?.813:1,lp:(lane.hard?10200:4130)/(1+.052*d),
+          when:.001+2*d/SOUND_SPEED,rate:sg?.813:1,lp:(lane.hard?10200-5570*run:4130)/(1+.052*d),
           gain:level,wet:room?.11:.29});
         if(!room&&lane.hard&&(sg||first))this._play('bay',{bus:'weapons',cat:'bounce',cap:5,
           gain:level*.576,pan:-lane.pan*.52,rate:.836+Math.random()*.17,when:.012+2.67*d/SOUND_SPEED,lp:4260,wet:.24});
@@ -1330,7 +1454,7 @@ export class Audio {
       // While the burst continues tuck away the *previous* fall before it
       // starts. The final case can ring in the newly opened gap.
       if(!first)for(const v of this.caseVoices||[]){
-        if(v&&v.end>now+.13)v.g.gain.setTargetAtTime(v.prio*.554,now,.034);
+        if(v&&v.end>now+.13)damp(v,.554,now,.034);
       }
       const parts=this.caseVoices=[];
       parts.push(this._play(sg?(heavy?'cellDrop':'hull'):'casing',{bus:'sfx',cat:'brass',cap:8,pan,panTo:pan+.196,
@@ -1347,11 +1471,18 @@ export class Audio {
     }
     const sp = this._spatial(pos, sg ? RANGE.sg : RANGE.gun, 14);
     if (!sp) return;
-    const near=sp.d<59,clarity=1-smooth(24,59,sp.d);
-    if(near)this._play(heavy?sg?'railgun':'rotary':sg?'sg':'ar',{bus:'weapons',cat:'gunR',sp,prop:true,
-      gain:(sg?1.09:heavy?.883:.94)*Math.sqrt(clarity),wet:.379,vr:.066,lp:12900/(1+.024*sp.d)});
+    // A turn through the rear hemisphere should change the colour of a
+    // shot even when left/right pan is identical. A barrier takes priority.
+    const back=smooth(.0,.934,-sp.fwd),d=sp.d;
+    const clarity=1-smooth(24,59,d);
+    sp.x=pos.x;sp.z=pos.z;sp.threat=!!pos.threat;
+    const lp=shotTone(d,sp.fwd,false);
+    // At intermediate ranges two recordings describe a single report.
+    // Let the quieter half yield to a new arrival from another shooter.
+    if(clarity>0)this._play(heavy?sg?'railgun':'rotary':sg?'sg':'ar',{bus:'weapons',cat:'gunR',sp,prop:true,
+      gain:(sg?1.085:heavy?.921:.925)*Math.sqrt(clarity),wet:.37+.119*back,vr:.059,lp,secondary:clarity<.5});
     if(clarity<1)this._play(sg?'sg_far':'ar_far',{bus:'weapons',cat:'gunR',sp,prop:true,
-      gain:(sg?1.01:.895)*Math.sqrt(1-clarity),wet:.52,vr:.058});
+      gain:(sg?1.03:.915)*Math.sqrt(1-clarity),wet:.571,vr:.061,lp:shotTone(d,sp.fwd,true),secondary:clarity>=.5});
   }
   coverShot(u){
     if(!this._ok())return;
@@ -1461,7 +1592,16 @@ export class Audio {
     if(surface!==mat)tap(surface==='tin'?'plateClack':'treadGrit',.316,.761,.025);
     surface=mat;
     const sole=this.foleyLoaded?stepTake[surface]:'fs_'+surface;
-    if(kind==='pack'){
+    if(kind==='toe'||kind==='vault'&&!u.ai?.toe){
+      if(surface==='metal')tap('plateEdge',.881,1.163,.001,11541);
+      tap(sole,1.146,.986,0,7410);
+      if(kind==='toe')return;
+    }
+    if(kind==='takeoff'){
+      this.rub(surface,.176*level,1.53,.002,sp);
+      tap('sole_lift',.294,.97,.011,5171);
+      tap('webbing',.296,1.217,.058,4960);
+    }else if(kind==='pack'){
       tap('webbing',.418,1.521,0,4700);
       tap('lock',.563,.856,.018,8210);
       tap('rl_in',.323,1.37,.087,5710);
@@ -1472,9 +1612,16 @@ export class Audio {
       tap('rl_bolt',soft?.359:.548,1.128,.031,9490);
       tap(sole,soft?.48:.247,.745,.039);
       tap('brassTap',soft?.117:.351,1.14,.078,9760);
-    }else if(kind==='fall'){
+    }else if(kind==='fall'||kind==='vault'){
       const f=u.shove,slide=clamp(Math.hypot(u.vx||0,u.vz||0)/9,0,1);
       this.rub(surface,(f?.441:.254)*level+.173*slide,f?(f.hand?1.112:.813)-.102*slide:1.09,.042,sp);
+      if(kind==='vault'){
+        if(surface==='metal')tap('plateClack',.385,1.26,.073,6693);
+        tap('land',.523,.77,0,2090);
+        tap('webbing',.29,.936,.05);
+        tap(sole,.618,.839,.087,5985);
+        return;
+      }
       if(surface==='metal')tap('plateEdge',f?.723:.315,f?.822:1.06,.013,8591);
       tap('land',.566,.772,0,2530);
       tap(sole,.58,.74,.022);
@@ -1533,17 +1680,21 @@ export class Audio {
     // this particular shot, never the next round or the player's controls.
     const v=this.reportTail;
     if(v&&now-this.lastReport<.058&&v.end>now+.055){
-      const g=v.g.gain;
-      g.setTargetAtTime(v.prio*(rank>=2?.31:rank?.49:.361),now+.009,.0064);
-      g.setTargetAtTime(v.prio*.78,now+.063,.027);
+      damp(v,rank>=2?.236:rank?.319:.194,now+.009,.0053);
+      damp(v,.78,now+.063,.027);
       const b=this.barrel;
       if(b?.end>now+.064){
-        b.g.gain.setTargetAtTime(b.prio*(rank===1?.74:.445),now+.023,.005);
-        b.g.gain.setTargetAtTime(b.prio*.863,now+.063,.018);
+        damp(b,rank===1?.57:rank?.411:.288,now+.018,.005);
+        damp(b,.863,now+.063,.018);
       }
     }
     const tactile=this.foleyLoaded,metal=rank===1||rank===2;
-    this._play(name,{bus:'ui',cat:'hit',when:rank?.015:.029,rate:cascade?.94+Math.random()*.14:1,gain:rank?(tactile?.46:.83)*(cascade?.78:1):(tactile?.924:.978)*(cascade?.946:1)});
+    // At rotary fire rates spend the oldest decay on the next contact.
+    // Let the attack out of the muzzle wave before the plate rings.
+    const contact=this._play(name,{bus:'ui',cat:'hit',rolling:true,when:rank>1?.017:rank?.024:.02,
+      rate:cascade?.91+Math.random()*.155:1,shelf:cascade?(metal?-2.6:-3.53):0,
+      gain:rank===1?(cascade?.922:1.196):rank?1.271:cascade?1.078:1.332});
+    if(cascade&&contact)damp(contact,metal?.31:.239,now+(metal?.055:.054),.01);
     if(this.scatter&&now-this.lastReport<.058&&coverage>0){
       // Spread a pellet cluster over a few ms and let the number of
       // pellets set the weight. One cluster per target, never nine full hits.
@@ -1552,20 +1703,21 @@ export class Audio {
         gain:.114+.789*weight,pan:-.171,when:.042,rate:metal?.797:.689});
       if(coverage>.396)this._play(metal?'plateClack':'punch',{bus:'ui',cat:'cluster',cap:4,
         gain:weight*.836,pan:.168,when:.063,rate:metal?1.259:.83});
-      if(rank>1)this._play('visor',{bus:'ui',cat:'cluster',cap:4,when:.053,rate:1.033,pan:.061,gain:.869});
     }
+    if(rank>1)this._play('visor',{bus:'ui',cat:'head',cap:3,rolling:true,
+      gain:this.scatter?.897:.764,rate:1.017,when:.041});
     if(tactile) {
       this._play(metal?'plateClack':'punch',{bus:'ui',cat:'weight',cap:5,when:.019,
-        gain:(metal?.491:rank?.57:.75)*(cascade?.91:1),rate:rank>1?1.23:metal?1.12:1.02,vr:.09});
+        gain:(metal?.502:rank?.559:.827)*(cascade?.859:1),lp:metal?4020:0,rate:rank>1?1.23:metal?.939:1.02,vr:.09});
       if(!cascade)this._play('armorThud',{bus:'sfx',cat:'plate',cap:4,when:.013,
         gain:metal?.426:.26,rate:metal?1.22:.974,wet:.057});
-      if(!rank)this._play('split',{bus:'ui',cat:'tear',cap:5,gain:cascade?.179:.211,lp:6490,rate:1.99,vr:.067,when:.027});
-      if(rank>1)this._play('split',{bus:'ui',cat:'head',cap:3,gain:.411,rate:1.49,when:.025});
+      if(!rank)this._play('split',{bus:'ui',cat:'tear',cap:5,gain:cascade?.191:.389,lp:cascade?3270:5020,rate:1.672,vr:.087,when:.03});
     }
   }
   // Let an impact cut through sustained fire. Restore immediately for the next volley.
-  accent(seconds, amount) {
+  accent(seconds, amount, fromVoice=false) {
     if (!this._ok()) return;
+    if(!fromVoice)this.onMix?.('accent',seconds,amount);
     const now=this.ctx.currentTime, g=this.buses.weapons.gain;
     g.cancelScheduledValues(now);
     // Impacts must not cancel the longer bed under an active callout.
@@ -1578,11 +1730,23 @@ export class Audio {
     g.setTargetAtTime(BUS_GAIN.weapons,now+Math.max(speech,seconds),.058);
   }
   shieldBreak() {
-    this.accent(.083,.66);
-    this._play('shield_break',{bus:'ui',cat:'hit',gain:this.foleyLoaded?.415:.91,cap:6});
-    this._play('splinter',{bus:'ui',cat:'shards',cap:3,gain:.834,rate:1.265,vr:.082,when:.017,pan:-.082,panTo:.27,panDur:.31});
-    this._play('plateFracture',{bus:'sfx',cat:'glass',cap:3,when:.047,
-      gain:.492,pan:.352,panTo:-.316,panDur:.4,rate:1.29,wet:.094});
+    if(!this._ok())return;
+    const now=this._now();
+    // One blast can crack several shields on the same frame. Keep one
+    // attack, then shorten the previous shard wash for staggered breaks.
+    const gap=now-(this.breakAt??-1);
+    if(gap<.053)return;
+    this.breakAt=now;
+    if(gap<.45)for(const k of ['rupture','shards','glass']){
+      const v=this.voices[k]?.at(-1);
+      if(v&&v.end>now)damp(v,k==='rupture'?.312:.162,now,.021);
+    }
+    this.accent(.129,.449);
+    // The first crack lands between the muzzle pressure and the next round.
+    this._play('shield_break',{bus:'ui',cat:'rupture',gain:.946,when:.023,cap:4});
+    this._play('splinter',{bus:'ui',cat:'shards',cap:3,gain:.911,rate:1.094,vr:.054,when:.031,pan:-.117,panTo:.49,panDur:.267});
+    this._play('plateFracture',{bus:'ui',cat:'glass',cap:3,when:.065,
+      gain:.638,pan:.216,panTo:-.495,panDur:.351,rate:1.143,wet:.075});
   }
   evolve(level) {
     // Let the crack / knock come first when a single round triggers both.
@@ -1601,7 +1765,7 @@ export class Audio {
     if(!this._ok())return;
     const now=this.ctx.currentTime;
     if(now-this.lastReport<.14)for(const v of this.caseVoices||[]){
-      if(v&&v.end>now+.14)v.g.gain.setTargetAtTime(v.prio*.34,now,.052);
+      if(v&&v.end>now+.14)damp(v,.34,now,.052);
     }
   }
   kill(wipe=false) {
@@ -1704,7 +1868,7 @@ export class Audio {
     if (!this._ok() || !pos) return;
     const sp = this._spatial(pos, RANGE.imp, 3);
     if (!sp) return;
-    const name = { sand: 'imp_sand', metal: 'imp_metal', concrete: 'imp_concrete', asphalt:'imp_concrete', rock: 'imp_rock' }[surface] || 'imp_sand';
+    const name = { sand: 'imp_sand', wood:'imp_wood', metal: 'imp_metal', concrete: 'imp_concrete', asphalt:'imp_concrete', rock: 'imp_rock' }[surface] || 'imp_sand';
     this._play(name, { bus: 'sfx', cat:'imp',sp,gain:surface==='metal'?.39:.44,wet:.15,prop:true });
   }
 
@@ -1727,7 +1891,7 @@ export class Audio {
       const weight=(left?.93:1.06)*(.74+Math.random()*.47);
       if(this.foleyLoaded)this._play(stepTake[surface],{bus:'sfx',cat:'soles',cap:4,
         pan:this.stepPan,panTo:this.stepPan*1.28,wet:this.indoors?.145:.026,
-        gain:(soft?.89:hard?.81:.78)*(.165+.297*i)*(.855+Math.random()*.294),
+        gain:(soft?.89:hard?.81:.78)*(.194+.331*i)*(.855+Math.random()*.294),
         lp:2640+13900*i,rate:.935+i*.18+(left?.053:-.046),vr:.088});
       this._play('sole_lift',{bus:'sfx',cat:'gear',cap:5,gain:(soft?.114:hard?.075:.095)*weight*(.15+.85*i),
         pan:-this.stepPan*1.5,when:.08+Math.random()*.061,rate:(left?.94:1.08)*(.79+Math.random()*.4),lp:soft?3510:7500});
@@ -1737,9 +1901,36 @@ export class Audio {
       return;
     }
     const sp = this._spatial(pos, RANGE.step, 3);
-    if (sp&&this.foleyLoaded&&sp.d<20)this._play(stepTake[surface],{bus:'sfx',cat:'boots',cap:6,sp,
-      gain:(.188+.457*i)*(pos.team===0?.496:1.21),rate:.966+.149*i+(pos.left?.021:-.034),vr:.061,wet:.06});
-    if (sp) this._play(name, { bus: 'sfx', cat: 'step', sp, gain: (this.foleyLoaded&&sp.d<20?.73:1)*(.42 + .72 * i) * (pos.team===0?.45:1.18), rate: .959+.078*i+(pos.left?-.032:.024), wet:.05 });
+    if(!sp)return;
+    const dx=pos.x-this.L.x,dz=pos.z-this.L.z,h=Math.hypot(dx,dz)||1e-6;
+    sp.x=pos.x;sp.z=pos.z;sp.sole=true;
+    sp.pan=(dx*Math.cos(this.L.yaw)-dz*Math.sin(this.L.yaw))/h*solePan(h);
+    if(sp.d<16&&(loose||pos.grip)){
+      const k=(pos.team===0?.51:1)*(.43+.57*i),grip=pos.grip,when=grip?.054:.012;
+      const opt={bus:'sfx',cat:'bootGrip',cap:5,sp,wet:.041};
+      if(grip)this._play(this.foleyLoaded?'armorThud':name,{...opt,gain:.344*k,rate:.876,when,lp:1356});
+      if(loose||grip&&surface==='metal')this._play(surface==='metal'?'plateEdge':'treadGrit',
+        {...opt,gain:(scrap?.319:loose?.549:.163)*k,rate:grip?.834:1.037,when:when+.022,lp:6340});
+      if(grip)return;
+    }
+    if (pos.grip)return;
+    const layer=this.foleyLoaded&&sp.d<20;
+    const side=pos.side||0,leading=(pos.left?-1:1)*side;
+    const back=pos.rear||0,stop=pos.brake||0;
+    const shift=Math.abs(side)*.34+.44*back+.66*stop;
+    const lean=.93+Math.random()*.103+.142*leading+.117*stop-.284*(pos.duck||0);
+    const mass=lean*(pos.team===0?.407:1)*(.42+.72*i);
+    const speed=.903+.097*i+.072*back+(pos.left?-.039:.043);
+    if(layer)this._play(stepTake[surface],{bus:'sfx',cat:'boots',cap:6,sp,
+      gain:(.88-.088*shift)*mass,rate:speed+.047+.041*leading,vr:.087,wet:.06,
+      when:.001+Math.random()*.009});
+    this._play(name,{bus:'sfx',cat:'step',sp,gain:(layer?.689:1.14)*mass,
+      rate:speed+.029*stop,wet:.048,when:.002+Math.random()*.009});
+    if(sp.d<13&&(stop>.31||leading<-.36||i>.64)){
+      this._play('sole_lift',{bus:'sfx',cat:'laces',cap:5,sp,
+        when:.067+Math.random()*.053,rate:speed*(.819+Math.random()*.379),
+        gain:(.047+.093*shift)*mass,lp:4170});
+    }
   }
   jump() { this._play('jump', { bus: 'sfx', cat: 'mv', gain: 0.5 }); }
   doubleJump() { this._play('djump', { bus: 'sfx', cat: 'mv', gain: 0.6, wet: 0.08 }); }
@@ -1865,9 +2056,8 @@ export class Audio {
     const now=this._now();
     if(now-this.lastReport>.056)return;
     for(const v of [this.barrel,this.reportTail])if(v?.end>now+.06){
-      const g=v.g.gain;
-      g.setTargetAtTime(v.prio*.348,now+.012,.005);
-      g.setTargetAtTime(v.prio*.765,now+.063,.019);
+      damp(v,.348,now+.012,.005);
+      damp(v,.765,now+.063,.019);
     }
   }
   plate(pos,mass,land,pickup){
@@ -1898,25 +2088,58 @@ export class Audio {
         rate:rate*(land?.73:.942),lp:land?731:4511,when:land?.024:.067});
     }
   }
+  twig(pos,land,large=false){
+    if(!this._ok())return;
+    const sp=this._spatial(pos,large?98:55,large?12:7);
+    if(!sp)return;
+    this._play(land?'canopy':'woodSnap',{bus:'sfx',cat:'collapse',cap:17,sp,prop:true,wet:.191,
+      rate:large?.914:land?1.28:1.43,gain:large?1.093:land?.717:.792,lp:land?9283:12376});
+  }
   collapse(pos,material,large){
     if(!this._ok())return;
     const sp=this._spatial(pos,large?151:61,large?19:6.1);
     if(!sp)return;
     const play=(name,rate,gain,when,lp=6920)=>this._play(name,{bus:'sfx',cat:'collapse',cap:17,sp,prop:true,wet:.23,rate,gain,when,lp});
     const steel=material==='steel',wood=material==='wood';
-    play(wood?'woodSnap':steel?'warp':'crack',large?.84:1,large?.856:.742,0);
+    play(wood?'woodSnap':steel?'warp':'crack',large?.84:1,wood?1.052:large?.856:.742,0,wood?10684:6920);
     if(large&&!wood){
       play('rubble',steel?1.16:.972,.813,.472,4173);
       play(steel?'warp':'crack',.74,.75,.796,3819);
       play('bay',.572,.413,.986,1753);
     }
   }
-  breach(pos){
+  lid(pos,wear){
+    if(!this._ok())return;
+    const sp=this._spatial(pos,35,5.4);
+    if(!sp)return;
+    const tap={sp,bus:'sfx',cat:'latch',cap:6,prop:true,wet:.127};
+    this._play('lidHit',{...tap,gain:1.04,rate:1.095-.337*wear,when:.031});
+    if(wear>.54)this._play('casing',{...tap,gain:.34,when:.085,rate:.697,lp:6710});
+  }
+  breach(pos,wall=false,rib=false){
     if(!this._ok())return;
     const sp=this._spatial(pos,73,8.97);
     if(!sp)return;
-    const cue=(name,gain,rate,when,lp,side=0)=>this._play(name,{bus:'weapons',cat:'breach',cap:11,
+    const cue=(name,gain,rate,when,lp,side=0)=>this._play(name,{bus:wall?'sfx':'weapons',cat:'breach',cap:11,
       sp:{...sp,pan:clamp(sp.pan+side*Math.min(1,6/Math.max(1,sp.d)),-1,1)},prop:true,wet:.153,gain,rate,when,lp,vr:.078});
+    if(rib){
+      cue('girder',wall?1.46:1.13,.937,.013,14334);
+      cue('splitStone',.868,.842,.061,6926,.138);
+      cue('plateEdge',.437,.82,.216,8621,-.167);
+      cue('treadGrit',.47,1.07,.318,7774,.247);
+      return;
+    }
+    if(wall){
+      if(sp.d<8)this.accent(.074,.793);
+      const t=this._now(),spread=t-(this.lastSnap??-1)<.036;
+      this.lastSnap=t;
+      cue('splitStone',spread?.688:1.219,spread?1.23:1.055,spread?.078:.013,13488);
+      if(spread)return;
+      cue('imp_rock',.799,1.034,.045,7036,-.231);
+      cue('treadGrit',.634,.912,.149,7605,.236);
+      cue('imp_concrete',.45,.936,.292,6531,-.133);
+      return;
+    }
     cue('crack',1.185,.836,.025,9240);
     cue('armorThud',.555,.485,.042,1135);
     cue('imp_concrete',.726,.751,.051,5100,-.147);
@@ -1924,21 +2147,37 @@ export class Audio {
     cue('imp_rock',.513,.811,.235,4019,-.279);
     cue('treadGrit',.448,1.128,.532,7669,.172);
   }
-  gravel(pos,heavy){
+  gravel(pos,heavy,energy=0){
     if(!this._ok())return;
     const sp=this._spatial(pos,48,4);
     if(!sp)return;
     const opt={cat:'gravel',bus:'sfx',sp,prop:true,cap:11,wet:.179,vr:.09};
+    if(energy>0){
+      const w=Math.min(1.18,energy);
+      if(pos.debris?.rib){
+        this._play('clang',{...opt,gain:.347+.357*w,rate:.931,when:.01});
+        this._play('plateEdge',{...opt,gain:.212+.215*w,rate:1.146,when:.108});
+      }
+      this._play('slabHit',{...opt,gain:.285+.551*w,rate:1.226-.258*w,when:.019});
+      this._play('treadGrit',{...opt,gain:.432+.226*w,rate:1.158,when:.092,lp:8693});
+      this._play('imp_rock',{...opt,gain:.328*w,rate:.89,when:.209+Math.random()*.12,lp:6531});
+      return;
+    }
     this._play('imp_concrete',{...opt,rate:heavy?.642:.797,gain:heavy?.585:.44,lp:4493});
     if(heavy)this._play('armorThud',{...opt,gain:.467,rate:.572,lp:1064});
     for(let i=0;i<3;i++)this._play(i===1?'imp_rock':'imp_sand',{...opt,
       rate:.839+i*.241,gain:.288-i*.063,when:.018+i*.064+Math.random()*.038,lp:8509});
   }
-  slab(pos){
+  slab(pos,drop=0){
     if(!this._ok())return;
     const sp=this._spatial(pos,113,17.8);
     if(!sp)return;
     const opt={cat:'stone',bus:'sfx',sp,prop:true,wet:.181,cap:7};
+    if(drop>0){
+      this._play('slabHit',{...opt,gain:.584+.491*drop,rate:1.147-.28*drop,lp:5907});
+      this._play('treadGrit',{...opt,gain:.562,rate:.844,when:.064,lp:7541});
+      return;
+    }
     this._play('crack',{...opt,gain:.638,rate:.648+Math.random()*.24,lp:4982});
     this._play('armorThud',{...opt,gain:.589,rate:.47,when:.023,lp:1583});
   }
@@ -1982,12 +2221,17 @@ export class Audio {
     const near = !sp || sp.d < 18;
     const surface=pos?.contact,metal=surface==='steel',dirt=surface==='sand',slab=pos?.site==='wreck';
     const rate=slab?1.164:dirt?.847:metal?1.046:.939;
+    // A rear blast keeps the low pressure wave. The head shades the
+    // short crack more than the diffuse sound returning from the front.
+    const rear=sp?smooth(.035,.98,-sp.fwd):0;
+    const high=dirt?4706:metal?13460:slab?9170:7810;
     if(!this._play('explosion',{bus:'sfx',cat:'expl',sp,prop:true,gain:slab?1.28:1.457,
-      lp:dirt?4706:metal?13460:slab?9170:7810,rate,wet:this.indoors?.687:slab?.298:.432}))return;
+      lp:high/(1+rear*2.11),rate,wet:(this.indoors?.687:slab?.298:.432)+.113*rear}))return;
     if(near){
       const fill=dirt?'imp_sand':metal?'warp':slab?'crack':'bay';
       this._play(fill,{bus:'sfx',cat:'debris',sp,prop:true,gain:.816,
-        when:slab?.098:.048+Math.random()*.058,rate:dirt?.42:metal?.58:slab?1.21:.467,wet:.283});
+        when:(slab?.098:.048+Math.random()*.058)+.043*rear,
+        rate:dirt?.42:metal?.58:slab?1.21:.467,wet:.283+.181*rear});
     }
     if (!sp || sp.d < 46) {
       // Loose fragments return from periphery, after the direct pressure wave.
@@ -2070,9 +2314,75 @@ export class Audio {
   ping(kind = 0) { this._play('ping' + clamp(kind | 0, 0, 3), { bus: 'ui', cat: 'ui', gain:.23,lp:2870,rate:.82 });
     this._play('snap',{bus:'ui',cat:'foley',gain:.23,rate:1.3});
   }
-  endSpeech(soft=false,handoff=false) {
+  // Bring the receiver forward only while reports compete with it.
+  // A burst can start mid-word. The click, PA and world voices are
+  // on separate routes, so the room never opens their microphones.
+  _openRadio(){
+    const v=this.comVoice,now=this.ctx.currentTime;
+    if(!v?.lift||v.end<=now+.024||!(this.burstAt>now-.228))return;
+    const g=this.buses.voice.gain;
+    g.cancelScheduledValues(now);
+    g.setTargetAtTime(BUS_GAIN.voice*v.lift,now,.021);
+    g.setTargetAtTime(BUS_GAIN.voice,Math.min(v.end-.019,this.burstAt+.243),.099);
+  }
+  // The opening observation is still true after a knock. End it
+  // at the take's own pause, before the order to shoot the target.
+  releaseCall(key,cut,join=0,replay=false){
+    const v=this.comVoice;
+    if(!v?.src||v.src.buffer!==this.bank[key]?.[0])return;
+    const now=this._now(),mic=v.g.gain;
+    const at=v.start+join-.012;
+    const close=join&&at>now+.016&&this.bank[key+'s']?.[0];
+    const end=v.start+(close?close.duration:cut);
+    if(end-now<.025||end>=v.end)return;
+    if(close){
+      // The short and long buffers have an identical lead-in. Hand
+      // over before the held vowel using the same clock and mic chain.
+      const old=v.src,release=this.ctx.createBufferSource(),done=old.onended;
+      release.buffer=close;
+      release.connect(v.input);
+      old.onended=null;
+      release.onended=()=>{done?.();release.disconnect()};
+      release.start(at,join-.012);
+      old.stop(at);v.src=release;
+      mic.cancelScheduledValues(at);
+      mic.setTargetAtTime(v.prio*1.46,at,.043);
+    }else{
+      // Past the join, let the original vowel reach the breath.
+      const from=Math.max(now,end-.044);
+      mic.cancelScheduledValues(from);
+      mic.setTargetAtTime(0,from,(end-from)*.255);
+      v.src.stop(end);
+    }
+    v.end=end;
+    if(v.event){
+      v.event.opts.release=cut;
+      v.event.opts.join=close?join:0;
+    }
+    this.speechUntil=end;
+    this.channelUntil=end+.672;
+    for(const eq of [this.speechEQ,this.roomEQ,this.impactEQ]){
+      eq.cancelScheduledValues(end-.012);
+      eq.setTargetAtTime(0,end-.012,.065);
+    }
+    const receive=this.buses.voice.gain;
+    receive.cancelScheduledValues(end);
+    receive.setTargetAtTime(BUS_GAIN.voice,end,.072);
+    this.accent(end-now,this.speechBed,true);
+    if(!replay&&this.comEnd){
+      const old=this.comEnd;
+      old.g.gain.setValueAtTime(0,now);old.src?.stop(now);
+      old.end=now;
+      if(old.click)old.click.skip=true;
+      this.comEnd=this._play('radio',{bus:'ui',cat:'squelch',
+        gain:.027,when:end-now+.063,lp:3480,rate:1.14,pan:v.ear});
+    }
+    return end-now;
+  }
+  endSpeech(soft=false,handoff=false,trim=false) {
     if(!this.ctx)return;
     const now=this.ctx.currentTime;
+    if(!handoff&&this.comVoice?.end>now)this.onMix?.('cut',soft,false,trim);
     let tail=0;
     for(const v of [this.comVoice,this.comEnd,this.comBed,this.echo]){
       if(!v||v.end<=now)continue;
@@ -2080,62 +2390,102 @@ export class Audio {
       // relevant, lose it in a brief release of the transmit switch.
       const word=soft&&(v===this.comVoice||v===this.echo);
       if(word&&v.end-now<=(handoff?.073:.346)){tail=Math.max(tail,v.end-now);continue}
-      const fade=word?handoff?.016:.042:.008;
+      const fade=word?trim?.024:handoff?.016:.042:.008;
+      let wait=word&&!handoff?.035:0;
+      if(trim&&word&&v.src){
+        // Release the mic in the first short gap after the current vowel.
+        // Read just the next 200 ms of this voice, at a reduced sample rate.
+        const b=v.src.buffer,f=b.sampleRate,s=b.getChannelData(0),i=(b.duration+now-v.end)*f;
+        let min=Infinity;
+        for(let j=0;j<17;j++){
+          const dt=.053+j*.009;
+          let cost=j*.000004;
+          for(let k=0;k<32;k++){
+            const x=s[(i+(dt+k*.00056)*f)|0]||0;
+            cost+=x*x;
+          }
+          if(cost<min){min=cost;wait=dt}
+        }
+      }
       v.g.gain.cancelScheduledValues(now);
-      v.g.gain.setTargetAtTime(0,now+(word&&!handoff?.035:0),fade);
-      if(v.src)v.src.stop(now+fade*5.61);
-      if(word)tail=Math.max(tail,.159);
+      v.g.gain.setTargetAtTime(0,now+wait,fade);
+      if(v.src)v.src.stop(now+wait+fade*5.61);
+      if(word)tail=Math.max(tail,wait+fade*3);
+      if(v.click)v.click.skip=true;
       v.end=now-.01;
+    }
+    if(this.comVoice?.lift){
+      const g=this.buses.voice.gain;
+      g.cancelScheduledValues(now);
+      g.setTargetAtTime(BUS_GAIN.voice,now,.015);
     }
     this.comVoice=this.comEnd=this.comBed=this.echo=null;
     if(this.speechUntil>now){
-      for(const eq of [this.speechEQ,this.roomEQ]){eq.cancelScheduledValues(now);eq.setTargetAtTime(0,now,.044)}
-      this.speechUntil=0;this.accent(.008,1)
+      for(const eq of [this.speechEQ,this.roomEQ,this.impactEQ]){eq.cancelScheduledValues(now);eq.setTargetAtTime(0,now,.044)}
+      this.speechUntil=0;this.accent(.008,1,true)
     }
     return tail;
+  }
+  // The live call and its replay share the same gain curve and sidechain.
+  // Use the decoded take's real time on the audio clock, including lookahead.
+  _mixSpeech(v,{radio:link,venue:pa,hot,pan},t){
+    const now=this.ctx.currentTime,duration=Math.max(0,v.end-now-.038);
+    this.comVoice=v;
+    if(link){
+      v.ear=pan;
+      v.lift=(hot?1:1.107)*(link===3?1.107:1.036);
+      this._openRadio();
+    }
+    this.speechUntil=v.end;
+    this.speechBed=pa?.644:hot?.532:.587;
+    this.speechLead=link?now+.25:0;
+    // Give the first consonant room in the reports, then ease the cut
+    // back. The bottom octave and the spatial tail of a shot stay intact.
+    if(link||pa){
+      const eq=this.speechEQ;
+      eq.cancelScheduledValues(now);
+      eq.setTargetAtTime(pa?-6.4:-10.99,now,.0074);
+      eq.setTargetAtTime(0,now+duration+.016,.085);
+      const room=this.roomEQ;
+      room.cancelScheduledValues(now);
+      room.setTargetAtTime(pa?-3.4:-5.23,now,.012);
+      if(pa)room.setTargetAtTime(-3.5,now+.32,.065);
+      room.setTargetAtTime(0,now+duration+.019,.09);
+      const hit=this.impactEQ;
+      hit.cancelScheduledValues(now);
+      hit.setTargetAtTime(pa?-2.55:hot?-4.37:-3.4,now,.009);
+      hit.setTargetAtTime(0,now+duration+.022,.048);
+    }
+    this.accent(duration+.025,this.speechBed,true);
+    if(link||pa)rideMic(v,t,hot,pa,this.speechEQ,this.impactEQ,this.roomEQ);
   }
   speak(key,rate,pan,duration,pa=false,hot=false,rival=null) {
     if(!this._ok()||!this.bank[key])return;
     const now=this.ctx.currentTime,who=Number(key[3]);
     const link=!pa&&!rival,short=key.endsWith('s');
+    // Drop both the old mic and PA reflections before emergency traffic.
+    // The carrier click fills the small gap, so consonants never overlap.
+    const urgent=link&&key.endsWith('_34')&&this.comVoice?.end>now;
+    if(urgent)this.endSpeech();
+    const lead=urgent?.128:.038;
     const recent=now<this.channelUntil;
-    const same=recent&&who===this.channel;
-    this.endSpeech(true,true);
+    const same=!urgent&&recent&&who===this.channel;
     const pos=rival?this._spatial({x:rival.x,y:rival.y+1.5,z:rival.z},38,11):null;
     if(!rival&&!same)this._play(pa?'plateClack':'radio',{bus:'ui',cat:'squelch',
-      gain:pa?.149:recent?.036:.068,rate:pa?1.32:1.19,pan});
+      gain:pa?.149:urgent?.105:recent?.036:.068,when:urgent?.039:0,rate:pa?1.32:1.19,pan});
     this.channel=link?who:null;
-    this.channelUntil=link?now+duration+.71:0;
-    this.speechUntil=now+duration+.038;
-    this.speechBed=pa?.78:hot?.569:.637;
-    this.speechLead=link?now+.235:0;
-    // Give the first consonant room in the reports, then ease the cut
-    // back. The bottom octave and the spatial tail of a shot stay intact.
-    if(link){
-      const eq=this.speechEQ;
-      eq.cancelScheduledValues(now);
-      eq.setTargetAtTime(-9.36,now,.0074);
-      eq.setTargetAtTime(hot?-6.13:-4.62,now+.248,.047);
-      eq.setTargetAtTime(0,now+duration+.016,.085);
-      const room=this.roomEQ;
-      room.cancelScheduledValues(now);
-      room.setTargetAtTime(-4.615,now,.012);
-      room.setTargetAtTime(hot?-3.45:-2.26,now+.327,.065);
-      room.setTargetAtTime(0,now+duration+.019,.09);
-    }
-    this.accent(duration+.025,this.speechBed);
-    this.comVoice=this._play(key,{bus:rival?'sfx':'ui',cat:'call',cap:2,vr:0,
-      gain:rival?1.37:pa?1.14:hot?1.399:1.145,rate:pa?rate:1,pan,sp:pos,
-      when:.038,wet:rival?(this.indoors?.249:.144):pa?.183:short?.074:.031,
+    this.channelUntil=link?now+duration+lead+.672:0;
+    this._play(key,{hot,bus:rival?'sfx':'voice',cat:'call',cap:2,vr:0,
+      gain:rival?1.37:pa?1.26:hot?1.399:1.166,rate:pa?rate:1,pan,sp:pos,
+      when:lead,wet:rival?(this.indoors?.249:.144):pa?.183:short?.074:.031,
       lp:rival?6320:pa?5960:0,venue:pa,radio:link?who+1:0});
-    if(link&&this.comVoice)rideMic(this.comVoice,now,hot);
     // A second loudspeaker reaches the listener across the arena.
-    if(pa)this.echo=this._play(key,{bus:'sfx',cat:'callRoom',cap:2,vr:0,rate,
-      gain:.18,lp:2860,pan:-.44,when:.097,wet:.251});
+    if(pa)this._play(key,{bus:'sfx',cat:'callRoom',cap:2,vr:0,rate,
+      gain:.149,lp:1940,pan:-.44,when:.12,wet:.236});
     if(rival&&pos){
       // First bounce from the other side of the camera, well below the
       // direct voice. Only nearby world speech reaches the environment.
-      this.echo=this._play(key,{bus:'sfx',cat:'callRoom',cap:2,vr:0,
+      this._play(key,{bus:'sfx',cat:'callRoom',cap:2,vr:0,
         gain:pos.g*(this.indoors?.28:.164),lp:2780,pan:-pos.pan*.9,
         when:.065+Math.min(.033,pos.d*.004)});
     }
@@ -2146,7 +2496,7 @@ export class Audio {
         gain:hot?.024:.015,rate:.461,lp:2180,pan,when:.077});
       if(hot)this._play('webbing',{bus:'sfx',cat:'gear',gain:.086,rate:.64,lp:1930,pan:-pan,when:.018});
       this.comEnd=this._play('radio',{bus:'ui',cat:'squelch',
-        gain:short?.037:.032,when:duration+(short?.011:.124),lp:3480,rate:short?1.13:1.49,pan});
+        gain:short?.037:.032,when:duration+lead+(short?-.027:.086),lp:3480,rate:short?1.13:1.49,pan});
     }
   }
   // Four adjacent windows of the actual utterance, in audio clock time.
@@ -2448,7 +2798,12 @@ export class Audio {
       while (this._mNext < now + 0.2) { this._beat(this._mStep, this._mNext - now, lv.music); this._mNext += step; this._mStep = (this._mStep + 1) % 32; }
     }
 
-    // sparse distant ambience (birds / metal creaks) when outdoors
+    // Quiet wildlife during close exchanges, including the ringing tail.
+    if(this._shock>.062||pulse>.036||lv.music>.5||now<this._lastExchange){
+      if(this._wild?.end>now)this._wild.g.gain.setTargetAtTime(0,now,.059);
+      this._wild=null;
+      this._amb=Math.max(this._amb,2.6);
+    }
     this._amb -= dt;
     if (this._amb <= 0) {
       this._amb = 10 + Math.random() * 25;

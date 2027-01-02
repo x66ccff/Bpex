@@ -76,7 +76,21 @@ export function kitMats(){
   // bind space so a turn, a blink or a fall carries it with the head.
   const skin=new THREE.MeshStandardMaterial({vertexColors:true,metalness:0,roughness:.603});
   skin.onBeforeCompile=shader=>{
-    shader.vertexShader='uniform vec3 uLid; varying vec4 vDerm;\n'+shader.vertexShader.replace('#include <project_vertex>',`
+    shader.vertexShader='uniform vec3 uGaze; uniform vec3 uLid; varying vec4 vDerm;\n'+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      // Pull the inner brow down with the orbicularis. The eye surface
+      // already follows the lid bone and stays out of this deformation.
+      float fold=(1.-uLid.y)*smoothstep(1.708,1.723,position.y)*
+        (1.-smoothstep(1.732,1.754,position.y))*(1.-smoothstep(.033,.065,abs(position.x)))*
+        (1.-smoothstep(-.073,-.041,position.z));
+      float wince=uGaze.z*1000.;
+      float cheekLift=(1.-smoothstep(.005,.021,abs(position.y-1.696)))*
+        (1.-smoothstep(.015,.029,abs(abs(position.x)-.036)))*
+        (1.-smoothstep(-.073,-.044,position.z));
+      transformed.y+=.00215*wince*cheekLift-(.003+.0056*wince)*fold;
+      transformed.z-=.00126*wince*cheekLift;
+      transformed.x-=(.0017+.0019*wince)*fold*sign(position.x);
+    `).replace('#include <project_vertex>',`
       vDerm=vec4(position,step(25.5,skinIndex.z));
       if(vDerm.w>.5)vDerm.y=1.704+(position.y-1.704)*uLid.y;
       #include <project_vertex>
@@ -94,20 +108,46 @@ export function kitMats(){
         float twist=sin(mm.x*2.68+mm.z*1.82+2.*sin(.15*mm.y));
         diffuseColor.rgb*=1.+close*(grain*.088*flesh+lock*(.127*twist+.28*grain));
         roughnessFactor+=.181*lock-.253*vDerm.w+.113*close*grain;
+        // Broad orbital shadow, worn pigment, and smaller uneven sun spots.
+        // Fade the fine detail using the surface footprint at range.
+        vec2 o=vec2(abs(mm.x)-36.3,mm.y-1704.);
+        float face=flesh*(1.-smoothstep(-79.,-47.,mm.z));
+        float crease=o.y+9.3-.117*o.x-.012*o.x*o.x;
+        float orbit=exp(-.00118*o.x*o.x-.0046*o.y*o.y);
+        float trough=exp(-.002*o.x*o.x-.38*crease*crease);
+        vec2 grid=mm.xy*.175+vec2(mm.z*.041,mm.x*.028);
+        vec3 fleck=fract(floor(grid).xyx*vec3(.1681,.3257,.1377));
+        fleck+=dot(fleck,fleck.yzx+17.93);
+        vec3 seed=fract((fleck.xxy+fleck.yzz)*fleck.zyx);
+        float spot=length(fract(grid)-.188-.624*seed.xy);
+        float cheek=exp(-.00133*(o.x-12.)*(o.x-12.)-.0051*(o.y+15.)*(o.y+15.));
+        float dust=cheek*(1.-smoothstep(.045,.171,spot))*smoothstep(.33,1.,seed.z);
+        float pore=sin(.632*mm.y-.519*mm.z)*sin(.763*mm.x+.307*mm.y);
+        diffuseColor.rgb*=1.+face*(vec3(.051,-.067,-.052)*cheek-
+          vec3(.337,.43,.367)*(orbit*.419+trough*.082+dust*1.21)+
+          close*(.042*pore+.037*grain));
+        roughnessFactor+=face*(.053*pore*close+.046*orbit);
         float glint=0.;
         if(vDerm.w>.5){
-          vec2 q=mm.xy-uGaze.xy*1000.-vec2(sign(mm.x)*36.6,1707.26);
-          q.x*=1.07;
+          vec2 q=mm.xy-uGaze.xy*1000.-vec2(sign(mm.x)*36.28,1706.71+.18*sign(mm.x));
+          q.x*=1.014;
           float r=length(q),aa=clamp(fwidth(r),.16,1.16);
-          float streaks=sin(34.*atan(q.y,q.x)+r*.82);
-          vec3 iris=mix(vec3(.071,.024,.009),vec3(.489,.223,.068),1.-smoothstep(-5.2,3.,q.y));
-          iris*=.91+.068*streaks;
+          float angle=atan(q.y,q.x);
+          float streaks=sin(54.*angle+r*.82)+sin(87.*angle-1.7*r);
+          float wet=1.-smoothstep(.52,1.72,abs(o.y+4.64-o.x*.147-.007*o.x*o.x));
+          vec3 iris=mix(vec3(.071,.024,.009),vec3(.38,.183,.064),1.-smoothstep(-5.2,3.,q.y));
+          iris*=.971+.143*streaks*close+.125*grain;
           vec3 dark=vec3(.013,.009,.012);
-          iris=mix(dark,iris,smoothstep(3.36-aa,3.36+aa,r)*(1.-smoothstep(4.95-aa,5.26+aa,r)));
-          diffuseColor.rgb=mix(iris,diffuseColor.rgb,smoothstep(5.89-aa,5.89+aa,r));
-          diffuseColor.rgb*=smoothstep(.015,.35,uLid.y)*.91;
-          glint=1.-smoothstep(.86-aa*.5,1.12+aa*.5,length(q-vec2(-1.67,2.3)));
-          glint+=.31*(1.-smoothstep(.15,.74,length(q-vec2(2.16,-2.73))));
+          iris=mix(dark,iris,smoothstep(2.86-aa,3.32+aa,r)*(1.-smoothstep(5.18-aa,5.75+aa,r)));
+          diffuseColor.rgb=mix(iris,diffuseColor.rgb,smoothstep(6.04-aa,6.26+aa,r));
+          diffuseColor.rgb*=smoothstep(.015,.35,uLid.y)*(.809-.276*smoothstep(1.,6.,o.y));
+          diffuseColor.rgb*=1.-.379*smoothstep(9.,19.,abs(o.x));
+          vec2 catchLight=q-vec2(-1.81,2.24)+vNormal.xy*1.06;
+          glint=.932*(1.-smoothstep(.722-aa*.51,1.05+aa*.46,length(catchLight*vec2(.966,1.079))));
+          glint+=.243*(1.-smoothstep(.17,.58,length(catchLight-vec2(1.55,-.08))));
+          glint+=.22*(1.-smoothstep(.15,.74,length(q-vec2(2.16,-2.73))));
+          glint+=.138*wet*(.32+.68*grain);
+          glint*=smoothstep(.242,.738,uLid.y);
         }
       `).replace('#include <opaque_fragment>',`
         float edge=1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.);

@@ -2,6 +2,40 @@
 // the same origin. Cast against the facing trim as well as the wall core.
 import * as T from 'three';
 
+// Project a crack on the ragged profile. The same intact patch receives
+// hundreds of perpendicular samples. Cache its projected triangles by row.
+function faceSampler(b,n,sign){
+  const u=n==='x'?'z':'x',low=b.y0;
+  if(!b.profile){
+    const rows=b.profile=[];
+    const a=new T.Vector3(),x=a.clone(),y=a.clone();
+    for(const {attr,index,begin,end} of b.chunks)if(attr)
+      for(let j=begin;j<end;j+=3){
+        a.fromBufferAttribute(attr,index[j]);
+        x.fromBufferAttribute(attr,index[j+1]).sub(a);
+        y.fromBufferAttribute(attr,index[j+2]).sub(a);
+        const det=x[u]*y.y-y[u]*x.y;
+        if(Math.abs(det)<1e-9)continue;
+        const t={u:a[u],v:a.y,z:a[n],i:y.y/det,j:-y[u]/det,k:-x.y/det,l:x[u]/det,dx:x[n],dy:y[n]};
+        const first=Math.floor((a.y+Math.min(0,x.y,y.y)-low)*16);
+        const last=Math.floor((a.y+Math.max(0,x.y,y.y)-low)*16);
+        for(let i=first;i<=last;i++)(rows[i]??=[]).push(t);
+      }
+  }
+  return p=>{
+    const row=b.profile[Math.floor((p.y-low)*16)];
+    if(!row)return;
+    let z=-Infinity;
+    for(const t of row){
+      const x=p[u]-t.u,y=p.y-t.v,a=t.i*x+t.j*y;
+      if(a<0||a>1)continue;
+      const d=t.k*x+t.l*y;
+      if(d>=0&&a+d<=1)z=Math.max(z,sign*(t.z+t.dx*a+t.dy*d));
+    }
+    if(z>-Infinity)return z*sign;
+  };
+}
+
 const mat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
 export function erase(q){
   if(!q?.mark)return;
@@ -14,6 +48,7 @@ export function etch(G,p,c,b,q,u,v,amount){
   erase(q);
   const metal=p.kind==='hangar',outer=sign>0?'max':'min',face=b.bb[outer][n];
   const target=b.bb.clone();
+  const sample=p.kind==='wreck'&&faceSampler(b,n,sign);
   const skins=c.parts.filter(({bb})=>Math.abs(face-bb[outer][n])<.165&&bb.distanceToPoint(at)<1.12);
   const pos=[],colors=[],tint=new T.Color();
   let seed=q.seed;
@@ -21,7 +56,8 @@ export function etch(G,p,c,b,q,u,v,amount){
   function point(x,y,h=0){
     const a=at.clone();a[u]+=x;a[v]+=y;
     if(a[u]<target.min[u]||a[u]>target.max[u]||a[v]<target.min[v]||a[v]>target.max[v])return;
-    let z=face;
+    let z=sample?sample(a):face;
+    if(z==null||sample&&Math.abs(z-at[n])>.093)return;
     for(const {bb} of skins){
       if(a[u]>=bb.min[u]&&a[u]<=bb.max[u]&&a[v]>=bb.min[v]&&a[v]<=bb.max[v]&&(bb[outer][n]-z)*sign>0)z=bb[outer][n];
     }

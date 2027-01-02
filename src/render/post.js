@@ -12,10 +12,11 @@ float luma(vec3 c){ return dot(c, vec3(.2126, .7152, .0722)); }
 `;
 
 const SSAO = /* glsl */ `${COMMON}
-uniform sampler2D tDepth; uniform vec2 uTexel; uniform float uNear, uFar, uFov, uAspect, uRadius, uBias;
+uniform sampler2D tDepth; uniform vec2 uTexel; uniform float uNear, uFar, uFov, uAspect, uRadius, uBias, uFront;
 float linDepth(vec2 uv){
   float d = texture2D(tDepth, uv).r;
-  if (d < .6501) return .1 / (10. - (d / .65) * 9.99);
+  if (d < uFront) return .1 / (10. - (d/uFront) * 9.99);
+  d=(d-uFront)/(1.-uFront);
   float z = d * 2. - 1.;
   return (2. * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
 }
@@ -40,7 +41,7 @@ void main(){
   vec3 px = abs(zr - z0) < abs(z0 - zl) ? viewPos(origin + vec2(uTexel.x, 0.), zr) - p0 : p0 - viewPos(origin - vec2(uTexel.x, 0.), zl);
   vec3 py = abs(zu - z0) < abs(z0 - zd) ? viewPos(origin + vec2(0., uTexel.y), zu) - p0 : p0 - viewPos(origin - vec2(0., uTexel.y), zd);
   vec3 n0 = normalize(cross(px, py));
-  float reach=d0<.6501?.035:uRadius;
+  float reach=d0<uFront?.035:uRadius;
   float rad = reach / max(z0 * tan(uFov * .5), .25);
   rad = clamp(rad, .004, .065);
   float rot = hash12(gl_FragCoord.xy) * 6.2831853;
@@ -147,10 +148,33 @@ void main(){
   gl_FragColor = vec4(vec3(v) * vec3(1., .96, .9), 1.);
 }`;
 
+// Integrate the apparent disc once per fullscreen vertex. The colour
+// pass includes the weapon, hands, moving debris and world depth.
+const SUN_VS = /* glsl */ `
+varying vec2 vUv;
+varying float vLight;
+uniform sampler2D tDepth;
+uniform float uAspect,uFov,uSunVis;
+uniform vec2 uSunUv;
+void main(){
+  vUv=uv;
+  gl_Position=vec4(position.xy,0.,1.);
+  vLight=0.;
+  if(uSunVis>.002){
+    vec2 halfDisc=vec2(1./uAspect,1.)*.0078/tan(.5*uFov);
+    for(int i=0;i<24;i++){
+      float a=2.4*float(i);
+      vec2 at=uSunUv+halfDisc*sqrt((float(i)+.5)/24.)*vec2(cos(a),sin(a));
+      float clear=step(.999965,texture2D(tDepth,at).r);
+      vLight+=max(clear,step(.5,max(abs(at.x-.5),abs(at.y-.5))))/24.;
+    }
+  }
+}`;
 const COMPOSITE = /* glsl */ `${COMMON}
+varying float vLight;
 uniform sampler2D tScene, tBloom, tBlur, tDirt, tAo, tStreak, tDepth;
 uniform vec3 uSunCol, uCamPos, uCamRight, uCamUp, uCamFwd; uniform vec2 uSunUv;
-uniform float uTime, uAspect, uNear, uFar, uFov, uBloom, uDirt, uStreak, uFlare, uCA, uVignette, uExposure, uSunVis, uAoStrength;
+uniform float uTime, uAspect, uNear, uFar, uFov, uBloom, uDirt, uStreak, uFlare, uCA, uVignette, uExposure, uSunVis, uAoStrength, uFront;
 uniform float uShock, uDamage, uGuard, uLowHealth, uAds, uFlash, uFade, uSat, uOutside, uBoost, uScan, uDown;
 ${fields}
 
@@ -207,8 +231,8 @@ void main(){
   float emProtect = smoothstep(.7, 2.2, luma(col));
   col *= mix(ao, 1., emProtect);
   // Drifting cloud shadows projected onto world geometry (inspired by andrewtdiz/anime-meadow)
-  float dr = texture2D(tDepth, vUv).r;
-  if (dr < .9998) {
+  float dr = (texture2D(tDepth, vUv).r-uFront)/(1.-uFront);
+  if (dr>0. && dr < .9998) {
     float z = (2. * uNear * uFar) / (uFar + uNear - (dr * 2. - 1.) * (uFar - uNear));
     if (z > 1.8 && z < 420.) {
       float th = tan(uFov * .5); vec2 ndc = vUv * 2. - 1.;
@@ -233,7 +257,7 @@ void main(){
   col = mix(col, bloom, uBloom);
   col += bloom * dirt * uDirt;
   col += texture2D(tStreak, vUv).rgb * vec3(.55, .74, 1.) * uStreak;
-  if (uSunVis > .002) col += flare(vUv, uSunUv) * uFlare * uSunVis * (1. + dirt * 1.4);
+  if (vLight > .002) col += flare(vUv, uSunUv) * uFlare * uSunVis * vLight * (1. + dirt * 1.4);
   col *= uExposure;
   if (uFlash>.0001) {
     vec2 offset=(vUv-mix(vec2(.624,.374),vec2(.502,.437),uAds))*vec2(uAspect,1.);
@@ -312,14 +336,15 @@ export class Post {
     this.quad = new THREE.Mesh(g);
     this.quad.frustumCulled = false;
     this.cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    const mk = (fs, u) => new THREE.ShaderMaterial({ vertexShader: VS, fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false, toneMapped: false });
-    this.mSSAO = mk(SSAO, { tDepth: { value: null }, uTexel: { value: new THREE.Vector2() }, uNear: { value: 0.05 }, uFar: { value: 1400 }, uFov: { value: 1.3 }, uAspect: { value: 16 / 9 }, uRadius: { value: 1.05 }, uBias: { value: 0.06 } });
+    const mk = (fs, u) => new THREE.ShaderMaterial({ vertexShader: fs===COMPOSITE?SUN_VS:VS, fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false, toneMapped: false });
+    const uFront={value:0};
+    this.mSSAO = mk(SSAO, { uFront,tDepth: { value: null }, uTexel: { value: new THREE.Vector2() }, uNear: { value: 0.05 }, uFar: { value: 1400 }, uFov: { value: 1.3 }, uAspect: { value: 16 / 9 }, uRadius: { value: 1.05 }, uBias: { value: 0.06 } });
     this.mAoBlur = mk(AO_BLUR, { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } });
     this.mDown = mk(DOWN, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uFirst: { value: 0 }, uThreshold: { value: 0 } });
     this.mUp = mk(UP, { tLow: { value: null }, tHigh: { value: null }, uTexel: { value: new THREE.Vector2() }, uMix: { value: 0.65 } });
     this.mStreak = mk(STREAK, { tSrc: { value: null }, uDir: { value: new THREE.Vector2() }, uThr: { value: 2.0 } });
     this.mDirt = mk(DIRT, { uAspect: { value: 16 / 9 } });
-    this.mComp = mk(COMPOSITE, {
+    this.mComp = mk(COMPOSITE, {uFront,
       tScene: { value: null }, tBloom: { value: null }, tBlur: { value: null }, tDirt: { value: null }, tAo: { value: null }, tStreak: { value: null }, tDepth: { value: null },
       uSunCol: { value: new THREE.Color() }, uCamPos: { value: new THREE.Vector3() }, uCamRight: { value: new THREE.Vector3() }, uCamUp: { value: new THREE.Vector3() }, uCamFwd: { value: new THREE.Vector3() }, uSunUv: { value: new THREE.Vector2() },
       uTime: { value: 0 }, uAspect: { value: 1 }, uNear: { value: 0.05 }, uFar: { value: 1400 }, uFov: { value: 1.3 }, uBloom: { value: 0 }, uDirt: { value: 0 }, uStreak: { value: 0 }, uFlare: { value: 0 }, uCA: { value: 0 }, uVignette: { value: 0 }, uExposure: { value: 1 }, uSunVis: { value: 0 }, uAoStrength: { value: 0.85 },
@@ -355,10 +380,11 @@ export class Post {
     this.pass(this.mDirt, this.dirt);
   }
   pass(mat, target) { this.quad.material = mat; this.r.setRenderTarget(target); this.r.render(this.quad, this.cam); }
-  render(time, camera) {
+  render(time, camera,front=0) {
     const P = this.params;
     // 1. Half-res SSAO from world depth
     const au = this.mSSAO.uniforms;
+    au.uFront.value=front;
     au.tDepth.value = this.scene.depthTexture;
     au.uTexel.value.set(1 / this.w, 1 / this.h);
     au.uNear.value = camera.near; au.uFar.value = camera.far;

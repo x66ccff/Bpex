@@ -1,4 +1,6 @@
 // Natural features: mesas/rock spires, canyon walls, far mountains, boulders and vegetation.
+import {instanceCover,poseSheet} from './collision.js';
+import {foliage,species,locate} from './foliage.js';
 import * as THREE from 'three';
 import { fbm3, noise3, makeRng, smooth, clamp } from '../core/math.js';
 import { heightAt } from './terrain.js';
@@ -282,6 +284,13 @@ function treeGeometry(seed) {
   const add = (a, b, r0, r1) => {
     const d = new THREE.Vector3().subVectors(b, a), len = d.length();
     const g = new THREE.CylinderGeometry(r1, r0, len, 7, 1, true);
+    const {position,uv}=g.attributes;
+    for(let k=0;k<position.count;k++){
+      const x=uv.getX(k),y=uv.getY(k);
+      const r=1+.076*Math.sin(x*18.84956+parts.length*1.29+y*.66);
+      position.setXYZ(k,position.getX(k)*r,position.getY(k),position.getZ(k)*r);
+      uv.setXY(k,x+parts.length*.124,y*len*.598+parts.length*.387);
+    }
     g.translate(0, len / 2, 0);
     g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()));
     g.translate(a.x, a.y, a.z);
@@ -290,11 +299,15 @@ function treeGeometry(seed) {
   const top = new THREE.Vector3(lean, trunkH, lean * 0.5);
   const fork = top.clone().multiplyScalar(.54);
   fork.x += R.range(-.32,.32);
-  add(new THREE.Vector3(0,-.35,0),fork,.33,.22);
+  add(new THREE.Vector3(0,-.35,0),fork,.363,.221);
   add(fork.clone().add(new THREE.Vector3(0,-.12,0)),top,.23,.15);
   for (let i=0;i<8;i++) {
-    const a=i*PI/4+R()*.3;
-    add(fork.clone().multiplyScalar(.38),new THREE.Vector3(Math.sin(a)*.75,-.11,Math.cos(a)*.75),.11,.053);
+    const a=i*PI/4+R()*.59;
+    // Tapered buttresses overlap the lower trunk at different heights.
+    const k=.5+.5*Math.sin(seed+i*5.51),r=.532+.44*k;
+    const start=fork.clone().multiplyScalar(.146+.244*(1-k));
+    start.x+=.095*Math.sin(a+.45);start.z+=.095*Math.cos(a+.45);
+    add(start,new THREE.Vector3(Math.sin(a)*r,-.187-k*.05,Math.cos(a)*r),.119+.035*k,.021+.019*k);
   }
   const tips = [];
   for (let i = 0; i < 5; i++) {
@@ -333,7 +346,7 @@ export function buildVegetation(E, spots) {
   grass.receiveShadow = true; grass.castShadow = false;
   group.add(grass);
   // shrubs
-  const ltex = leafTexture();
+  const ltex = leafTexture(), opacity=foliage(ltex);
   const lmat = windPatch(new THREE.MeshStandardMaterial({ map: ltex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85, color: 0xffffff }), 0.05, 'leaf');
   const sgeo = cardGeometry(1.6, 1.2, 4);
   const shrubs = new THREE.InstancedMesh(sgeo, lmat, spots.shrubs.length);
@@ -347,18 +360,23 @@ export function buildVegetation(E, spots) {
   group.add(shrubs);
   // trees: 3 variants, trunks instanced + canopy card clusters
   const variants = [11, 23, 37].map((sd) => treeGeometry(sd));
-  const barkMat = M.rock;
+  const barkMat = M.bark;
   const canopyMat = windPatch(new THREE.MeshStandardMaterial({ map: ltex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85, color: 0xffffff }), 0.03, 'canopy');
   const canopyCard = new THREE.PlaneGeometry(2.32,2.1);
   variants.forEach((v, vi) => {
     const list = spots.trees.filter((t) => t.v === vi);
     if (!list.length) return;
     // trunk
-    const tg = mergeTree(v.parts);
+    const tg = mergeTree(v.parts,true,false);
     const col = new Float32Array(tg.attributes.position.count * 3).fill(0.42);
-    for (let i = 0; i < col.length; i += 3) { col[i] = 0.36; col[i + 1] = 0.3; col[i + 2] = 0.25; }
+    for(let i=0;i<col.length;i+=3){
+      const y=tg.attributes.position.getY(i/3);
+      const light=.29+.627*smooth(-.12,1.18,y)-.249*smooth(2.8,5.6,y);
+      col[i]=light;col[i+1]=light*.743;col[i+2]=light*.537;
+    }
     tg.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const trunks = new THREE.InstancedMesh(tg, barkMat, list.length);
+    const bark=instanceCover([trunks],'trunk');
     // canopy: several flat cards per tip
     const cg = [];
     for (const tip of v.tips) for (let k = 0; k < 3; k++) {
@@ -368,18 +386,27 @@ export function buildVegetation(E, spots) {
       cg.push(g);
     }
     // big flat crown on top
-    const crown = mergeTree(cg, true);
+    const crown = mergeTree(cg, true), shape=species(crown,opacity);
     const canopy = new THREE.InstancedMesh(crown, canopyMat, list.length);
     list.forEach((t, i) => {
       q.setFromEuler(new THREE.Euler(0, t.r, 0)); s.setScalar(t.s);
       m.compose(p.set(t.x, t.y, t.z), q, s);
       trunks.setMatrixAt(i, m); canopy.setMatrixAt(i, m);
-      t.frame.tree={i,trunks,canopy,base:m.clone(),point:p.clone()};
+      trunks.setColorAt(i,c.setRGB(.93+.192*t.h,.857+.23*t.h,.803+.28*t.h));
+      t.frame.tree={i,trunks,canopy,base:m.clone(),point:p.clone(),crown:shape};
+      locate(t.frame.tree,m);
+      t.frame.boxes[0].noShot=true;
+      const wood=t.frame.tree.wood=bark(t.frame);
+      wood.scale=t.s;
+      wood.pose.copy(m);poseSheet(wood);
       canopy.setColorAt(i, c.setHSL(t.x<-70&&t.z<0&&t.h>.42?.041+t.h*.033:.15+t.h*.12,t.x<-70?.72:.43,.45+t.h*.17));
     });
     trunks.castShadow = trunks.receiveShadow = true;
     canopy.castShadow = true; canopy.receiveShadow = true;
     group.add(trunks, canopy);
+    // Same transforms, including broken trees. Allow wind and the
+    // largest authored scale (1.57) at the edge of the shadow map.
+    E.visibility.register([trunks,canopy],1.68);
   });
   group.userData.windMats = [gmat, lmat, canopyMat];
   return group;
@@ -419,14 +446,14 @@ export function buildDustMotes(count = 260) {
   mesh.userData.wind = mat.uniforms;
   return mesh;
 }
-function mergeTree(geos, keepUv = false) {
+function mergeTree(geos, keepUv = false,leaves=keepUv) {
   const pos = [], nrm = [], uv = [], idx = [];
   let off = 0;
   for (const g0 of geos) {
     const g = g0.index ? g0 : g0;
     pos.push(...g.attributes.position.array);
     const n = g.attributes.normal.array;
-    if (keepUv) for (let i = 0; i < n.length; i += 3) { const v = new THREE.Vector3(n[i] * 0.4, Math.abs(n[i + 1]) + 1.0, n[i + 2] * 0.4).normalize(); nrm.push(v.x, v.y, v.z); }
+    if (leaves) for (let i = 0; i < n.length; i += 3) { const v = new THREE.Vector3(n[i] * 0.4, Math.abs(n[i + 1]) + 1.0, n[i + 2] * 0.4).normalize(); nrm.push(v.x, v.y, v.z); }
     else nrm.push(...n);
     if (keepUv) uv.push(...g.attributes.uv.array);
     idx.push(...g.index.array.map((v) => v + off));

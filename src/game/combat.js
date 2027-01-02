@@ -213,6 +213,7 @@ function notify(t,kill,finish=false,bonus=0){
     p.chainAt=now;t.verdict={n:p.chain,id:t.id,born:now};
   }
   const row=t.verdict;
+  if(bonus)row.paid=p.bonusSum;
   const cue=first?Math.max(now,p.nextCue||0):Math.max(now,row.at);
   if(first)p.nextCue=Math.min(now+.22,cue+.084);
   Object.assign(row,{name:t.name,damage:Math.round(t.personal||0),at:cue,kill,finish,bonus,wipe:kill&&first&&!squadAlive(t.team)});
@@ -228,7 +229,8 @@ function notify(t,kill,finish=false,bonus=0){
 // Capture the lethal object at impact. Bleed-out and squad wipes may
 // arrive after the attacker changed weapons or even respawned.
 function feed(a,t,kind,item){
-  killfeed(a?a.name:'信号圈',t.name,a===G.player,kind,a?unitColor(a):'#ff8a3c',unitColor(t),item);
+  t.knockRow=killfeed(a?a.name:'信号圈',t.name,a===G.player,kind,
+    a?unitColor(a):'#ff8a3c',unitColor(t),item,kind==='kill'&&a===t.knockedBy?t.knockRow:null);
 }
 export function knock(t, attacker, item=attacker?weaponSlot(attacker):9) {
   if (!alive(t)) return;
@@ -338,7 +340,7 @@ export function updateRescues() {
 export function revive(t) {
   if(t.action)cancelPair(t,'release');
   if(t.ai){t.height=1.8;t.ai.brain=0;t.ai.goal=null;t.ai.route=null;}
-  t.verdict=null;t.personal=0;
+  t.verdict=t.knockRow=null;t.personal=0;
   G.dmgNums=G.dmgNums.filter(d=>d.target!==t);
   t.damagedAt=G.t;t.regenCarry=t.armorCarry=0;t.returnAt=-9;
   t.reviver=null;t.revivedAt=G.t;t.down = false; t.hp = 52; t.shield = 15; t.recover = 0; t.knockedBy = null;t.downItem=null;
@@ -367,7 +369,7 @@ export function rayUnit(o, d, u, maxDist) {
 // hitscan against world + units; returns {dist, unit, head, point, normal, surface}
 export function hitscan(o, d, max, shooter) {
   const wd = raycast(o, d, max);
-  const res = { box:hitInfo.box,dist: wd, unit: null, head: false, point: new THREE.Vector3(), normal: hitInfo.normal.clone(), surface: hitInfo.terrain ? 'sand' : hitInfo.box ? (hitInfo.box.kind === 'rock' ? 'rock' : hitInfo.box.frame?.mat==='steel'||['container','crate','loot','tower','metal','barrel','platform','bridge','tread','pole'].includes(hitInfo.box.kind) ? 'metal' : 'concrete') : null };
+  const res = { box:hitInfo.box,face:hitInfo.box?.face,dist: wd, unit: null, head: false, point: new THREE.Vector3(), normal: hitInfo.normal.clone(), surface: hitInfo.terrain ? 'sand' : hitInfo.box ? (hitInfo.box.kind==='trunk'?'wood':hitInfo.box.kind === 'rock' ? 'rock' : hitInfo.box.frame?.mat==='steel'||['container','crate','loot','tower','metal','barrel','platform','bridge','tread','pole'].includes(hitInfo.box.kind) ? 'metal' : 'concrete') : null };
   for (const u of G.units) {
     if (u === shooter || !u.alive || u.air) continue;
     if (shooter && !enemies(shooter, u)) continue;
